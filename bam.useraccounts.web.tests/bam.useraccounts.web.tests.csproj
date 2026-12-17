@@ -22,6 +22,8 @@
     <ProjectReference Include="$(BamFrameworkRoot)bam.protocol\bam.protocol.profile\bam.protocol.profile.csproj" />
     <ProjectReference Include="$(BamFrameworkRoot)bam.data.objects\bam.data.objects\bam.data.objects.csproj" />
     <ProjectReference Include="$(BamFrameworkRoot)bam.storage\bam.storage\bam.storage.csproj" />
+    <!-- Tests only: the persistent actor stores PasskeyAccountStore runs over (bam.useraccounts#44); the libraries take no ASP.NET Core protocol dependency. -->
+    <ProjectReference Include="$(BamFrameworkRoot)bam.protocol\bam.protocol.aspnetcore\bam.protocol.aspnetcore.csproj" />
     <ProjectReference Include="..\bam.useraccounts\bam.useraccounts.csproj" />
     <ProjectReference Include="..\bam.useraccounts.web\bam.useraccounts.web.csproj" />
   </ItemGroup>

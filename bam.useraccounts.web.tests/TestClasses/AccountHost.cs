@@ -27,7 +27,7 @@ public sealed class AccountHost : IDisposable
     private readonly HttpClient _client;
     private volatile CountingReadStream? _lastBody;
 
-    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null)
+    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null)
     {
         Fixture = new SignUpFixture();
         Site = new AccountSiteOptions { ProductName = "Lumberjack" };
@@ -35,7 +35,8 @@ public sealed class AccountHost : IDisposable
         Site.RateLimits.AvailabilityPermitLimit = 1000;
         Site.Cookie.RevalidateEvery = TimeSpan.Zero;
         configure?.Invoke(Site);
-        Registry = BindHostServices(new ServiceRegistry(), Fixture);
+        // A real store (PasskeyAccountStore, bam.useraccounts#44) replaces the fixture's in-memory services.
+        Registry = store ?? BindHostServices(new ServiceRegistry(), Fixture);
         // A test's own bindings (a real registrar, the rotation proofs) replace the fixture's.
         bind?.Invoke(Registry);
 
