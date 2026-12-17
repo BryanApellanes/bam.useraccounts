@@ -9,16 +9,22 @@ namespace Bam.UserAccounts.Passkeys;
 public sealed class PasskeyAccountStoreOptions
 {
     /// <summary>
-    /// The host's persistent actor stores: a registry the host built with <c>AddPersistentActorStores</c>
-    /// (bam.protocol.aspnetcore) over its accounts root, so profiles and keys survive a restart. The host
-    /// builds it so this library takes no ASP.NET Core dependency; the store adds the account services to it.
+    /// A registry of the accounts' own: built by the host with <c>AddPersistentActorStores</c> (bam.protocol.aspnetcore)
+    /// over its accounts root, with <c>AdmitConfirmedActors = false</c> and actor authentication off. It is never the
+    /// registry the host bridges into actor authentication, so people and actors never share a confirmation or admission
+    /// record. The host owns those two settings, which lumberjack.live fixed at false; <see cref="PasskeyAccountStore.Create"/>
+    /// refuses a registry built otherwise. The host builds it so this library takes no ASP.NET Core dependency, and passes
+    /// an absolute accounts root, since a relative one resolves against the working directory.
     /// </summary>
     public ServiceRegistry? ActorStores { get; set; }
 
     /// <summary>The database the accounts and their sessions are kept in; its schema is created if missing.</summary>
     public IDatabase? AccountDatabase { get; set; }
 
-    /// <summary>The server's identity: the name the host's actor stores were created with.</summary>
+    /// <summary>
+    /// Optional: the name the actor stores were created with. When set it must equal their issuer's handle exactly;
+    /// when blank the issuer's handle is used.
+    /// </summary>
     public string ServerName { get; set; } = string.Empty;
 
     /// <summary>Told about sign-ups and confirmations; <see cref="RegistrationLog"/> when not set.</summary>

@@ -19,9 +19,10 @@ public static class PasskeyAccountStore
     /// session schema in <see cref="PasskeyAccountStoreOptions.AccountDatabase"/> if missing, and returns
     /// the registry.
     /// </summary>
-    /// <param name="options">The actor stores, account database, server name and optional notifier.</param>
+    /// <param name="options">The actor stores, account database, and optional server name, notifier and product name.</param>
     /// <returns>The actor-stores registry, now holding the account services.</returns>
-    /// <exception cref="ArgumentException">An option is missing, or the actor stores aren't persistent ones.</exception>
+    /// <exception cref="ArgumentException">An option is missing, the actor stores aren't a dedicated persistent registry
+    /// with admission off, or the server name differs from their issuer.</exception>
     public static ServiceRegistry Create(PasskeyAccountStoreOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -29,17 +30,29 @@ public static class PasskeyAccountStore
             ?? throw new ArgumentException("PasskeyAccountStoreOptions.ActorStores is required: build it with AddPersistentActorStores over the accounts root.", nameof(options));
         IDatabase database = options.AccountDatabase
             ?? throw new ArgumentException("PasskeyAccountStoreOptions.AccountDatabase is required.", nameof(options));
-        if (string.IsNullOrWhiteSpace(options.ServerName))
+        if (!registry.Contains<IProfileRepository>() || !registry.Contains<IKeyManager>() || !registry.Contains<IActor>())
         {
-            throw new ArgumentException("PasskeyAccountStoreOptions.ServerName is required: the name the actor stores were created with.", nameof(options));
+            throw new ArgumentException("PasskeyAccountStoreOptions.ActorStores binds no profile repository, key manager or issuer; build it with AddPersistentActorStores.", nameof(options));
         }
-        if (!registry.Contains<IProfileRepository>() || !registry.Contains<IKeyManager>())
+        // Only a dedicated registry from AddPersistentActorStores with admission off leaves the plain device-key
+        // confirmation here. Admission on binds a recording confirmation and in-memory stores a refusing one; replacing
+        // either would break actor confirmation or lose the accounts on restart, so both are refused (bam.useraccounts#45).
+        // A registry already used for accounts binds the passkey confirmation, which can't resolve here, so it is refused too.
+        if (!registry.TryGet<IAccountConfirmation>(out IAccountConfirmation confirmation) || confirmation.GetType() != typeof(DeviceKeyAccountConfirmation))
         {
-            // Without them the accounts would live only as long as the process.
-            throw new ArgumentException("PasskeyAccountStoreOptions.ActorStores binds no profile repository or key manager; build it with AddPersistentActorStores.", nameof(options));
+            throw new ArgumentException("PasskeyAccountStoreOptions.ActorStores must be a registry of its own, built with AddPersistentActorStores, AdmitConfirmedActors = false and actor authentication off, and not already used for accounts; never the registry bridged into actor authentication.", nameof(options));
+        }
+        // The issuer the stores were built with names the server, so account records and certificates agree.
+        string serverName = registry.Get<IActor>().Handle;
+        if (string.IsNullOrWhiteSpace(serverName))
+        {
+            throw new ArgumentException("PasskeyAccountStoreOptions.ActorStores has an issuer with no handle.", nameof(options));
+        }
+        if (!string.IsNullOrEmpty(options.ServerName) && !string.Equals(options.ServerName, serverName, StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"PasskeyAccountStoreOptions.ServerName '{options.ServerName}' differs from the issuer '{serverName}' the actor stores were built with.", nameof(options));
         }
 
-        string serverName = options.ServerName.Trim();
         ServerSessionSchemaRepository sessions = new ServerSessionSchemaRepository { Database = database };
         sessions.Initialize();
 

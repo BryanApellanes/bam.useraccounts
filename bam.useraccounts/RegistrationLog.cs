@@ -41,8 +41,8 @@ public sealed class RegistrationLog : IRegistrationNotifier
         Log.Info("{0} account confirmed: {1}", _product, HandleOf(profile));
     }
 
-    private static string HandleOf(IProfile? profile)
+    private static string HandleOf(IProfile profile)
     {
-        return profile?.PersonHandle is { Length: > 0 } handle ? PasskeyText.Printable(handle) : "(unknown)";
+        return profile.PersonHandle is { Length: > 0 } handle ? PasskeyText.Printable(handle) : "(unknown)";
     }
 }

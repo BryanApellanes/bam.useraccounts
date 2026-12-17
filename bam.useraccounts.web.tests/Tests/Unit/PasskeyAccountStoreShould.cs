@@ -2,6 +2,7 @@ using System.Net;
 using Bam.Data;
 using Bam.Data.SQLite;
 using Bam.DependencyInjection;
+using Bam.Protocol;
 using Bam.Protocol.AspNetCore;
 using Bam.Test;
 using Bam.UserAccounts.Passkeys;
@@ -77,13 +78,25 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
             {
                 try
                 {
-                    ServiceRegistry actorStores = ActorStores(root);
                     IDatabase database = Database(root);
                     List<string> refused = new List<string>();
-                    Refuses(refused, "no actor stores", new PasskeyAccountStoreOptions { AccountDatabase = database, ServerName = ServerName });
-                    Refuses(refused, "no database", new PasskeyAccountStoreOptions { ActorStores = actorStores, ServerName = ServerName });
-                    Refuses(refused, "a blank server name", new PasskeyAccountStoreOptions { ActorStores = actorStores, AccountDatabase = database, ServerName = " " });
-                    Refuses(refused, "in-memory actor stores", new PasskeyAccountStoreOptions { ActorStores = new ServiceRegistry(), AccountDatabase = database, ServerName = ServerName });
+                    Refuses(refused, "no actor stores", new PasskeyAccountStoreOptions { AccountDatabase = database });
+                    Refuses(refused, "no database", new PasskeyAccountStoreOptions { ActorStores = ActorStores(root) });
+                    Refuses(refused, "in-memory actor stores", new PasskeyAccountStoreOptions
+                    {
+                        ActorStores = new ServiceRegistry().AddInMemoryActorStores(new ActorAuthenticationOptions { Enabled = false }),
+                        AccountDatabase = database,
+                    });
+                    Refuses(refused, "actor stores that admit confirmed actors", new PasskeyAccountStoreOptions
+                    {
+                        ActorStores = ActorStores(Path.Combine(root, "admitting"), admitConfirmedActors: true),
+                        AccountDatabase = database,
+                    });
+                    Refuses(refused, "a server name other than the stores' issuer", new PasskeyAccountStoreOptions { ActorStores = ActorStores(root), AccountDatabase = database, ServerName = "accounts-other" });
+                    Refuses(refused, "a server name differing only by whitespace", new PasskeyAccountStoreOptions { ActorStores = ActorStores(root), AccountDatabase = database, ServerName = " " + ServerName });
+                    ServiceRegistry used = PasskeyAccountStore.Create(new PasskeyAccountStoreOptions { ActorStores = ActorStores(root), AccountDatabase = database });
+                    string issuerName = used.Get<IServerIdentity>().ServerName;
+                    Refuses(refused, "a registry already used for accounts", new PasskeyAccountStoreOptions { ActorStores = used, AccountDatabase = database });
                     bool nullRefused;
                     try
                     {
@@ -94,7 +107,7 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
                     {
                         nullRefused = true;
                     }
-                    return new RefusalOutcome(refused, nullRefused);
+                    return new RefusalOutcome(refused, nullRefused, issuerName);
                 }
                 finally
                 {
@@ -104,11 +117,13 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
             .TheTest
             .ShouldPass<RefusalOutcome>((because, outcome) =>
             {
-                foreach (string reason in new[] { "no actor stores", "no database", "a blank server name", "in-memory actor stores" })
+                foreach (string reason in new[] { "no actor stores", "no database", "in-memory actor stores", "actor stores that admit confirmed actors",
+                    "a server name other than the stores' issuer", "a server name differing only by whitespace", "a registry already used for accounts" })
                 {
                     because.ItsTrue($"it refuses {reason}", outcome.Refused.Contains(reason));
                 }
                 because.ItsTrue("and null options", outcome.NullRefused);
+                because.ItsTrue($"with no server name given, the server is named for the stores' issuer ({outcome.IssuerName})", outcome.IssuerName == ServerName);
             })
             .SoBeHappy()
             .UnlessItFailed();
@@ -125,10 +140,10 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
         });
     }
 
-    private static ServiceRegistry ActorStores(string root)
+    private static ServiceRegistry ActorStores(string root, bool admitConfirmedActors = false)
     {
         return new ServiceRegistry().AddPersistentActorStores(
-            new ActorStoreOptions { DataRoot = Path.Combine(root, "accounts"), ServerName = ServerName, AdmitConfirmedActors = false },
+            new ActorStoreOptions { DataRoot = Path.Combine(root, "accounts"), ServerName = ServerName, AdmitConfirmedActors = admitConfirmedActors },
             new ActorAuthenticationOptions { Enabled = false });
     }
 
@@ -171,5 +186,5 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
 
     private sealed record RestartOutcome(AccountReply SignedUp, AccountReply SignedIn, AccountReply Stranger, bool DefaultNotifierIsLog);
 
-    private sealed record RefusalOutcome(List<string> Refused, bool NullRefused);
+    private sealed record RefusalOutcome(List<string> Refused, bool NullRefused, string IssuerName);
 }
