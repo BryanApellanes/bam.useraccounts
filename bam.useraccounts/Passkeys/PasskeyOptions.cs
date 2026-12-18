@@ -36,6 +36,20 @@ public sealed class PasskeyOptions
     /// </summary>
     public List<string> AllowedAppOrigins { get; set; } = new List<string>();
 
+    /// <summary>
+    /// Origins on other domains at which a ceremony for <see cref="RpId"/> may run (WebAuthn Related Origin Requests,
+    /// bam.useraccounts#42).  For example, with <see cref="RpId"/> <c>whoiam.is</c>, listing
+    /// <c>https://test.airroamer.co</c> lets that site sign in with a whoiam.is passkey.  Each entry is an exact https
+    /// origin (scheme, host, port) whose host is not <see cref="RpId"/> or a subdomain of it; those belong in
+    /// <see cref="AllowedOrigins"/>.  The list is named here and never fetched.
+    /// </summary>
+    /// <remarks>
+    /// The browser only runs such a ceremony when <c>https://&lt;RpId&gt;/.well-known/webauthn</c> lists the origin
+    /// in its <c>origins</c>; this list is the verifier's side of that agreement, and a ceremony from an origin it
+    /// doesn't name is refused whatever the well-known file says.  Default empty: no related origin is accepted.
+    /// </remarks>
+    public List<string> RelatedOrigins { get; set; } = new List<string>();
+
     /// <summary>When true, assertions and registrations without the user-verified flag are refused. Default false (user verification <c>preferred</c>).</summary>
     public bool RequireUserVerification { get; set; }
 
@@ -68,8 +82,9 @@ public sealed class PasskeyOptions
     public string UserVerification => RequireUserVerification ? "required" : "preferred";
 
     /// <summary>
-    /// Checks the options are coherent: a bare lowercase host as <see cref="RpId"/>, at least one
-    /// absolute http(s) origin whose host is the RP id or a subdomain of it, app origins that are
+    /// Checks the options are coherent: a bare lowercase host as <see cref="RpId"/>, at least one origin
+    /// (browser or related), browser origins that are absolute http(s) origins whose host is the RP id or a
+    /// subdomain of it, related origins that are https origins on another domain, app origins that are
     /// each <see cref="AndroidAppOriginPrefix"/> followed by unpadded base64url (the list may be
     /// empty but not null), and at least one supported algorithm.
     /// </summary>
@@ -92,9 +107,17 @@ public sealed class PasskeyOptions
         {
             throw new ArgumentException("PasskeyOptions.RpName is required.");
         }
-        if (AllowedOrigins == null || AllowedOrigins.Count == 0)
+        if (AllowedOrigins == null)
         {
-            throw new ArgumentException("PasskeyOptions.AllowedOrigins must list at least one origin.");
+            throw new ArgumentException("PasskeyOptions.AllowedOrigins must not be null; use an empty list when every ceremony runs at a related origin.");
+        }
+        if (RelatedOrigins == null)
+        {
+            throw new ArgumentException("PasskeyOptions.RelatedOrigins must not be null; use an empty list to accept no related origins.");
+        }
+        if (AllowedOrigins.Count == 0 && RelatedOrigins.Count == 0)
+        {
+            throw new ArgumentException("PasskeyOptions.AllowedOrigins must list at least one origin, unless RelatedOrigins does.");
         }
         foreach (string origin in AllowedOrigins)
         {
@@ -109,6 +132,21 @@ public sealed class PasskeyOptions
             if (!IsRegistrableSuffix(uri.Host, RpId))
             {
                 throw new ArgumentException($"PasskeyOptions.AllowedOrigins entry '{origin}' has host '{uri.Host}', which is not '{RpId}' or a subdomain of it.");
+            }
+        }
+        foreach (string related in RelatedOrigins)
+        {
+            if (related is null || related.Any(char.IsWhiteSpace) || !Uri.TryCreate(related, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new ArgumentException($"PasskeyOptions.RelatedOrigins entry '{related}' is not an absolute https origin.");
+            }
+            if (uri.PathAndQuery != "/" || !string.IsNullOrEmpty(uri.Fragment) || !string.IsNullOrEmpty(uri.UserInfo))
+            {
+                throw new ArgumentException($"PasskeyOptions.RelatedOrigins entry '{related}' must be an origin (scheme, host, port) with no path.");
+            }
+            if (IsRegistrableSuffix(uri.Host, RpId))
+            {
+                throw new ArgumentException($"PasskeyOptions.RelatedOrigins entry '{related}' is on '{RpId}'; list it in AllowedOrigins instead.");
             }
         }
         if (AllowedAppOrigins == null)
@@ -155,8 +193,8 @@ public sealed class PasskeyOptions
     }
 
     /// <summary>
-    /// Returns whether an origin presented by a browser matches one of <see cref="AllowedOrigins"/>
-    /// on scheme, host (case-insensitively) and port, or an origin presented by a native app is
+    /// Returns whether an origin presented by a browser matches one of <see cref="AllowedOrigins"/>, or an https
+    /// origin matches one of <see cref="RelatedOrigins"/>, on scheme, host (case-insensitively) and port, or an origin presented by a native app is
     /// one of <see cref="AllowedAppOrigins"/> exactly.  The two lists never cross: an app origin is
     /// only ever compared, as a whole string and case-sensitively, with the app list.
     /// </summary>
@@ -185,15 +223,33 @@ public sealed class PasskeyOptions
         }
         foreach (string allowed in AllowedOrigins)
         {
-            if (Uri.TryCreate(allowed, UriKind.Absolute, out Uri? allowedUri)
-                && string.Equals(allowedUri.Scheme, presented.Scheme, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(allowedUri.Host, presented.Host, StringComparison.OrdinalIgnoreCase)
-                && allowedUri.Port == presented.Port)
+            if (SameOrigin(allowed, presented))
+            {
+                return true;
+            }
+        }
+        if (presented.Scheme != Uri.UriSchemeHttps || RelatedOrigins is null)
+        {
+            // A related origin is https only, even when the options were never validated.
+            return false;
+        }
+        foreach (string related in RelatedOrigins)
+        {
+            if (SameOrigin(related, presented))
             {
                 return true;
             }
         }
         return false;
+    }
+
+    private static bool SameOrigin(string? listed, Uri presented)
+    {
+        return listed is not null
+            && Uri.TryCreate(listed, UriKind.Absolute, out Uri? listedUri)
+            && string.Equals(listedUri.Scheme, presented.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(listedUri.Host, presented.Host, StringComparison.OrdinalIgnoreCase)
+            && listedUri.Port == presented.Port;
     }
 
     private static bool IsRegistrableSuffix(string host, string rpId)
