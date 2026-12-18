@@ -198,15 +198,26 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
                 PasskeySignInResult unwritable = Complete(SignIn(pinned, store), pinned);
                 Directory.Delete(counterFile);
 
-                bool whileHeld;
+                bool whileHeldThrows;
+                PasskeyVerificationFailure signInWhileHeld;
                 using (FileStream held = new FileStream(lockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
-                    whileHeld = store.TryAdvance(pinned.CredentialIdBase64Url, 0, 3);
+                    try
+                    {
+                        store.TryAdvance(pinned.CredentialIdBase64Url, 0, 3);
+                        whileHeldThrows = false;
+                    }
+                    catch (IOException)
+                    {
+                        whileHeldThrows = true;
+                    }
+                    pinned.SignCount = 3;
+                    signInWhileHeld = Complete(SignIn(pinned, store), pinned).Failure;
                 }
                 bool afterRelease = store.TryAdvance(pinned.CredentialIdBase64Url, 0, 3);
                 long stored = store.Read(pinned.CredentialIdBase64Url);
                 string[] leftovers = directory.GetFiles("*.tmp").Select(file => file.Name).ToArray();
-                return new WriteFailureOutcome(first, unwritable.Failure, whileHeld, afterRelease, stored, leftovers);
+                return new WriteFailureOutcome(first, unwritable.Failure, whileHeldThrows, signInWhileHeld, afterRelease, stored, leftovers);
             }
             finally
             {
@@ -218,10 +229,39 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
         {
             because.ItsTrue("counter 1 signs in and creates the counter and lock files", outcome.First);
             because.ItsTrue($"a counter that can't be written fails the sign-in closed ({outcome.Unwritable})", outcome.Unwritable == PasskeyVerificationFailure.CounterUnavailable);
-            because.ItsTrue("TryAdvance refuses while another writer holds the lock file", !outcome.WhileHeld);
+            because.ItsTrue("TryAdvance throws while another writer holds the lock file, rather than reporting a moved counter", outcome.WhileHeldThrows);
+            because.ItsTrue($"so a sign-in then fails as CounterUnavailable, not SignCountRegressed ({outcome.SignInWhileHeld})", outcome.SignInWhileHeld == PasskeyVerificationFailure.CounterUnavailable);
             because.ItsTrue("and advances once the lock is released", outcome.AfterRelease);
             because.ItsTrue($"so the stored counter is the advanced one ({outcome.Stored})", outcome.Stored == 3);
             because.ItsTrue($"no temporary file is left behind ({string.Join(",", outcome.Leftovers)})", outcome.Leftovers.Length == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAnExpiredChallenge()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("answers a challenge that expired before the response arrived, then retries it", (pinned, reg) =>
+        {
+            InMemoryConfirmationChallengeRepository challenges = new InMemoryConfirmationChallengeRepository();
+            PinnedPasskeySignIn signIn = new PinnedPasskeySignIn(Options(), Pin(pinned), challenges, new InMemoryPasskeyCounterStore(), new DetachedSignatureVerifier());
+            PasskeyRequestOptions begun = signIn.Begin();
+            ConfirmationChallenge issued = challenges.Take("pinned-assertion:" + begun.CeremonyId)!;
+            issued.ExpiresUtc = DateTime.UtcNow.AddMinutes(-1);
+            challenges.Save(issued);
+
+            PasskeyAssertionResponse response = pinned.Assert(Decode(begun.Challenge), ceremonyId: begun.CeremonyId);
+            PasskeySignInResult expired = signIn.Complete(response);
+            PasskeySignInResult retried = signIn.Complete(response);
+            return new ExpiryOutcome(expired.Success, expired.Failure, retried.Failure);
+        })
+        .TheTest
+        .ShouldPass<ExpiryOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a valid assertion for an expired challenge is refused as expired ({outcome.Expired})", !outcome.Signed && outcome.Expired == PasskeyVerificationFailure.ChallengeExpired);
+            because.ItsTrue($"and the challenge was used up, so a retry finds none ({outcome.Retried})", outcome.Retried == PasskeyVerificationFailure.NoPendingChallenge);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -313,7 +353,9 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
 
     private sealed record FileOutcome(bool Seven, long Read, PasskeyVerificationFailure ReplayedCounter, string[] Files, string[] Leftovers, PasskeyVerificationFailure Emptied, PasskeyVerificationFailure Corrupt);
 
-    private sealed record WriteFailureOutcome(bool First, PasskeyVerificationFailure Unwritable, bool WhileHeld, bool AfterRelease, long Stored, string[] Leftovers);
+    private sealed record WriteFailureOutcome(bool First, PasskeyVerificationFailure Unwritable, bool WhileHeldThrows, PasskeyVerificationFailure SignInWhileHeld, bool AfterRelease, long Stored, string[] Leftovers);
+
+    private sealed record ExpiryOutcome(bool Signed, PasskeyVerificationFailure Expired, PasskeyVerificationFailure Retried);
 
     private sealed record ValidationOutcome(bool Valid, bool WrongRpId, bool BlankName, bool BadCredentialId, bool BlankUserHandle, bool BadUserHandle, bool BadKey, bool BadAlgorithm);
 }

@@ -12,7 +12,9 @@ namespace Bam.UserAccounts.Passkeys;
 /// <remarks>
 /// <para>
 /// <see cref="TryAdvance"/> holds a companion <c>.lock</c> file open exclusively while it reads, compares and
-/// writes, so two processes on the host can't both advance from the same value.  The new counter is written to a
+/// writes, so two processes on the host can't both advance from the same value; one that finds the lock held throws
+/// rather than wait.  Keep the directory writable only by the service account: anyone who can write it can reset a
+/// counter.  The new counter is written to a
 /// temporary file and moved over the old one, so a crash mid-write leaves the old counter, never an empty or
 /// partial file.
 /// </para>
@@ -48,24 +50,18 @@ public sealed class FilePasskeyCounterStore : IPasskeyCounterStore
 
     /// <inheritdoc />
     /// <exception cref="InvalidDataException">The counter file exists but is empty or not a number.</exception>
-    /// <exception cref="IOException">The new counter could not be written; the old one is left in place.</exception>
+    /// <exception cref="IOException">
+    /// Another writer holds the counter's lock file, or the new counter could not be written; the old one is left in place.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">The directory or the counter path can't be written by this process.</exception>
     public bool TryAdvance(string credentialId, long expected, long next)
     {
         lock (_lock)
         {
             string path = PathFor(credentialId, ".counter");
-            FileStream gate;
-            try
-            {
-                gate = new FileStream(PathFor(credentialId, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            }
-            catch (IOException)
-            {
-                // Another process is advancing this counter: refuse this sign-in rather than race it.
-                return false;
-            }
-
-            using (gate)
+            // A lock another process holds throws a sharing-violation IOException, like any other fault opening it: the
+            // sign-in fails as CounterUnavailable rather than racing the other writer or reading as a moved counter.
+            using (FileStream gate = new FileStream(PathFor(credentialId, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
             {
                 if (ReadCounter(path) != expected)
                 {

@@ -16,8 +16,8 @@ public interface IPasskeyCounterStore
     /// <summary>
     /// Moves the credential's counter from <paramref name="expected"/> to <paramref name="next"/>, only if it is
     /// still <paramref name="expected"/>.  Returns false, changing nothing, only when the counter is no longer
-    /// <paramref name="expected"/> or another writer holds it right now.  Throws, leaving the old counter in place,
-    /// when the store can't be read or written: a fault is not a moved counter, and callers report the two
+    /// <paramref name="expected"/>.  Throws, leaving the old counter in place, when the store can't be read or
+    /// written or another writer holds the counter right now: neither is a moved counter, and callers report the two
     /// differently.
     /// </summary>
     /// <param name="credentialId">The base64url credential id.</param>
