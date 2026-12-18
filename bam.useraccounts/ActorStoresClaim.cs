@@ -21,6 +21,11 @@ public enum ActorStoresUse
 /// <c>PasskeyAccountStore.Create</c> and bam.protocol's actor-authentication bridge claim the registry they are given, so
 /// passing one registry to both fails in either order instead of silently sharing stores (bam.useraccounts#46).
 /// </summary>
+/// <remarks>
+/// The claim is held by the registry instance. A copy or clone of a registry made before either claim (for example with
+/// <c>Include</c>) carries no claim, yet shares the same singleton stores, so it isn't protected: build each registry
+/// with its own <c>AddPersistentActorStores</c> call.
+/// </remarks>
 public sealed class ActorStoresClaim
 {
     private ActorStoresClaim(ActorStoresUse use)
@@ -62,11 +67,13 @@ public sealed class ActorStoresClaim
         registry.For<ActorStoresClaim>().UseSingleton(new ActorStoresClaim(use));
     }
 
-    /// <summary>A short description of <paramref name="use"/> for messages.</summary>
-    /// <param name="use">The use.</param>
-    /// <returns>The description.</returns>
-    public static string Describe(ActorStoresUse use)
+    private static string Describe(ActorStoresUse use)
     {
-        return use == ActorStoresUse.ActorAuthentication ? "actor authentication" : "passkey accounts";
+        return use switch
+        {
+            ActorStoresUse.ActorAuthentication => "actor authentication",
+            ActorStoresUse.PasskeyAccounts => "passkey accounts",
+            _ => throw new ArgumentOutOfRangeException(nameof(use), use, "Unknown actor-stores use."),
+        };
     }
 }
