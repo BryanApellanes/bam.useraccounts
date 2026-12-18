@@ -27,10 +27,14 @@ public sealed class AccountKeyRingSeal : IDisposable
         _associatedData = Encoding.UTF8.GetBytes("bam.useraccounts.keyring/v1/" + applicationName);
     }
 
-    /// <summary>Seals <paramref name="plaintext"/>.</summary>
+    /// <summary>
+    /// Seals <paramref name="plaintext"/>.  Internal, so the only way in is <see cref="AtRestXmlEncryptor"/>, which seals
+    /// nothing but a data-protection master key: a caller holding this singleton can't seal a key of its choosing for the
+    /// ring to trust (bam.useraccounts#52).
+    /// </summary>
     /// <param name="plaintext">The secret's XML, as UTF-8.</param>
     /// <returns>The sealed value.</returns>
-    public byte[] Seal(byte[] plaintext)
+    internal byte[] Seal(byte[] plaintext)
     {
         ArgumentNullException.ThrowIfNull(plaintext);
         lock (_sync)
@@ -43,7 +47,7 @@ public sealed class AccountKeyRingSeal : IDisposable
     /// <param name="value">The sealed value.</param>
     /// <returns>The plaintext.</returns>
     /// <exception cref="CryptographicException">The value was altered, sealed with another key, or for another application.</exception>
-    public byte[] Open(byte[] value)
+    internal byte[] Open(byte[] value)
     {
         ArgumentNullException.ThrowIfNull(value);
         AtRestOpenResult result;

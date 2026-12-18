@@ -20,10 +20,24 @@ public sealed class AtRestXmlEncryptor : IXmlEncryptor
         _seal = seal;
     }
 
+    /// <summary>Whether <paramref name="element"/> is a data-protection master key, the only secret this host seals.</summary>
+    /// <param name="element">A secret's XML.</param>
+    /// <returns>True for a <c>masterKey</c> element with no namespace.</returns>
+    public static bool IsMasterKey(XElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        return element.Name == XName.Get("masterKey");
+    }
+
     /// <inheritdoc />
+    /// <exception cref="ArgumentException"><paramref name="plaintextElement"/> isn't a master key (bam.useraccounts#52).</exception>
     public EncryptedXmlInfo Encrypt(XElement plaintextElement)
     {
         ArgumentNullException.ThrowIfNull(plaintextElement);
+        if (!IsMasterKey(plaintextElement))
+        {
+            throw new ArgumentException("The account key ring seals only data-protection master keys.", nameof(plaintextElement));
+        }
         byte[] plaintext = Encoding.UTF8.GetBytes(plaintextElement.ToString(SaveOptions.DisableFormatting));
         byte[] sealedValue;
         try
