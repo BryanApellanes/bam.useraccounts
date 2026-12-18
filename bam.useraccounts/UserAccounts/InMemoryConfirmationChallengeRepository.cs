@@ -21,8 +21,8 @@ public class InMemoryConfirmationChallengeRepository : IConfirmationChallengeRep
     /// </summary>
     public const int DefaultCapacity = 10_000;
 
-    private readonly Dictionary<string, LinkedListNode<ConfirmationChallenge>> _pendingChallenges = new();
-    private readonly LinkedList<ConfirmationChallenge> _oldestFirst = new();
+    private readonly Dictionary<string, LinkedListNode<PendingChallenge>> _pendingChallenges = new();
+    private readonly LinkedList<PendingChallenge> _oldestFirst = new();
     private readonly Func<DateTime> _utcNow;
     private readonly object _lock = new();
 
@@ -74,7 +74,7 @@ public class InMemoryConfirmationChallengeRepository : IConfirmationChallengeRep
         ArgumentNullException.ThrowIfNull(challenge);
         lock (_lock)
         {
-            if (_pendingChallenges.TryGetValue(challenge.PersonHandle, out LinkedListNode<ConfirmationChallenge>? prior))
+            if (_pendingChallenges.TryGetValue(challenge.PersonHandle, out LinkedListNode<PendingChallenge>? prior))
             {
                 Remove(prior);
             }
@@ -83,7 +83,7 @@ public class InMemoryConfirmationChallengeRepository : IConfirmationChallengeRep
             {
                 Remove(_oldestFirst.First);
             }
-            _pendingChallenges[challenge.PersonHandle] = _oldestFirst.AddLast(challenge);
+            _pendingChallenges[challenge.PersonHandle] = _oldestFirst.AddLast(new PendingChallenge(challenge.PersonHandle, challenge));
         }
     }
 
@@ -91,13 +91,13 @@ public class InMemoryConfirmationChallengeRepository : IConfirmationChallengeRep
     {
         lock (_lock)
         {
-            if (!_pendingChallenges.TryGetValue(personHandle, out LinkedListNode<ConfirmationChallenge>? node))
+            if (!_pendingChallenges.TryGetValue(personHandle, out LinkedListNode<PendingChallenge>? node))
             {
                 return null;
             }
 
             Remove(node);
-            return node.Value;
+            return node.Value.Challenge;
         }
     }
 
@@ -108,15 +108,24 @@ public class InMemoryConfirmationChallengeRepository : IConfirmationChallengeRep
     /// </summary>
     private void DropExpired(DateTime nowUtc)
     {
-        while (_oldestFirst.First != null && _oldestFirst.First.Value.ExpiresUtc < nowUtc)
+        while (_oldestFirst.First != null && _oldestFirst.First.Value.Challenge.ExpiresUtc < nowUtc)
         {
             Remove(_oldestFirst.First);
         }
     }
 
-    private void Remove(LinkedListNode<ConfirmationChallenge> node)
+    /// <summary>
+    /// Removes a pending challenge by the key it was saved under, not the challenge's current
+    /// <see cref="ConfirmationChallenge.PersonHandle"/>, which a caller can change after <see cref="Save"/>.
+    /// </summary>
+    private void Remove(LinkedListNode<PendingChallenge> node)
     {
-        _pendingChallenges.Remove(node.Value.PersonHandle);
+        _pendingChallenges.Remove(node.Value.Key);
         _oldestFirst.Remove(node);
     }
+
+    /// <summary>
+    /// A pending challenge and the key it was saved under.
+    /// </summary>
+    private sealed record PendingChallenge(string Key, ConfirmationChallenge Challenge);
 }

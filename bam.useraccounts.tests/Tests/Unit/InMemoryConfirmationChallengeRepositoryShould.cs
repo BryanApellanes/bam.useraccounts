@@ -173,6 +173,33 @@ public class InMemoryConfirmationChallengeRepositoryShould : UnitTestMenuContain
     }
 
     [UnitTest]
+    public void RemoveByTheSavedKeyWhenTheHandleChangesAfterSave()
+    {
+        When.A<string>("saves a challenge, changes its PersonHandle, then takes the original handle twice",
+            "mutable handle",
+            _ =>
+            {
+                InMemoryConfirmationChallengeRepository repository = new InMemoryConfirmationChallengeRepository();
+                ConfirmationChallenge challenge = Expiring("original", DateTime.UtcNow.AddMinutes(5));
+                repository.Save(challenge);
+                challenge.PersonHandle = "changed";
+                ConfirmationChallenge? first = repository.Take("original");
+                int countAfterTake = repository.Count;
+                ConfirmationChallenge? second = repository.Take("original");
+                return new MutableHandleOutcome(first, countAfterTake, second);
+            })
+        .TheTest
+        .ShouldPass<MutableHandleOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the first take finds the challenge", outcome.First != null);
+            because.ItsTrue($"and leaves nothing behind ({outcome.CountAfterTake})", outcome.CountAfterTake == 0);
+            because.ItsTrue("the second take finds nothing", outcome.Second == null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseAZeroCapacity()
     {
         When.A<int>("builds a store with capacity 0",
@@ -207,4 +234,5 @@ public class InMemoryConfirmationChallengeRepositoryShould : UnitTestMenuContain
     private sealed record ExpiryOutcome(int Before, int After, ConfirmationChallenge? Expired, ConfirmationChallenge? Live);
     private sealed record CapacityOutcome(int Count, string[] Taken);
     private sealed record RenewOutcome(int AfterResave, string[] Taken);
+    private sealed record MutableHandleOutcome(ConfirmationChallenge? First, int CountAfterTake, ConfirmationChallenge? Second);
 }
