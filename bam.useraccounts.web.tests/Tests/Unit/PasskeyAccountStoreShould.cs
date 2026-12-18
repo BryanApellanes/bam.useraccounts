@@ -129,6 +129,76 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
             .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void RefuseARegistryClaimedForActorAuthentication()
+    {
+        When.A<string>("creates the store over a registry the actor-authentication bridge has claimed, then bridges a store it created",
+            () => Path.Combine(Path.GetTempPath(), "pkas-" + Guid.NewGuid().ToString("N")),
+            (root) =>
+            {
+                try
+                {
+                    IDatabase database = Database(root);
+                    ServiceRegistry bridged = ActorStores(Path.Combine(root, "bridged"));
+                    ActorStoresClaim.Claim(bridged, ActorStoresUse.ActorAuthentication);
+                    IAccountConfirmation before = bridged.Get<IAccountConfirmation>();
+                    bool createRefused;
+                    try
+                    {
+                        PasskeyAccountStore.Create(new PasskeyAccountStoreOptions { ActorStores = bridged, AccountDatabase = database });
+                        createRefused = false;
+                    }
+                    catch (ArgumentException)
+                    {
+                        createRefused = true;
+                    }
+                    bool bridgedUntouched = !bridged.Contains<IUserAccountService>()
+                        && bridged.Get<IAccountConfirmation>().GetType() == before.GetType()
+                        && ActorStoresClaim.ClaimedUse(bridged) == ActorStoresUse.ActorAuthentication;
+
+                    ServiceRegistry accounts = PasskeyAccountStore.Create(new PasskeyAccountStoreOptions { ActorStores = ActorStores(Path.Combine(root, "accounts")), AccountDatabase = database });
+                    ActorStoresUse? accountsUse = ActorStoresClaim.ClaimedUse(accounts);
+                    bool bridgeRefused;
+                    try
+                    {
+                        ActorStoresClaim.Claim(accounts, ActorStoresUse.ActorAuthentication);
+                        bridgeRefused = false;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        bridgeRefused = true;
+                    }
+                    bool reclaimAllowed;
+                    try
+                    {
+                        ActorStoresClaim.Claim(bridged, ActorStoresUse.ActorAuthentication);
+                        reclaimAllowed = true;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        reclaimAllowed = false;
+                    }
+                    return new ClaimOutcome(createRefused, bridgedUntouched, accountsUse, bridgeRefused, reclaimAllowed, ActorStoresClaim.ClaimedUse(ActorStores(Path.Combine(root, "fresh"))));
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<ClaimOutcome>((because, outcome) =>
+            {
+                because.ItsTrue("Create refuses a registry claimed for actor authentication, though its admission is off", outcome.CreateRefused);
+                because.ItsTrue("and leaves that registry as it was", outcome.BridgedUntouched);
+                because.ItsTrue($"Create claims the registry it returns for passkey accounts ({outcome.AccountsUse})", outcome.AccountsUse == ActorStoresUse.PasskeyAccounts);
+                because.ItsTrue("so claiming it for actor authentication afterwards is refused", outcome.BridgeRefused);
+                because.ItsTrue("claiming a registry again for the same use is allowed", outcome.ReclaimAllowed);
+                because.ItsTrue($"a fresh registry is unclaimed ({outcome.FreshUse})", outcome.FreshUse is null);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
     private static ServiceRegistry Store(string root)
     {
         return PasskeyAccountStore.Create(new PasskeyAccountStoreOptions
@@ -185,6 +255,8 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
     }
 
     private sealed record RestartOutcome(AccountReply SignedUp, AccountReply SignedIn, AccountReply Stranger, bool DefaultNotifierIsLog);
+
+    private sealed record ClaimOutcome(bool CreateRefused, bool BridgedUntouched, ActorStoresUse? AccountsUse, bool BridgeRefused, bool ReclaimAllowed, ActorStoresUse? FreshUse);
 
     private sealed record RefusalOutcome(List<string> Refused, bool NullRefused, string IssuerName);
 }
