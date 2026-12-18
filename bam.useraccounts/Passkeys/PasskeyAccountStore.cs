@@ -22,7 +22,8 @@ public static class PasskeyAccountStore
     /// <param name="options">The actor stores, account database, and optional server name, notifier and product name.</param>
     /// <returns>The actor-stores registry, now holding the account services.</returns>
     /// <exception cref="ArgumentException">An option is missing, the actor stores aren't a dedicated persistent registry
-    /// with admission off, or the server name differs from their issuer.</exception>
+    /// with admission off, the registry was bridged into actor authentication (<see cref="ActorStoresClaim"/>), or the
+    /// server name differs from their issuer.</exception>
     public static ServiceRegistry Create(PasskeyAccountStoreOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -42,6 +43,12 @@ public static class PasskeyAccountStore
         {
             throw new ArgumentException("PasskeyAccountStoreOptions.ActorStores must be a registry of its own, built with AddPersistentActorStores, AdmitConfirmedActors = false and actor authentication off, and not already used for accounts; never the registry bridged into actor authentication.", nameof(options));
         }
+        // A registry bridged into the host's actor authentication shares its key sets and confirmation with the actor
+        // endpoints; the bridge claims it, so it is refused here whatever its admission setting (bam.useraccounts#46).
+        if (ActorStoresClaim.ClaimedUse(registry) == ActorStoresUse.ActorAuthentication)
+        {
+            throw new ArgumentException("PasskeyAccountStoreOptions.ActorStores is the registry bridged into actor authentication (services.AddActorAuthentication(actorStores)); build a separate one with AddPersistentActorStores for accounts.", nameof(options));
+        }
         // The issuer the stores were built with names the server, so account records and certificates agree.
         string serverName = registry.Get<IActor>().Handle;
         if (string.IsNullOrWhiteSpace(serverName))
@@ -53,6 +60,8 @@ public static class PasskeyAccountStore
             throw new ArgumentException($"PasskeyAccountStoreOptions.ServerName '{options.ServerName}' differs from the issuer '{serverName}' the actor stores were built with.", nameof(options));
         }
 
+        // Claimed before anything is bound, so the actor-authentication bridge refuses this registry from here on.
+        ActorStoresClaim.Claim(registry, ActorStoresUse.PasskeyAccounts);
         ServerSessionSchemaRepository sessions = new ServerSessionSchemaRepository { Database = database };
         sessions.Initialize();
 
