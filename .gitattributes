@@ -1,0 +1,3 @@
+# Line endings: LF in the repository and in every working copy, on every OS (bamtk#285).
+# text=auto leaves files git detects as binary untouched.
+* text=auto eol=lf
