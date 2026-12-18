@@ -60,10 +60,12 @@ public static class PasskeyAccountStore
             throw new ArgumentException($"PasskeyAccountStoreOptions.ServerName '{options.ServerName}' differs from the issuer '{serverName}' the actor stores were built with.", nameof(options));
         }
 
-        // Claimed before anything is bound, so the actor-authentication bridge refuses this registry from here on.
-        ActorStoresClaim.Claim(registry, ActorStoresUse.PasskeyAccounts);
         ServerSessionSchemaRepository sessions = new ServerSessionSchemaRepository { Database = database };
         sessions.Initialize();
+
+        // Claimed once the database is ready and before anything is bound, so a failed Initialize leaves the registry
+        // unclaimed, and the actor-authentication bridge refuses it from here on.
+        ActorStoresClaim.Claim(registry, ActorStoresUse.PasskeyAccounts);
 
         IRegistrationNotifier notifier = options.Notifier
             ?? new RegistrationLog(string.IsNullOrWhiteSpace(options.ProductName) ? serverName : options.ProductName.Trim());
