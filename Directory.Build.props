@@ -1,6 +1,15 @@
 <Project>
+  <!--
+    BamFrameworkRoot resolves the Bam framework libraries bam.useraccounts builds against:
+    - inside bamtk (bamtk.sln two levels up): the sibling framework submodules;
+    - nested beside its framework siblings in another repo, as bam.sites holds it (submodules/bam.base next to
+      submodules/bam.useraccounts): those siblings (bam.useraccounts#48);
+    - otherwise its own nested submodules.
+    A BamFrameworkRoot given on the command line wins over all three.
+  -->
   <PropertyGroup>
-    <BamFrameworkRoot Condition="Exists('$(MSBuildThisFileDirectory)..\..\bamtk.sln')">$(MSBuildThisFileDirectory)..\</BamFrameworkRoot>
-    <BamFrameworkRoot Condition="!Exists('$(MSBuildThisFileDirectory)..\..\bamtk.sln')">$(MSBuildThisFileDirectory)submodules\</BamFrameworkRoot>
+    <BamFrameworkRoot Condition="'$(BamFrameworkRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\bamtk.sln')">$(MSBuildThisFileDirectory)..\</BamFrameworkRoot>
+    <BamFrameworkRoot Condition="'$(BamFrameworkRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\bam.base\bam.base\bam.base.csproj')">$(MSBuildThisFileDirectory)..\</BamFrameworkRoot>
+    <BamFrameworkRoot Condition="'$(BamFrameworkRoot)' == ''">$(MSBuildThisFileDirectory)submodules\</BamFrameworkRoot>
   </PropertyGroup>
 </Project>

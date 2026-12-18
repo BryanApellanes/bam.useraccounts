@@ -1,0 +1,56 @@
+using System.Security.Cryptography;
+using System.Text;
+using Bam.Encryption;
+
+namespace Bam.UserAccounts.Web;
+
+/// <summary>
+/// Seals and opens the key ring's secrets with the host's sealing key (bam.useraccounts#47).  The associated data names
+/// the application, so a key sealed for one site doesn't open as another's.
+/// </summary>
+public sealed class AccountKeyRingSeal : IDisposable
+{
+    private readonly AeadKey _key;
+    private readonly byte[] _associatedData;
+
+    /// <summary>Creates the seal over <paramref name="key"/>, which it now owns.</summary>
+    /// <param name="key">The sealing key.</param>
+    /// <param name="applicationName">The data-protection application name.</param>
+    public AccountKeyRingSeal(AeadKey key, string applicationName)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentException.ThrowIfNullOrWhiteSpace(applicationName);
+        _key = key;
+        _associatedData = Encoding.UTF8.GetBytes("bam.useraccounts.keyring/v1/" + applicationName);
+    }
+
+    /// <summary>Seals <paramref name="plaintext"/>.</summary>
+    /// <param name="plaintext">The secret's XML, as UTF-8.</param>
+    /// <returns>The sealed value.</returns>
+    public byte[] Seal(byte[] plaintext)
+    {
+        ArgumentNullException.ThrowIfNull(plaintext);
+        return AtRestValue.Seal(_key, plaintext, _associatedData);
+    }
+
+    /// <summary>Opens a value <see cref="Seal"/> made.</summary>
+    /// <param name="value">The sealed value.</param>
+    /// <returns>The plaintext.</returns>
+    /// <exception cref="CryptographicException">The value was altered, sealed with another key, or for another application.</exception>
+    public byte[] Open(byte[] value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        AtRestOpenResult result = AtRestValue.Open(_key, value, _associatedData);
+        if (!result.Succeeded || result.Plaintext is null)
+        {
+            throw new CryptographicException("A key in the account key ring could not be opened (" + result.Status + "): it was altered, or sealed with a different key.");
+        }
+        return result.Plaintext;
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _key.Dispose();
+    }
+}
