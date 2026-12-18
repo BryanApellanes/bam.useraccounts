@@ -58,7 +58,7 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
             because.ItsTrue("another key presenting the pinned credential id is refused on its signature", outcome.ForgedKey == PasskeyVerificationFailure.InvalidSignature);
             because.ItsTrue("an assertion for another RP id is refused", outcome.WrongRpId == PasskeyVerificationFailure.RpIdMismatch);
             because.ItsTrue("a fresh response signs in once", outcome.Once);
-            because.ItsTrue("and replaying it finds no pending challenge", outcome.Replayed == PasskeyVerificationFailure.NoPendingChallenge);
+            because.ItsTrue("replaying it finds no pending challenge", outcome.Replayed == PasskeyVerificationFailure.NoPendingChallenge);
             because.ItsTrue("a ceremony id that was never issued is refused", outcome.NoCeremony == PasskeyVerificationFailure.NoPendingChallenge);
         })
         .SoBeHappy()
