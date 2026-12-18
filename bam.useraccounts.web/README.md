@@ -112,6 +112,7 @@ All under `/account`, JSON in and out, camelCase. The types are in `AccountWire.
 | `POST /passkey/additional/begin` | `{}` | `{ options }`. Session required |
 | `POST /passkey/additional/complete` | `{ credential, name? }` | `{ credentialId }`. Session required |
 | `GET /passkeys` | | `{ passkeys: [{ id, name, createdUtc, lastUsedUtc, current, registeredKeySet }] }`. Session required |
+| `GET /passkeys/{id}/pin` | | `{ credentialId, userHandle, publicKeyPem, algorithm, rpId }`: what another site needs to accept exactly this passkey (`PinnedPasskeyCredential`). Only the session's own passkeys, else 404 `NotFound`; `Cache-Control: no-store`. Session required |
 | `POST /passkeys/{id}/name` | `{ name }` | 204. Session required |
 | `DELETE /passkeys/{id}` | | `{ signedOut, nextUrl }`. 409 `KeySetHandoverRequired` when the passkey holds the key set and it can move; `?keySet=keep` removes it anyway and leaves the key registered. Session required |
 | `POST /passkeys/{id}/handover/begin` | `{ heir? }` | `{ handoverId, options }` for `navigator.credentials.get` with the passkey being removed. 404 `NotFound`, 409 `LastCredential`, 400 `InvalidHeir`, 400 `NotKeySet`, 409 `RotationUnavailable`. Session required |

@@ -205,6 +205,11 @@ export async function addPasskey(name) {
     return call("POST", "/passkey/additional/complete", { credential: credentialToJson(credential), name: name || null });
 }
 
+/** The values that pin one of the signed-in person's passkeys on another site (bam.useraccounts#54). */
+export function pinSettings(credentialId) {
+    return call("GET", "/passkeys/" + encodeURIComponent(credentialId) + "/pin");
+}
+
 /** Renames one of the signed-in person's passkeys. */
 export function rename(credentialId, name) {
     return call("POST", "/passkeys/" + encodeURIComponent(credentialId) + "/name", { name: name || null });
@@ -385,6 +390,22 @@ const actions = {
             location.reload();
         }
     },
+    async pin(button, shell) {
+        const settings = await pinSettings(button.dataset.accountCredential);
+        const text = JSON.stringify(settings, null, 2);
+        const row = button.closest(".account-pin");
+        const output = row ? row.querySelector("[data-account-pin-output]") : null;
+        if (output) {
+            output.textContent = text;
+            output.hidden = false;
+        }
+        try {
+            await navigator.clipboard.writeText(text);
+            status(shell, message("pinCopied", "Pin settings copied."), false);
+        } catch {
+            status(shell, message("pinShown", "Copy the pin settings below."), false);
+        }
+    },
     async cancelrecovery(button) {
         await cancelRecovery(button.dataset.accountRecovery);
         location.reload();
@@ -402,7 +423,7 @@ const actions = {
 const ceremonies = new Set(["register", "signin", "add", "recover"]);
 
 // Actions that change a signed-in account. Only the manage page renders them.
-const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery"]);
+const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery", "pin"]);
 
 function onAccountPage(path) {
     return path === prefix || path.startsWith(prefix + "/");

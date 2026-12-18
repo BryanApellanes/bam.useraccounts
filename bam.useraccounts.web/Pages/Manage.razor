@@ -82,6 +82,11 @@
                         <span>· @Site.Strings.LastUsedPrefix @Day(lastUsed)</span>
                     }
                 </span>
+                <div class="account-pin">
+                    <PasskeyButton Mode="pin" CredentialId="@passkey.CredentialId" Label="@Site.Strings.CopyPinSettings" CssClass="btn-outline-secondary btn-sm" />
+                    <span class="account-pin-note text-muted small">@Site.Strings.PinSettingsNote</span>
+                    <pre class="account-pin-output small" data-account-pin-output hidden></pre>
+                </div>
                 @if (HoldsKeySet(passkey) && _passkeys.Count > 1)
                 {
                     <span class="account-keyset-note text-muted small">@(_keySetMoves ? Site.Strings.KeySetMovesNote : Site.Strings.KeySetStaysNote)</span>

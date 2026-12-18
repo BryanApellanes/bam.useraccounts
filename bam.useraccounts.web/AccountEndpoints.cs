@@ -53,6 +53,7 @@ public static class AccountEndpoints
             group.MapGet("/handle/{handle}/availability", CheckHandle).RequireRateLimiting(AccountRateLimitOptions.AvailabilityPolicy);
         }
         group.MapGet("/passkeys", ListPasskeys).RequireAuthorization(AccountWebRegistration.Policy);
+        group.MapGet("/passkeys/{credentialId}/pin", PinSettings).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapPost("/passkeys/{credentialId}/name", RenameAsync).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapDelete("/passkeys/{credentialId}", RemoveAsync).RequireAuthorization(AccountWebRegistration.Policy);
         // Signed in, but each begin stores a challenge row and each complete runs a ceremony, so
@@ -280,6 +281,21 @@ public static class AccountEndpoints
         response.KeySetRecoverable = pending is null && recovery.IsRecoverable(handle);
         response.KeySetUnrecoverable = pending is null && !response.KeySetRecoverable && recovery.IsUnrecoverable(handle);
         return Json(response);
+    }
+
+    // The values another site needs to accept exactly this passkey (bam.useraccounts#54): all public, but only for
+    // the signed-in person's own passkeys, and never cached, because the user handle ties one person's credentials together.
+    private static IResult PinSettings(string credentialId, HttpContext context, IPasskeyInventory inventory, PasskeyOptions passkeys, AccountSiteOptions site)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        string handle = AccountPrincipal.Handle(context.User)!;
+        PasskeyCredentialData? credential = inventory.List(handle)
+            .FirstOrDefault(candidate => string.Equals(candidate.CredentialId, credentialId, StringComparison.Ordinal));
+        if (credential is null)
+        {
+            return Refusal(StatusCodes.Status404NotFound, AccountErrorCodes.NotFound, site.Strings.ActionFailedMessage);
+        }
+        return Json(PasskeyPinSettings.Of(credential, passkeys.RpId));
     }
 
     private static async Task<IResult> RenameAsync(string credentialId, HttpContext context, IPasskeyInventory inventory, AccountSiteOptions site)

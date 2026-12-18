@@ -412,3 +412,42 @@ public sealed class PasskeySummary
         };
     }
 }
+
+/// <summary>
+/// The settings that pin one passkey on another site (bam.useraccounts#54): what a <c>PinnedPasskeyCredential</c>
+/// needs to accept exactly this passkey.  Every value is public (an id, an opaque user handle, a public key and its
+/// algorithm); none of them signs anything.
+/// </summary>
+public sealed class PasskeyPinSettings
+{
+    /// <summary>The credential id, base64url.</summary>
+    public string CredentialId { get; set; } = string.Empty;
+
+    /// <summary>The user handle the authenticator returns with each assertion, base64url.</summary>
+    public string UserHandle { get; set; } = string.Empty;
+
+    /// <summary>The credential's public key as PEM.</summary>
+    public string PublicKeyPem { get; set; } = string.Empty;
+
+    /// <summary>The COSE algorithm of the key (-7 for ES256, -257 for RS256).</summary>
+    public long Algorithm { get; set; }
+
+    /// <summary>The relying party id the passkey was registered for.</summary>
+    public string RpId { get; set; } = string.Empty;
+
+    /// <summary>Builds the settings of a stored credential.</summary>
+    /// <param name="credential">The stored credential.</param>
+    /// <param name="rpId">The relying party id of this host.</param>
+    public static PasskeyPinSettings Of(PasskeyCredentialData credential, string rpId)
+    {
+        ArgumentNullException.ThrowIfNull(credential);
+        return new PasskeyPinSettings
+        {
+            CredentialId = credential.CredentialId,
+            UserHandle = credential.UserHandle,
+            PublicKeyPem = credential.PublicKeyPem,
+            Algorithm = credential.Algorithm,
+            RpId = rpId
+        };
+    }
+}
