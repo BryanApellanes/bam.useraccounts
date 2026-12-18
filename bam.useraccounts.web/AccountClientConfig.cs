@@ -39,6 +39,8 @@ public sealed class AccountClientConfig
         config.Messages["actionFailed"] = strings.ActionFailedMessage;
         config.Messages["working"] = strings.WorkingMessage;
         config.Messages["removeConfirmation"] = strings.RemoveConfirmation;
+        config.Messages["pinCopied"] = strings.PinSettingsCopiedMessage;
+        config.Messages["pinShown"] = strings.PinSettingsShownMessage;
         config.Messages["keySetHandoverPrompt"] = strings.KeySetHandoverPrompt;
         config.Messages["keySetKeepConfirmation"] = recoveryAvailable ? strings.KeySetKeepRecoverableConfirmation : strings.KeySetKeepConfirmation;
         config.Messages["handoverFailed"] = strings.HandoverFailedMessage;

@@ -56,6 +56,18 @@ public sealed class AccountStrings
     /// <summary>The rename button.</summary>
     public string Rename { get; set; } = "Rename";
 
+    /// <summary>The button on each passkey that shows and copies its pin settings.</summary>
+    public string CopyPinSettings { get; set; } = "Copy pin settings";
+
+    /// <summary>The line beside <see cref="CopyPinSettings"/> saying what the settings are for.</summary>
+    public string PinSettingsNote { get; set; } = "For a site that accepts only this passkey. These values are public and can't sign you in by themselves.";
+
+    /// <summary>Shown when the pin settings were copied to the clipboard.</summary>
+    public string PinSettingsCopiedMessage { get; set; } = "Pin settings copied.";
+
+    /// <summary>Shown when the browser wouldn't copy; the settings are on the page to copy by hand.</summary>
+    public string PinSettingsShownMessage { get; set; } = "Copy the pin settings below.";
+
     /// <summary>The remove button.</summary>
     public string Remove { get; set; } = "Remove";
 

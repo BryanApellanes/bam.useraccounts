@@ -193,12 +193,12 @@ public sealed class AccountHost : IDisposable
         string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
         string? setCookie = response.Headers.TryGetValues("Set-Cookie", out IEnumerable<string>? values) ? string.Join("\n", values) : null;
         MediaTypeHeaderValue? contentType = response.Content.Headers.ContentType;
-        return new AccountReply(response.StatusCode, body, setCookie, response.Headers.Location?.ToString(), contentType?.MediaType);
+        return new AccountReply(response.StatusCode, body, setCookie, response.Headers.Location?.ToString(), contentType?.MediaType, response.Headers.CacheControl?.ToString());
     }
 }
 
 /// <summary>What one request to the test host came back with.</summary>
-public sealed record AccountReply(HttpStatusCode Status, string Body, string? SetCookie, string? Location, string? MediaType)
+public sealed record AccountReply(HttpStatusCode Status, string Body, string? SetCookie, string? Location, string? MediaType, string? CacheControl = null)
 {
     /// <summary>The session cookie as a <c>Cookie</c> header value, or null when none was issued (or it was cleared).</summary>
     public string? SessionCookie
