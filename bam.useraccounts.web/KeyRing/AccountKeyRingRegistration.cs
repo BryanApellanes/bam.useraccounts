@@ -201,7 +201,7 @@ public static class AccountKeyRingRegistration
                     {
                         // What opens must be a master key, so a sealed secret can only ever stand for one.
                         XElement opened = XElement.Parse(System.Text.Encoding.UTF8.GetString(plaintext));
-                        if (opened.Name.LocalName != "masterKey")
+                        if (!KeyRingXml.IsMasterKey(opened))
                         {
                             throw new System.Security.Cryptography.CryptographicException("A sealed secret in the ring isn't a master key.");
                         }

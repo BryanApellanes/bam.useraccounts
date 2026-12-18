@@ -28,9 +28,12 @@ public sealed class AccountKeyRingSeal : IDisposable
     }
 
     /// <summary>
-    /// Seals <paramref name="plaintext"/>.  Internal, so the only way in is <see cref="AtRestXmlEncryptor"/>, which seals
-    /// nothing but a data-protection master key: a caller holding this singleton can't seal a key of its choosing for the
-    /// ring to trust (bam.useraccounts#52).
+    /// Seals <paramref name="plaintext"/>.  Internal, and <see cref="AtRestXmlEncryptor"/>'s constructor is too, so holding
+    /// this public singleton isn't enough to seal anything (bam.useraccounts#52).  The encryptor seals only data-protection
+    /// master keys.  Residual by design: the one encryptor <c>AddAccountKeyRing</c> configures is data protection's
+    /// <c>KeyManagementOptions.XmlEncryptor</c>, which any code in the process can resolve through
+    /// <c>IOptions&lt;KeyManagementOptions&gt;</c> and use to seal a master key; that is in-process code, which can also read
+    /// the sealing key directly.
     /// </summary>
     /// <param name="plaintext">The secret's XML, as UTF-8.</param>
     /// <returns>The sealed value.</returns>

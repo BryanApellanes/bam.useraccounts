@@ -42,7 +42,7 @@ public sealed class AtRestXmlDecryptor : IXmlDecryptor
             XElement secret = XElement.Parse(Encoding.UTF8.GetString(plaintext));
             // The encryptor seals only master keys, so anything else was sealed some other way: refuse it rather than hand
             // data protection a secret it didn't write (bam.useraccounts#52).
-            if (!AtRestXmlEncryptor.IsMasterKey(secret))
+            if (!KeyRingXml.IsMasterKey(secret))
             {
                 throw new CryptographicException("A sealed secret in the account key ring is not a master key.");
             }

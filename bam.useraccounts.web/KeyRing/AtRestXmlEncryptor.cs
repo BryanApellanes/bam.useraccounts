@@ -12,21 +12,15 @@ public sealed class AtRestXmlEncryptor : IXmlEncryptor
 
     private readonly AccountKeyRingSeal _seal;
 
-    /// <summary>Creates the encryptor.</summary>
+    /// <summary>
+    /// Creates the encryptor.  Internal: <c>AddAccountKeyRing</c> makes the one instance data protection uses, so holding the
+    /// public <see cref="AccountKeyRingSeal"/> singleton isn't enough to seal a master key of one's choosing (bam.useraccounts#52).
+    /// </summary>
     /// <param name="seal">The host's seal.</param>
-    public AtRestXmlEncryptor(AccountKeyRingSeal seal)
+    internal AtRestXmlEncryptor(AccountKeyRingSeal seal)
     {
         ArgumentNullException.ThrowIfNull(seal);
         _seal = seal;
-    }
-
-    /// <summary>Whether <paramref name="element"/> is a data-protection master key, the only secret this host seals.</summary>
-    /// <param name="element">A secret's XML.</param>
-    /// <returns>True for a <c>masterKey</c> element with no namespace.</returns>
-    public static bool IsMasterKey(XElement element)
-    {
-        ArgumentNullException.ThrowIfNull(element);
-        return element.Name == XName.Get("masterKey");
     }
 
     /// <inheritdoc />
@@ -34,7 +28,7 @@ public sealed class AtRestXmlEncryptor : IXmlEncryptor
     public EncryptedXmlInfo Encrypt(XElement plaintextElement)
     {
         ArgumentNullException.ThrowIfNull(plaintextElement);
-        if (!IsMasterKey(plaintextElement))
+        if (!KeyRingXml.IsMasterKey(plaintextElement))
         {
             throw new ArgumentException("The account key ring seals only data-protection master keys.", nameof(plaintextElement));
         }

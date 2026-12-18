@@ -332,13 +332,32 @@ public class AccountKeyRingShould : UnitTestMenuContainer
                     AccountKeyRingSeal seal = provider.GetRequiredService<AccountKeyRingSeal>();
                     AtRestXmlEncryptor encryptor = new AtRestXmlEncryptor(seal);
                     AtRestXmlDecryptor decryptor = new AtRestXmlDecryptor(provider);
+                    bool noPublicConstructor = typeof(AtRestXmlEncryptor).GetConstructors().Length == 0;
                     bool encryptRefused = Throws<ArgumentException>(() => encryptor.Encrypt(new XElement("chosenKey", new XElement("value", "AAAA"))));
+                    bool namespacedRefused = Throws<ArgumentException>(() => encryptor.Encrypt(new XElement(KeyRingXml.Namespace + "masterKey", new XElement("value", "AAAA"))));
                     XElement masterKey = new XElement("masterKey", new XElement("value", "AAAA"));
                     bool roundTrips = XNode.DeepEquals(decryptor.Decrypt(encryptor.Encrypt(masterKey).EncryptedElement), masterKey);
                     byte[] chosen = System.Text.Encoding.UTF8.GetBytes("<chosenKey><value>AAAA</value></chosenKey>");
-                    XElement sealedChosen = new XElement(AtRestXmlEncryptor.ElementName, new XAttribute("version", "1"), Convert.ToBase64String(seal.Seal(chosen)));
-                    bool decryptRefused = Throws<CryptographicException>(() => decryptor.Decrypt(sealedChosen));
-                    return new MasterKeyOnlyOutcome(encryptRefused, roundTrips, decryptRefused);
+                    byte[] sealedValue = seal.Seal(chosen);
+                    // The seal itself opens the value, so a refusal below can only come from the decryptor's master-key guard.
+                    bool sealOpens = seal.Open(sealedValue).Length == chosen.Length;
+                    XElement sealedChosen = new XElement(AtRestXmlEncryptor.ElementName, new XAttribute("version", "1"), Convert.ToBase64String(sealedValue));
+                    string decryptRefusal = string.Empty;
+                    try
+                    {
+                        decryptor.Decrypt(sealedChosen);
+                    }
+                    catch (CryptographicException refused)
+                    {
+                        decryptRefusal = refused.Message;
+                    }
+                    string unsealedRoot = Path.Combine(root, "unsealed");
+                    Protect(Unsealed(unsealedRoot));
+                    XElement unsealed = XDocument.Load(Directory.GetFiles(unsealedRoot, "*.xml")[0]).Root!;
+                    bool plainBefore = KeyRingXml.IsPlainUnsealed(unsealed);
+                    unsealed.Descendants().First(element => element.Name.LocalName == "masterKey").Name = KeyRingXml.Namespace + "masterKey";
+                    bool namespacedNotPlain = !KeyRingXml.IsPlainUnsealed(unsealed);
+                    return new MasterKeyOnlyOutcome(noPublicConstructor, encryptRefused, namespacedRefused, roundTrips, sealOpens, decryptRefusal, plainBefore && namespacedNotPlain);
                 }
                 finally
                 {
@@ -348,9 +367,13 @@ public class AccountKeyRingShould : UnitTestMenuContainer
             .TheTest
             .ShouldPass<MasterKeyOnlyOutcome>((because, outcome) =>
             {
+                because.ItsTrue("the encryptor has no public constructor, so holding the seal isn't enough to seal", outcome.NoPublicConstructor);
                 because.ItsTrue("the encryptor refuses to seal anything but a master key", outcome.EncryptRefused);
+                because.ItsTrue("including a masterKey in a namespace", outcome.NamespacedRefused);
                 because.ItsTrue("a master key still seals and opens", outcome.MasterKeyRoundTrips);
-                because.ItsTrue("the decryptor refuses a sealed secret that isn't a master key", outcome.DecryptRefused);
+                because.ItsTrue("the seal opens the directly sealed value", outcome.SealOpens);
+                because.ItsTrue($"so the decryptor's refusal is its master-key guard ({outcome.DecryptRefusal})", outcome.DecryptRefusal.Contains("not a master key", StringComparison.Ordinal));
+                because.ItsTrue("an unsealed key is plain only while its masterKey has no namespace", outcome.NamespacedMasterKeyNotPlain);
             })
             .SoBeHappy()
             .UnlessItFailed();
@@ -565,7 +588,7 @@ public class AccountKeyRingShould : UnitTestMenuContainer
 
     private sealed record InsidePlantOutcome(int KeysRead, string Result);
 
-    private sealed record MasterKeyOnlyOutcome(bool EncryptRefused, bool MasterKeyRoundTrips, bool DecryptRefused);
+    private sealed record MasterKeyOnlyOutcome(bool NoPublicConstructor, bool EncryptRefused, bool NamespacedRefused, bool MasterKeyRoundTrips, bool SealOpens, string DecryptRefusal, bool NamespacedMasterKeyNotPlain);
 
     private sealed record RestartOutcome(string AfterRestart, int KeyFiles, bool SecretSealed, bool NoPlainKey, bool SealKeyApart);
 
