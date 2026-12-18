@@ -24,6 +24,19 @@ public static class KeyRingXml
         return element.Name.LocalName == "key";
     }
 
+    /// <summary>
+    /// Whether <paramref name="element"/> is a data-protection master key: <c>masterKey</c> with no namespace, the only secret
+    /// this host seals or reseals.  The one definition the encryptor, decryptor, reseal and start-up checks share
+    /// (bam.useraccounts#52); <see cref="IsSealed"/>'s deny check keeps the broader local-name match on purpose.
+    /// </summary>
+    /// <param name="element">A secret's XML.</param>
+    /// <returns>True for a no-namespace <c>masterKey</c>.</returns>
+    internal static bool IsMasterKey(XElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        return element.Name == XName.Get("masterKey");
+    }
+
     /// <summary>The deserializer data protection names on every key this host writes.</summary>
     public const string DeserializerTypeName = "Microsoft.AspNetCore.DataProtection.AuthenticatedEncryption.ConfigurationModel.AuthenticatedEncryptorDescriptorDeserializer";
 
@@ -96,7 +109,7 @@ public static class KeyRingXml
             return false;
         }
         List<XElement> marked = key.Descendants().Where(element => (bool?)element.Attribute(RequiresEncryption) == true).ToList();
-        return marked.Count == 1 && marked[0].Parent == inner[0] && marked[0].Name.LocalName == "masterKey";
+        return marked.Count == 1 && marked[0].Parent == inner[0] && IsMasterKey(marked[0]);
     }
 
     /// <summary>Whether an assembly-qualified type name names <paramref name="typeName"/> in <paramref name="assemblyName"/>, whatever its version.</summary>

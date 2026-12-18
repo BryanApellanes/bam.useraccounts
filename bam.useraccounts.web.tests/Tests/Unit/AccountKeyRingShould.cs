@@ -234,6 +234,158 @@ public class AccountKeyRingShould : UnitTestMenuContainer
             .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void IgnoreAClearMasterKeyBesideACopiedSecretInsideTheDescriptor()
+    {
+        When.A<string>("plants a key whose inner descriptor holds a clear master key and, after it, a sealed secret copied from a real key",
+            () => NewRoot(),
+            (root) =>
+            {
+                try
+                {
+                    Protect(Sealed(root));
+                    XElement copied = new XElement(XDocument.Load(Directory.GetFiles(Ring(root), "*.xml")[0]).Descendants(KeyRingXml.EncryptedSecret).First());
+                    string plantRoot = Path.Combine(root, "plant");
+                    string attackerValue = Protect(Unsealed(plantRoot));
+                    string plantFile = Directory.GetFiles(plantRoot, "*.xml")[0];
+                    XDocument planted = XDocument.Load(plantFile);
+                    XElement masterKey = planted.Descendants().First(element => element.Name.LocalName == "masterKey");
+                    masterKey.Attribute(KeyRingXml.RequiresEncryption)!.Remove();
+                    masterKey.AddAfterSelf(copied);
+                    planted.Save(Path.Combine(Ring(root), Path.GetFileName(plantFile)));
+                    int keysRead = Repository(root).GetAllElements().Count(element => element.Name.LocalName == "key");
+                    string result;
+                    try
+                    {
+                        result = Unprotect(Sealed(root), attackerValue);
+                    }
+                    catch (Exception refused)
+                    {
+                        result = "refused: " + refused.GetType().Name;
+                    }
+                    return new InsidePlantOutcome(keysRead, result);
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<InsidePlantOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"only the real key is read ({outcome.KeysRead})", outcome.KeysRead == 1);
+                because.ItsTrue($"the attacker's value isn't accepted ({outcome.Result})", outcome.Result != Payload);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseEachShapeASealedKeyMustNotHave()
+    {
+        When.A<string>("takes a real sealed key and changes it one way at a time, each caught by one clause of IsSealed",
+            () => NewRoot(),
+            (root) =>
+            {
+                try
+                {
+                    Protect(Sealed(root));
+                    XElement real = XDocument.Load(Directory.GetFiles(Ring(root), "*.xml")[0]).Root!;
+                    Dictionary<string, bool> sealedAfter = new Dictionary<string, bool>();
+                    sealedAfter["unchanged"] = KeyRingXml.IsSealed(new XElement(real));
+                    // A master key nested where the algorithm allowlist doesn't look: only the masterKey clause sees it.
+                    sealedAfter["master key inside an algorithm element"] = KeyRingXml.IsSealed(Changed(real, inner => inner.Element("encryption")!.Add(new XElement("masterKey", new XElement("value", "AAAA")))));
+                    // An unknown element beside the algorithms and the secret: only onlyAlgorithmsBeside sees it.
+                    sealedAfter["an unknown element beside the algorithms"] = KeyRingXml.IsSealed(Changed(real, inner => inner.Add(new XElement("note"))));
+                    // A secret still marked for encryption under another name: only the requiresEncryption clause sees it.
+                    sealedAfter["an element still marked for encryption"] = KeyRingXml.IsSealed(Changed(real, inner => inner.Element("validation")!.Add(new XAttribute(KeyRingXml.RequiresEncryption, "true"))));
+                    return sealedAfter;
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<Dictionary<string, bool>>((because, sealedAfter) =>
+            {
+                because.ItsTrue("the key as written is sealed", sealedAfter["unchanged"]);
+                foreach (KeyValuePair<string, bool> change in sealedAfter.Where(entry => entry.Key != "unchanged"))
+                {
+                    because.ItsTrue($"{change.Key}: not sealed", !change.Value);
+                }
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void SealAndOpenOnlyMasterKeys()
+    {
+        When.A<string>("asks the encryptor to seal something other than a master key, and the decryptor to open one sealed directly",
+            () => NewRoot(),
+            (root) =>
+            {
+                try
+                {
+                    using ServiceProvider provider = Sealed(root).BuildServiceProvider();
+                    AccountKeyRingSeal seal = provider.GetRequiredService<AccountKeyRingSeal>();
+                    AtRestXmlEncryptor encryptor = new AtRestXmlEncryptor(seal);
+                    AtRestXmlDecryptor decryptor = new AtRestXmlDecryptor(provider);
+                    bool noPublicConstructor = typeof(AtRestXmlEncryptor).GetConstructors().Length == 0;
+                    bool encryptRefused = Throws<ArgumentException>(() => encryptor.Encrypt(new XElement("chosenKey", new XElement("value", "AAAA"))));
+                    bool namespacedRefused = Throws<ArgumentException>(() => encryptor.Encrypt(new XElement(KeyRingXml.Namespace + "masterKey", new XElement("value", "AAAA"))));
+                    XElement masterKey = new XElement("masterKey", new XElement("value", "AAAA"));
+                    bool roundTrips = XNode.DeepEquals(decryptor.Decrypt(encryptor.Encrypt(masterKey).EncryptedElement), masterKey);
+                    byte[] chosen = System.Text.Encoding.UTF8.GetBytes("<chosenKey><value>AAAA</value></chosenKey>");
+                    byte[] sealedValue = seal.Seal(chosen);
+                    // The seal itself opens the value, so a refusal below can only come from the decryptor's master-key guard.
+                    bool sealOpens = seal.Open(sealedValue).Length == chosen.Length;
+                    XElement sealedChosen = new XElement(AtRestXmlEncryptor.ElementName, new XAttribute("version", "1"), Convert.ToBase64String(sealedValue));
+                    string decryptRefusal = string.Empty;
+                    try
+                    {
+                        decryptor.Decrypt(sealedChosen);
+                    }
+                    catch (CryptographicException refused)
+                    {
+                        decryptRefusal = refused.Message;
+                    }
+                    string unsealedRoot = Path.Combine(root, "unsealed");
+                    Protect(Unsealed(unsealedRoot));
+                    XElement unsealed = XDocument.Load(Directory.GetFiles(unsealedRoot, "*.xml")[0]).Root!;
+                    bool plainBefore = KeyRingXml.IsPlainUnsealed(unsealed);
+                    unsealed.Descendants().First(element => element.Name.LocalName == "masterKey").Name = KeyRingXml.Namespace + "masterKey";
+                    bool namespacedNotPlain = !KeyRingXml.IsPlainUnsealed(unsealed);
+                    return new MasterKeyOnlyOutcome(noPublicConstructor, encryptRefused, namespacedRefused, roundTrips, sealOpens, decryptRefusal, plainBefore && namespacedNotPlain);
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<MasterKeyOnlyOutcome>((because, outcome) =>
+            {
+                because.ItsTrue("the encryptor has no public constructor, so holding the seal isn't enough to seal", outcome.NoPublicConstructor);
+                because.ItsTrue("the encryptor refuses to seal anything but a master key", outcome.EncryptRefused);
+                because.ItsTrue("including a masterKey in a namespace", outcome.NamespacedRefused);
+                because.ItsTrue("a master key still seals and opens", outcome.MasterKeyRoundTrips);
+                because.ItsTrue("the seal opens the directly sealed value", outcome.SealOpens);
+                because.ItsTrue($"so the decryptor's refusal is its master-key guard ({outcome.DecryptRefusal})", outcome.DecryptRefusal.Contains("not a master key", StringComparison.Ordinal));
+                because.ItsTrue("an unsealed key is plain only while its masterKey has no namespace", outcome.NamespacedMasterKeyNotPlain);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    private static XElement Changed(XElement key, Action<XElement> change)
+    {
+        XElement copy = new XElement(key);
+        change(copy.Element("descriptor")!.Element("descriptor")!);
+        return copy;
+    }
+
     private static SealedOnlyXmlRepository Repository(string root)
     {
         return new SealedOnlyXmlRepository(new Microsoft.AspNetCore.DataProtection.Repositories.FileSystemXmlRepository(new DirectoryInfo(Ring(root)), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance));
@@ -433,6 +585,10 @@ public class AccountKeyRingShould : UnitTestMenuContainer
         {
         }
     }
+
+    private sealed record InsidePlantOutcome(int KeysRead, string Result);
+
+    private sealed record MasterKeyOnlyOutcome(bool NoPublicConstructor, bool EncryptRefused, bool NamespacedRefused, bool MasterKeyRoundTrips, bool SealOpens, string DecryptRefusal, bool NamespacedMasterKeyNotPlain);
 
     private sealed record RestartOutcome(string AfterRestart, int KeyFiles, bool SecretSealed, bool NoPlainKey, bool SealKeyApart);
 

@@ -27,10 +27,17 @@ public sealed class AccountKeyRingSeal : IDisposable
         _associatedData = Encoding.UTF8.GetBytes("bam.useraccounts.keyring/v1/" + applicationName);
     }
 
-    /// <summary>Seals <paramref name="plaintext"/>.</summary>
+    /// <summary>
+    /// Seals <paramref name="plaintext"/>.  Internal, and <see cref="AtRestXmlEncryptor"/>'s constructor is too, so holding
+    /// this public singleton isn't enough to seal anything (bam.useraccounts#52).  The encryptor seals only data-protection
+    /// master keys.  Residual by design: the one encryptor <c>AddAccountKeyRing</c> configures is data protection's
+    /// <c>KeyManagementOptions.XmlEncryptor</c>, which any code in the process can resolve through
+    /// <c>IOptions&lt;KeyManagementOptions&gt;</c> and use to seal a master key; that is in-process code, which can also read
+    /// the sealing key directly.
+    /// </summary>
     /// <param name="plaintext">The secret's XML, as UTF-8.</param>
     /// <returns>The sealed value.</returns>
-    public byte[] Seal(byte[] plaintext)
+    internal byte[] Seal(byte[] plaintext)
     {
         ArgumentNullException.ThrowIfNull(plaintext);
         lock (_sync)
@@ -43,7 +50,7 @@ public sealed class AccountKeyRingSeal : IDisposable
     /// <param name="value">The sealed value.</param>
     /// <returns>The plaintext.</returns>
     /// <exception cref="CryptographicException">The value was altered, sealed with another key, or for another application.</exception>
-    public byte[] Open(byte[] value)
+    internal byte[] Open(byte[] value)
     {
         ArgumentNullException.ThrowIfNull(value);
         AtRestOpenResult result;

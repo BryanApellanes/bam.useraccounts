@@ -16,6 +16,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The tests seal a non-master-key secret directly to pin the decryptor's refusal (bam.useraccounts#52). -->
+    <InternalsVisibleTo Include="bam.useraccounts.web.tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\bam.useraccounts\bam.useraccounts.csproj" />
     <!-- AnonymousAccessAttribute: marks the account routes for hosts that also run the actor middleware. -->
     <ProjectReference Include="$(BamFrameworkRoot)bam.protocol\bam.protocol\bam.protocol.csproj" />
