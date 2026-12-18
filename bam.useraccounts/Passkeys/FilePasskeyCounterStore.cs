@@ -7,9 +7,22 @@ namespace Bam.UserAccounts.Passkeys;
 /// <summary>
 /// An <see cref="IPasskeyCounterStore"/> that keeps one small file per credential in a directory on the host's
 /// volume, so the counter survives a restart.  The file is named for the SHA-256 of the credential id, never the id
-/// itself, so an id can't choose a path.  <see cref="TryAdvance"/> holds the file open exclusively while it reads,
-/// compares and writes, so two processes on the host can't both advance from the same value.
+/// itself, so an id can't choose a path.
 /// </summary>
+/// <remarks>
+/// <para>
+/// <see cref="TryAdvance"/> holds a companion <c>.lock</c> file open exclusively while it reads, compares and
+/// writes, so two processes on the host can't both advance from the same value.  The new counter is written to a
+/// temporary file and moved over the old one, so a crash mid-write leaves the old counter, never an empty or
+/// partial file.
+/// </para>
+/// <para>
+/// A counter file that exists but is empty or isn't a number throws <see cref="InvalidDataException"/>: reading it
+/// as 0 would accept any counter.  A missing file reads as 0.  To recover a passkey that is refused because its
+/// authenticator now reports a lower counter (for example one that went back to reporting 0), delete its
+/// <c>.counter</c> file; the next sign-in starts the count again.
+/// </para>
+/// </remarks>
 public sealed class FilePasskeyCounterStore : IPasskeyCounterStore
 {
     private readonly DirectoryInfo _directory;
@@ -24,68 +37,82 @@ public sealed class FilePasskeyCounterStore : IPasskeyCounterStore
     }
 
     /// <inheritdoc />
+    /// <exception cref="InvalidDataException">The counter file exists but is empty or not a number.</exception>
     public long Read(string credentialId)
     {
         lock (_lock)
         {
-            string path = PathFor(credentialId);
-            if (!File.Exists(path))
-            {
-                return 0;
-            }
-
-            using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return ReadCounter(stream);
+            return ReadCounter(PathFor(credentialId, ".counter"));
         }
     }
 
     /// <inheritdoc />
+    /// <exception cref="InvalidDataException">The counter file exists but is empty or not a number.</exception>
+    /// <exception cref="IOException">The new counter could not be written; the old one is left in place.</exception>
     public bool TryAdvance(string credentialId, long expected, long next)
     {
         lock (_lock)
         {
+            string path = PathFor(credentialId, ".counter");
+            FileStream gate;
             try
             {
-                using FileStream stream = new FileStream(PathFor(credentialId), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                if (ReadCounter(stream) != expected)
+                gate = new FileStream(PathFor(credentialId, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                // Another process is advancing this counter: refuse this sign-in rather than race it.
+                return false;
+            }
+
+            using (gate)
+            {
+                if (ReadCounter(path) != expected)
                 {
                     return false;
                 }
 
-                byte[] bytes = Encoding.ASCII.GetBytes(next.ToString(CultureInfo.InvariantCulture));
-                stream.SetLength(0);
-                stream.Write(bytes, 0, bytes.Length);
-                stream.Flush(true);
-                return true;
-            }
-            catch (IOException)
-            {
-                // Another process holds the file: refuse this sign-in rather than risk accepting a replayed counter.
-                return false;
+                string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        byte[] bytes = Encoding.ASCII.GetBytes(next.ToString(CultureInfo.InvariantCulture));
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush(true);
+                    }
+                    File.Move(temporary, path, true);
+                    return true;
+                }
+                finally
+                {
+                    if (File.Exists(temporary))
+                    {
+                        File.Delete(temporary);
+                    }
+                }
             }
         }
     }
 
-    private string PathFor(string credentialId)
+    private string PathFor(string credentialId, string extension)
     {
         ArgumentException.ThrowIfNullOrEmpty(credentialId);
         string name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(credentialId))).ToLowerInvariant();
-        return Path.Combine(_directory.FullName, name + ".counter");
+        return Path.Combine(_directory.FullName, name + extension);
     }
 
-    private static long ReadCounter(FileStream stream)
+    private static long ReadCounter(string path)
     {
-        stream.Position = 0;
-        using StreamReader reader = new StreamReader(stream, Encoding.ASCII, false, 64, leaveOpen: true);
-        string text = reader.ReadToEnd().Trim();
-        if (text.Length == 0)
+        if (!File.Exists(path))
         {
             return 0;
         }
 
-        // A file that doesn't parse must not reset the counter to 0, which would accept any counter.
+        string text = File.ReadAllText(path, Encoding.ASCII).Trim();
+        // An empty or unparseable file must not read as 0, which would accept any counter.
         return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long counter)
             ? counter
-            : throw new InvalidDataException($"The passkey counter file '{stream.Name}' is not a number.");
+            : throw new InvalidDataException($"The passkey counter file '{path}' is empty or not a number.");
     }
 }

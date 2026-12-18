@@ -8,15 +8,16 @@ namespace Bam.UserAccounts.Passkeys;
 /// <summary>
 /// Signs in with exactly one pinned passkey and no account store (bam.useraccounts#43).  <see cref="Begin"/> issues a
 /// single-use challenge that allows only the pinned credential; <see cref="Complete"/> takes that challenge, refuses any
-/// other credential, verifies the assertion with <see cref="PasskeyAssertionVerifier"/> (origin, including
-/// related origins where the options list them, RP id, user presence and verification policy, signature), and accepts
+/// other credential, verifies the assertion with <see cref="PasskeyAssertionVerifier"/> (origin, RP id,
+/// user handle, user presence and verification policy, signature), and accepts
 /// the authenticator's signature counter only if it advances past the stored one.
 /// </summary>
 /// <remarks>
 /// A challenge is removed before it is verified, so a replayed or retried response finds nothing pending.  An
 /// authenticator that reports a counter of 0 every time (common for synced passkeys) is accepted while the stored
-/// counter is 0; once a non-zero counter has been accepted, a lower or equal one is refused.  A counter the store
-/// can't read or write fails the sign-in closed.
+/// counter is 0; once a non-zero counter has been accepted, a lower or equal one is refused
+/// (<see cref="PasskeyVerificationFailure.SignCountRegressed"/>).  A counter the store can't read or write fails the
+/// sign-in closed with <see cref="PasskeyVerificationFailure.CounterUnavailable"/>.
 /// </remarks>
 public sealed class PinnedPasskeySignIn
 {
@@ -99,7 +100,7 @@ public sealed class PinnedPasskeySignIn
         }
         catch (Exception e)
         {
-            return Failed(response.Id, PasskeyVerificationFailure.SignCountRegressed, "the stored sign counter could not be read: " + e.Message);
+            return Failed(response.Id, PasskeyVerificationFailure.CounterUnavailable, "the stored sign counter could not be read: " + e.Message);
         }
 
         PasskeyVerification verification = _verifier.Verify(response, challenge.ChallengeBytes, _credential.ToCredentialData(stored));
@@ -118,7 +119,7 @@ public sealed class PinnedPasskeySignIn
             }
             catch (Exception e)
             {
-                return Failed(response.Id, PasskeyVerificationFailure.SignCountRegressed, "the sign counter could not be stored: " + e.Message);
+                return Failed(response.Id, PasskeyVerificationFailure.CounterUnavailable, "the sign counter could not be stored: " + e.Message);
             }
             if (!advanced)
             {

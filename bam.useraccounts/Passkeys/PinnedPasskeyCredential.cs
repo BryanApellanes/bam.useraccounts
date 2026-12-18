@@ -16,6 +16,12 @@ public sealed class PinnedPasskeyCredential
     /// <summary>The credential id, base64url, as the authenticator reports it.</summary>
     public string CredentialId { get; set; } = null!;
 
+    /// <summary>
+    /// The user handle (WebAuthn <c>user.id</c>), base64url, that the credential was registered with.  A
+    /// discoverable passkey returns it with every assertion, and an assertion whose user handle differs is refused.
+    /// </summary>
+    public string UserHandle { get; set; } = null!;
+
     /// <summary>The credential's public key, PEM.</summary>
     public string PublicKeyPem { get; set; } = null!;
 
@@ -27,7 +33,7 @@ public sealed class PinnedPasskeyCredential
 
     /// <summary>
     /// Checks the pinned credential is complete and agrees with the relying-party options: a name, a base64url
-    /// credential id, a supported algorithm, a PEM that parses as a public (not private) key of that algorithm's
+    /// credential id, a base64url user handle, a supported algorithm, a PEM that parses as a public (not private) key of that algorithm's
     /// type, and an RP id equal to <paramref name="options"/>' RP id.
     /// </summary>
     /// <param name="options">The relying-party options the credential is verified under.</param>
@@ -42,6 +48,10 @@ public sealed class PinnedPasskeyCredential
         if (string.IsNullOrWhiteSpace(CredentialId) || PasskeyEncoding.TryDecode(CredentialId) is not { Length: > 0 })
         {
             throw new ArgumentException($"PinnedPasskeyCredential '{Name}' CredentialId must be base64url.");
+        }
+        if (string.IsNullOrWhiteSpace(UserHandle) || PasskeyEncoding.TryDecode(UserHandle) is not { Length: > 0 })
+        {
+            throw new ArgumentException($"PinnedPasskeyCredential '{Name}' UserHandle must be base64url.");
         }
         if (!CoseAlgorithms.IsSupported((long)Algorithm))
         {
@@ -73,7 +83,7 @@ public sealed class PinnedPasskeyCredential
         {
             PersonHandle = Name,
             CredentialId = CredentialId,
-            UserHandle = string.Empty,
+            UserHandle = UserHandle,
             PublicKeyPem = PublicKeyPem,
             Algorithm = (long)Algorithm,
             SignCount = signCount,

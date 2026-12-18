@@ -48,5 +48,10 @@ public enum PasskeyVerificationFailure
     /// Sign-up was attempted for a handle that already has a passkey or a registered key set.
     /// Additional passkeys are added through the authenticated path.
     /// </summary>
-    HandleAlreadyRegistered
+    HandleAlreadyRegistered,
+    /// <summary>
+    /// The stored sign counter could not be read or written (a corrupt counter file, an IO fault), so the sign-in was
+    /// refused closed.  Unlike <see cref="SignCountRegressed"/>, this is not evidence of a cloned authenticator.
+    /// </summary>
+    CounterUnavailable
 }

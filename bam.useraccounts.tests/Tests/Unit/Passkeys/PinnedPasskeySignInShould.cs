@@ -15,6 +15,7 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
 {
     private const string RpId = "whoiam.is";
     private const string Origin = "https://whoiam.is";
+    private static readonly string OwnerHandle = Base64UrlEncoder.Default.Encode(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
 
     public PinnedPasskeySignInShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
 
@@ -60,6 +61,32 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
             because.ItsTrue("a fresh response signs in once", outcome.Once);
             because.ItsTrue("replaying it finds no pending challenge", outcome.Replayed == PasskeyVerificationFailure.NoPendingChallenge);
             because.ItsTrue("a ceremony id that was never issued is refused", outcome.NoCeremony == PasskeyVerificationFailure.NoPendingChallenge);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void MatchThePinnedUserHandle()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("signs in returning the pinned user handle, another user handle, and none", (pinned, reg) =>
+        {
+            PinnedPasskeySignIn signIn = SignIn(pinned, new InMemoryPasskeyCounterStore());
+            pinned.SignCount = 1;
+            PasskeySignInResult matching = Complete(signIn, pinned, userHandle: OwnerHandle);
+            pinned.SignCount = 2;
+            PasskeySignInResult other = Complete(signIn, pinned, userHandle: Base64UrlEncoder.Default.Encode(new byte[] { 9, 9, 9, 9 }));
+            pinned.SignCount = 3;
+            PasskeySignInResult none = Complete(signIn, pinned);
+            return new HandleOutcome(matching.Success, matching.Message, other.Failure, none.Success);
+        })
+        .TheTest
+        .ShouldPass<HandleOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("an assertion returning the pinned user handle signs in, as a discoverable passkey does", outcome.Matching, outcome.MatchingMessage);
+            because.ItsTrue($"an assertion returning another user handle is refused ({outcome.Other})", outcome.Other == PasskeyVerificationFailure.UnknownCredential);
+            because.ItsTrue("an assertion returning no user handle signs in", outcome.None);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -116,12 +143,17 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
                 FilePasskeyCounterStore restarted = new FilePasskeyCounterStore(directory);
                 long read = restarted.Read(pinned.CredentialIdBase64Url);
                 PasskeySignInResult replayedCounter = Complete(SignIn(pinned, restarted), pinned);
-                string[] files = directory.GetFiles().Select(file => file.Name).ToArray();
+                string[] files = directory.GetFiles("*.counter").Select(file => file.Name).ToArray();
+                string[] leftovers = directory.GetFiles("*.tmp").Select(file => file.Name).ToArray();
+                string counterFile = directory.GetFiles("*.counter").Single().FullName;
 
-                File.WriteAllText(directory.GetFiles().Single().FullName, "not a number");
+                File.WriteAllText(counterFile, string.Empty);
                 pinned.SignCount = 8;
+                PasskeySignInResult emptied = Complete(SignIn(pinned, new FilePasskeyCounterStore(directory)), pinned);
+                File.WriteAllText(counterFile, "not a number");
+                pinned.SignCount = 9;
                 PasskeySignInResult corrupt = Complete(SignIn(pinned, new FilePasskeyCounterStore(directory)), pinned);
-                return new FileOutcome(seven.Success, read, replayedCounter.Failure, files, corrupt.Success);
+                return new FileOutcome(seven.Success, read, replayedCounter.Failure, files, leftovers, emptied.Failure, corrupt.Failure);
             }
             finally
             {
@@ -136,7 +168,9 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
             because.ItsTrue("so counter 7 again is refused after the restart", outcome.ReplayedCounter == PasskeyVerificationFailure.SignCountRegressed);
             because.ItsTrue($"the file is named for a hash of the credential id, not the id ({string.Join(",", outcome.Files)})",
                 outcome.Files.Length == 1 && outcome.Files[0].Length == 64 + ".counter".Length && outcome.Files[0].EndsWith(".counter"));
-            because.ItsTrue("a counter file that doesn't parse fails the sign-in closed", !outcome.Corrupt);
+            because.ItsTrue($"no temporary file is left behind ({string.Join(",", outcome.Leftovers)})", outcome.Leftovers.Length == 0);
+            because.ItsTrue($"an emptied counter file fails the next sign-in closed instead of reading as 0 ({outcome.Emptied})", outcome.Emptied == PasskeyVerificationFailure.CounterUnavailable);
+            because.ItsTrue($"a counter file that doesn't parse fails the sign-in closed ({outcome.Corrupt})", outcome.Corrupt == PasskeyVerificationFailure.CounterUnavailable);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -153,6 +187,8 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
                 Throws(pinned, credential => credential.RpId = "airroamer.co"),
                 Throws(pinned, credential => credential.Name = " "),
                 Throws(pinned, credential => credential.CredentialId = "not base64url!"),
+                Throws(pinned, credential => credential.UserHandle = " "),
+                Throws(pinned, credential => credential.UserHandle = "not base64url!"),
                 Throws(pinned, credential => credential.PublicKeyPem = "-----BEGIN PUBLIC KEY-----\nnope\n-----END PUBLIC KEY-----"),
                 Throws(pinned, credential => credential.Algorithm = (Bam.Encryption.Cose.CoseAlgorithm)(-1)));
         })
@@ -163,6 +199,8 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
             because.ItsTrue("an RP id other than the options' is refused", outcome.WrongRpId);
             because.ItsTrue("a blank name is refused", outcome.BlankName);
             because.ItsTrue("a credential id that isn't base64url is refused", outcome.BadCredentialId);
+            because.ItsTrue("a blank user handle is refused", outcome.BlankUserHandle);
+            because.ItsTrue("a user handle that isn't base64url is refused", outcome.BadUserHandle);
             because.ItsTrue("a key that doesn't parse is refused", outcome.BadKey);
             because.ItsTrue("an unsupported algorithm is refused", outcome.BadAlgorithm);
         })
@@ -183,6 +221,7 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
     {
         Name = "owner",
         CredentialId = authenticator.CredentialIdBase64Url,
+        UserHandle = OwnerHandle,
         PublicKeyPem = authenticator.PublicKeyPem,
         Algorithm = authenticator.Algorithm,
         RpId = RpId
@@ -191,10 +230,10 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
     private static PinnedPasskeySignIn SignIn(SyntheticAuthenticator authenticator, IPasskeyCounterStore counters) =>
         new PinnedPasskeySignIn(Options(), Pin(authenticator), new InMemoryConfirmationChallengeRepository(), counters, new DetachedSignatureVerifier());
 
-    private static PasskeySignInResult Complete(PinnedPasskeySignIn signIn, SyntheticAuthenticator authenticator, string? rpId = null)
+    private static PasskeySignInResult Complete(PinnedPasskeySignIn signIn, SyntheticAuthenticator authenticator, string? rpId = null, string? userHandle = null)
     {
         PasskeyRequestOptions begun = signIn.Begin();
-        return signIn.Complete(authenticator.Assert(Decode(begun.Challenge), ceremonyId: begun.CeremonyId, rpId: rpId));
+        return signIn.Complete(authenticator.Assert(Decode(begun.Challenge), ceremonyId: begun.CeremonyId, userHandle: userHandle, rpId: rpId));
     }
 
     private static byte[] Decode(string base64Url) => Base64UrlEncoder.Default.Decode(base64Url);
@@ -217,9 +256,11 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
     private sealed record AcceptOutcome(bool Signed, string? Message, string? Handle, string? Fingerprint, string[] Allowed, string RpId,
         PasskeyVerificationFailure OtherCredential, PasskeyVerificationFailure ForgedKey, PasskeyVerificationFailure WrongRpId, bool Once, PasskeyVerificationFailure Replayed, PasskeyVerificationFailure NoCeremony);
 
+    private sealed record HandleOutcome(bool Matching, string? MatchingMessage, PasskeyVerificationFailure Other, bool None);
+
     private sealed record CounterOutcome(bool Five, PasskeyVerificationFailure FiveAgain, PasskeyVerificationFailure Three, bool Six, long Stored, bool ZeroAccepted);
 
-    private sealed record FileOutcome(bool Seven, long Read, PasskeyVerificationFailure ReplayedCounter, string[] Files, bool Corrupt);
+    private sealed record FileOutcome(bool Seven, long Read, PasskeyVerificationFailure ReplayedCounter, string[] Files, string[] Leftovers, PasskeyVerificationFailure Emptied, PasskeyVerificationFailure Corrupt);
 
-    private sealed record ValidationOutcome(bool Valid, bool WrongRpId, bool BlankName, bool BadCredentialId, bool BadKey, bool BadAlgorithm);
+    private sealed record ValidationOutcome(bool Valid, bool WrongRpId, bool BlankName, bool BadCredentialId, bool BlankUserHandle, bool BadUserHandle, bool BadKey, bool BadAlgorithm);
 }
