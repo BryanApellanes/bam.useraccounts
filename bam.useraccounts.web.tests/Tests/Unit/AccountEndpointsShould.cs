@@ -286,11 +286,11 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                 because.ItsTrue("its public key", SamePublicKey(own.PublicKeyPem, outcome.FirstPem));
                 because.ItsTrue($"its algorithm ({own.Algorithm})", own.Algorithm == outcome.FirstAlgorithm);
                 because.ItsTrue($"its user handle, base64url ({own.UserHandle})", own.UserHandle.Length > 0 && Base64UrlEncoder.Default.Decode(own.UserHandle).Length > 0);
-                because.ItsTrue($"and this host's RP id ({own.RpId})", own.RpId == "lumberjack.live");
+                because.ItsTrue($"this host's RP id ({own.RpId})", own.RpId == "lumberjack.live");
                 because.ItsTrue("the person's other passkey carries the same user handle", second.CredentialId == outcome.SecondId && second.UserHandle == own.UserHandle);
                 because.ItsTrue($"the settings are never cached ({outcome.Own.CacheControl})", outcome.Own.CacheControl == "no-store");
                 because.ItsTrue($"another person gets 404 for it ({outcome.Bobs.Status})", outcome.Bobs.Status == HttpStatusCode.NotFound);
-                because.ItsTrue($"and so does an unknown passkey ({outcome.Unknown.Status})", outcome.Unknown.Status == HttpStatusCode.NotFound);
+                because.ItsTrue($"so does an unknown passkey ({outcome.Unknown.Status})", outcome.Unknown.Status == HttpStatusCode.NotFound);
                 because.ItsTrue($"no session, no settings ({outcome.Anonymous.Status})", outcome.Anonymous.Status == HttpStatusCode.Unauthorized);
                 because.ItsTrue("the manage page puts a Copy pin settings control on each passkey",
                     outcome.Page.Body.Split("data-account-action=\"pin\"").Length - 1 == 2
