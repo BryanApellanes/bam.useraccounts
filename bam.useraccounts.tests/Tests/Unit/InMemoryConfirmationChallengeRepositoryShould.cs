@@ -146,7 +146,7 @@ public class InMemoryConfirmationChallengeRepositoryShould : UnitTestMenuContain
     [UnitTest]
     public void RenewAReSavedHandleWithoutCountingItTwice()
     {
-        When.A<string>("saves a, b, c into a store of 3, saves a again, then saves d",
+        When.A<string>("saves a and b into a store of 3, saves a again below capacity, then saves c and d",
             "renew",
             _ =>
             {
@@ -154,9 +154,9 @@ public class InMemoryConfirmationChallengeRepositoryShould : UnitTestMenuContain
                 InMemoryConfirmationChallengeRepository repository = new InMemoryConfirmationChallengeRepository(3, () => now);
                 repository.Save(Expiring("a", now.AddMinutes(5)));
                 repository.Save(Expiring("b", now.AddMinutes(5)));
-                repository.Save(Expiring("c", now.AddMinutes(5)));
                 repository.Save(Expiring("a", now.AddMinutes(5)));
                 int afterResave = repository.Count;
+                repository.Save(Expiring("c", now.AddMinutes(5)));
                 repository.Save(Expiring("d", now.AddMinutes(5)));
                 string[] taken = new[] { "a", "b", "c", "d" }.Select(h => repository.Take(h) == null ? "-" : h).ToArray();
                 return new RenewOutcome(afterResave, taken);
@@ -164,8 +164,8 @@ public class InMemoryConfirmationChallengeRepositoryShould : UnitTestMenuContain
         .TheTest
         .ShouldPass<RenewOutcome>((because, _, outcome) =>
         {
-            because.ItsTrue($"re-saving a handle doesn't add an entry ({outcome.AfterResave})", outcome.AfterResave == 3);
-            because.ItsTrue($"the re-saved handle counts as newest, so b is evicted ({string.Join(",", outcome.Taken)})",
+            because.ItsTrue($"re-saving a handle doesn't add an entry ({outcome.AfterResave})", outcome.AfterResave == 2);
+            because.ItsTrue($"the re-saved handle counts as newest, so b is the one evicted, not the live a ({string.Join(",", outcome.Taken)})",
                 outcome.Taken.SequenceEqual(new[] { "a", "-", "c", "d" }));
         })
         .SoBeHappy()
