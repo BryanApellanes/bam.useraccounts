@@ -1,5 +1,8 @@
 using System.Xml.Linq;
 using Bam.Encryption;
+using Bam.Logging;
+using Microsoft.AspNetCore.DataProtection.Repositories;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,8 +12,6 @@ namespace Bam.UserAccounts.Web;
 /// <summary>Keeps a host's sign-in key ring on its data volume, sealed at rest (bam.useraccounts#47).</summary>
 public static class AccountKeyRingRegistration
 {
-    // Data protection writes an encrypted secret in its own XML namespace.
-    private static readonly XName EncryptedSecretElement = XName.Get("encryptedSecret", "http://schemas.asp.net/2015/03/dataProtection");
 
     /// <summary>
     /// Persists the data-protection key ring to <see cref="AccountKeyRingOptions.Directory"/> under a fixed application
@@ -38,26 +39,59 @@ public static class AccountKeyRingRegistration
         }
         RequireWritable(sealDirectory, nameof(AccountKeyRingOptions.SealKeyDirectory));
 
-        NamedKeyStorageAtRestKeySource source = new NamedKeyStorageAtRestKeySource(new FileNamedKeyStorage(sealDirectory));
-        AeadKey? key = source.GetKey(AccountKeyRingOptions.SealKeyName);
-        if (key is null)
-        {
-            if (HoldsSealedKeys(ringDirectory))
-            {
-                throw MissingSealKey(ringDirectory, sealDirectory);
-            }
-            source.CreateKey(AccountKeyRingOptions.SealKeyName);
-            key = source.GetKey(AccountKeyRingOptions.SealKeyName)
-                ?? throw new InvalidOperationException($"The sealing key could not be read back from {sealDirectory}.");
-        }
-
+        AeadKey key = GetOrCreateSealKey(ringDirectory, sealDirectory);
         AccountKeyRingSeal seal = new AccountKeyRingSeal(key, options.ApplicationName);
+        RequireSealedKeysOpen(ringDirectory, sealDirectory, seal);
+        AtRestXmlEncryptor encryptor = new AtRestXmlEncryptor(seal);
+        ResealUnsealedKeys(ringDirectory, encryptor, options.MigrateUnsealedKeys);
+        IXmlRepository repository = new SealedOnlyXmlRepository(new FileSystemXmlRepository(new DirectoryInfo(ringDirectory), NullLoggerFactory.Instance));
         services.AddSingleton(seal);
-        services.AddDataProtection()
-            .SetApplicationName(options.ApplicationName)
-            .PersistKeysToFileSystem(new DirectoryInfo(ringDirectory));
-        services.Configure<KeyManagementOptions>(management => management.XmlEncryptor = new AtRestXmlEncryptor(seal));
+        services.AddDataProtection().SetApplicationName(options.ApplicationName);
+        services.Configure<KeyManagementOptions>(management =>
+        {
+            management.XmlRepository = repository;
+            management.XmlEncryptor = encryptor;
+        });
         return services;
+    }
+
+    /// <summary>
+    /// Finds the keys in <paramref name="ringDirectory"/> that hold a secret in the clear.  With <paramref name="migrate"/> set,
+    /// reseals each in place (written to a temporary file, then moved over the old one) and logs its id and creation date;
+    /// without it, refuses to start.
+    /// </summary>
+    /// <param name="ringDirectory">The ring's directory.</param>
+    /// <param name="encryptor">The host's encryptor.</param>
+    /// <param name="migrate">Whether to reseal rather than refuse.</param>
+    /// <returns>The ids of the keys resealed.</returns>
+    /// <exception cref="InvalidOperationException">Unsealed keys are present and <paramref name="migrate"/> is off.</exception>
+    public static List<string> ResealUnsealedKeys(string ringDirectory, AtRestXmlEncryptor encryptor, bool migrate)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ringDirectory);
+        ArgumentNullException.ThrowIfNull(encryptor);
+        List<string> resealed = new List<string>();
+        foreach (string file in System.IO.Directory.EnumerateFiles(ringDirectory, "*.xml").ToList())
+        {
+            XDocument document = Load(file);
+            XElement? root = document.Root;
+            if (root is null || !KeyRingXml.IsKey(root) || !KeyRingXml.RequiresSealing(root))
+            {
+                continue;
+            }
+            string id = (string?)root.Attribute("id") ?? Path.GetFileNameWithoutExtension(file);
+            if (!migrate)
+            {
+                throw new InvalidOperationException(
+                    $"The account key ring at {ringDirectory} holds an unsealed key ({id}). Set AccountKeyRingOptions.MigrateUnsealedKeys for one deploy to reseal it, then remove it.");
+            }
+            KeyRingXml.Seal(root, encryptor);
+            string temporary = file + ".resealing";
+            document.Save(temporary);
+            File.Move(temporary, file, true);
+            Log.Warn("Account key ring: resealed unsealed key {0} (created {1}) found at start-up.", id, (string?)root.Element("creationDate") ?? "unknown");
+            resealed.Add(id);
+        }
+        return resealed;
     }
 
     /// <summary>Whether any key file in <paramref name="ringDirectory"/> holds an encrypted secret.</summary>
@@ -77,17 +111,95 @@ public static class AccountKeyRingRegistration
             {
                 document = XDocument.Load(file);
             }
-            catch (System.Xml.XmlException)
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is System.Xml.XmlException)
             {
                 // An unreadable file can't be shown to be unsealed, so it counts as sealed: fail closed.
                 return true;
             }
-            if (document.Descendants(EncryptedSecretElement).Any())
+            if (document.Descendants(KeyRingXml.EncryptedSecret).Any())
             {
                 return true;
             }
         }
         return false;
+    }
+
+    /// <summary>The lock file containers take while they read or make the sealing key.</summary>
+    public const string CreateLockName = ".seal-key.lock";
+
+    private static readonly TimeSpan LockWait = TimeSpan.FromSeconds(30);
+
+    private static AeadKey GetOrCreateSealKey(string ringDirectory, string sealDirectory)
+    {
+        NamedKeyStorageAtRestKeySource source = new NamedKeyStorageAtRestKeySource(new FileNamedKeyStorage(sealDirectory));
+        // Two containers starting together on a fresh volume would otherwise each save a key, and the last move would win.
+        using FileStream held = TakeLock(Path.Combine(sealDirectory, CreateLockName));
+        AeadKey? key = source.GetKey(AccountKeyRingOptions.SealKeyName);
+        if (key is not null)
+        {
+            return key;
+        }
+        if (HoldsSealedKeys(ringDirectory))
+        {
+            throw MissingSealKey(ringDirectory, sealDirectory);
+        }
+        source.CreateKey(AccountKeyRingOptions.SealKeyName);
+        return source.GetKey(AccountKeyRingOptions.SealKeyName)
+            ?? throw new InvalidOperationException($"The sealing key could not be read back from {sealDirectory}.");
+    }
+
+    private static FileStream TakeLock(string path)
+    {
+        DateTime giveUp = DateTime.UtcNow + LockWait;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < giveUp)
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(100 + Random.Shared.Next(200)));
+            }
+        }
+    }
+
+    /// <summary>Opens every sealed secret in the ring with <paramref name="seal"/>, so a wrong or swapped sealing key, or a key altered on disk, stops the host at start.</summary>
+    /// <param name="ringDirectory">The ring's directory.</param>
+    /// <param name="sealDirectory">The sealing key's directory, for the message.</param>
+    /// <param name="seal">The host's seal.</param>
+    /// <exception cref="InvalidOperationException">A sealed secret doesn't open.</exception>
+    public static void RequireSealedKeysOpen(string ringDirectory, string sealDirectory, AccountKeyRingSeal seal)
+    {
+        ArgumentNullException.ThrowIfNull(seal);
+        foreach (string file in System.IO.Directory.EnumerateFiles(ringDirectory, "*.xml"))
+        {
+            foreach (XElement sealedSecret in Load(file).Descendants(KeyRingXml.EncryptedSecret).Elements(AtRestXmlEncryptor.ElementName))
+            {
+                try
+                {
+                    byte[] plaintext = seal.Open(Convert.FromBase64String(sealedSecret.Value));
+                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintext);
+                }
+                catch (Exception e) when (e is System.Security.Cryptography.CryptographicException || e is FormatException)
+                {
+                    throw new InvalidOperationException(
+                        $"The account key ring at {ringDirectory} holds a key ({Path.GetFileName(file)}) the sealing key in {sealDirectory} doesn't open: the sealing key is wrong or the key was altered. Restore the right sealing key; the host won't start a new ring over the old one.", e);
+                }
+            }
+        }
+    }
+
+    private static XDocument Load(string file)
+    {
+        try
+        {
+            return XDocument.Load(file);
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is System.Xml.XmlException)
+        {
+            throw new InvalidOperationException($"The account key ring file {file} can't be read.", e);
+        }
     }
 
     private static InvalidOperationException MissingSealKey(string ringDirectory, string sealDirectory)

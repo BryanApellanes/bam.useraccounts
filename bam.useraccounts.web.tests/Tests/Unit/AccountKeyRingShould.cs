@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Xml.Linq;
 using Bam.DependencyInjection;
 using Bam.Test;
@@ -59,20 +58,21 @@ public class AccountKeyRingShould : UnitTestMenuContainer
     }
 
     [UnitTest]
-    public void ReadAnUnsealedRingAndSealOnlyNewKeys()
+    public void MigrateAnUnsealedRingOnlyWhenAsked()
     {
-        When.A<string>("starts on a ring an earlier host wrote unsealed, as lumberjack.live#138 does",
+        When.A<string>("starts on a ring an earlier host wrote unsealed, as lumberjack.live#138 does, without and then with MigrateUnsealedKeys",
             () => NewRoot(),
             (root) =>
             {
                 try
                 {
-                    ServiceCollection unsealedHost = new ServiceCollection();
-                    unsealedHost.AddDataProtection().SetApplicationName(ApplicationName).PersistKeysToFileSystem(new DirectoryInfo(Ring(root)));
-                    string protectedValue = Protect(unsealedHost);
-                    bool startedUnsealed = !AccountKeyRingRegistration.HoldsSealedKeys(Ring(root));
-                    string afterSwitch = Unprotect(Sealed(root), protectedValue);
-                    return new UnsealedOutcome(startedUnsealed, afterSwitch);
+                    string protectedValue = Protect(Unsealed(Ring(root)));
+                    bool refusedWithoutFlag = Throws<InvalidOperationException>(() => Sealed(root));
+                    string afterMigration = Unprotect(Sealed(root, migrate: true), protectedValue);
+                    XDocument key = XDocument.Load(Directory.GetFiles(Ring(root), "*.xml")[0]);
+                    bool resealedOnDisk = KeyRingXml.IsSealed(key.Root!) && !key.Descendants().Any(element => element.Name.LocalName == "masterKey");
+                    string afterFlagRemoved = Unprotect(Sealed(root), protectedValue);
+                    return new MigrationOutcome(refusedWithoutFlag, afterMigration, resealedOnDisk, afterFlagRemoved);
                 }
                 finally
                 {
@@ -80,10 +80,52 @@ public class AccountKeyRingShould : UnitTestMenuContainer
                 }
             })
             .TheTest
-            .ShouldPass<UnsealedOutcome>((because, outcome) =>
+            .ShouldPass<MigrationOutcome>((because, outcome) =>
             {
-                because.ItsTrue("the earlier ring holds no sealed key", outcome.StartedUnsealed);
-                because.ItsTrue($"and a value it protected still unprotects once the ring is sealed ({outcome.AfterSwitch})", outcome.AfterSwitch == Payload);
+                because.ItsTrue("without MigrateUnsealedKeys, a ring holding an unsealed key refuses to start", outcome.RefusedWithoutFlag);
+                because.ItsTrue($"with it, a value the old ring protected still unprotects ({outcome.AfterMigration})", outcome.AfterMigration == Payload);
+                because.ItsTrue("and the old key is resealed on disk, with no master key left in the clear", outcome.ResealedOnDisk);
+                because.ItsTrue($"after the flag is removed again, the value still unprotects ({outcome.AfterFlagRemoved})", outcome.AfterFlagRemoved == Payload);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void IgnoreAKeyPlantedInTheClear()
+    {
+        When.A<string>("plants an unsealed key in a sealed ring and reads the ring the way data protection reloads it",
+            () => NewRoot(),
+            (root) =>
+            {
+                try
+                {
+                    Protect(Sealed(root));
+                    string plantRoot = Path.Combine(root, "plant");
+                    Protect(Unsealed(plantRoot));
+                    string planted = Directory.GetFiles(plantRoot, "*.xml")[0];
+                    File.Copy(planted, Path.Combine(Ring(root), Path.GetFileName(planted)));
+                    File.WriteAllText(Path.Combine(Ring(root), "revocation-test.xml"),
+                        "<revocation version=\"1\"><revocationDate>2026-12-17T00:00:00Z</revocationDate><key id=\"00000000-0000-0000-0000-000000000001\" /><reason>test</reason></revocation>");
+                    SealedOnlyXmlRepository repository = new SealedOnlyXmlRepository(
+                        new Microsoft.AspNetCore.DataProtection.Repositories.FileSystemXmlRepository(new DirectoryInfo(Ring(root)), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance));
+                    List<XElement> read = repository.GetAllElements().ToList();
+                    int keys = read.Count(element => element.Name.LocalName == "key");
+                    bool revocationKept = read.Any(element => element.Name.LocalName == "revocation");
+                    bool startRefused = Throws<InvalidOperationException>(() => Sealed(root));
+                    return new PlantOutcome(keys, revocationKept, startRefused);
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<PlantOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"only the sealed key is read; the planted one is ignored ({outcome.KeysRead} key read)", outcome.KeysRead == 1);
+                because.ItsTrue("a revocation still passes", outcome.RevocationKept);
+                because.ItsTrue("and a restart without MigrateUnsealedKeys refuses the planted key", outcome.StartRefused);
             })
             .SoBeHappy()
             .UnlessItFailed();
@@ -92,14 +134,14 @@ public class AccountKeyRingShould : UnitTestMenuContainer
     [UnitTest]
     public void FailClosed()
     {
-        When.A<string>("starts with the sealing key gone, with a tampered key, and with bad options",
+        When.A<string>("starts with the sealing key gone, emptied, swapped or a key altered, and with bad options",
             () => NewRoot(),
             (root) =>
             {
                 try
                 {
                     string tamperedRoot = Path.Combine(root, "tampered");
-                    string protectedValue = Protect(Sealed(tamperedRoot));
+                    Protect(Sealed(tamperedRoot));
                     string keyFile = Directory.GetFiles(Ring(tamperedRoot), "*.xml")[0];
                     XDocument key = XDocument.Load(keyFile);
                     XElement sealedSecret = key.Descendants(AtRestXmlEncryptor.ElementName).First();
@@ -107,7 +149,7 @@ public class AccountKeyRingShould : UnitTestMenuContainer
                     bytes[bytes.Length - 1] ^= 0x01;
                     sealedSecret.Value = Convert.ToBase64String(bytes);
                     key.Save(keyFile);
-                    bool tamperedRefused = Throws<CryptographicException>(() => Unprotect(Sealed(tamperedRoot), protectedValue));
+                    bool tamperedRefused = RefusedWithoutWriting(tamperedRoot);
 
                     string lostRoot = Path.Combine(root, "lost");
                     Protect(Sealed(lostRoot));
@@ -115,12 +157,31 @@ public class AccountKeyRingShould : UnitTestMenuContainer
                     bool lostKeyRefused = Throws<InvalidOperationException>(() => Sealed(lostRoot));
                     bool ringUntouched = Directory.GetFiles(Ring(lostRoot), "*.xml").Length == 1 && !Directory.Exists(Seal(lostRoot));
 
+                    string emptiedRoot = Path.Combine(root, "emptied");
+                    Protect(Sealed(emptiedRoot));
+                    foreach (string sealFile in SealKeyFiles(emptiedRoot))
+                    {
+                        File.Delete(sealFile);
+                    }
+                    bool emptiedRefused = RefusedWithoutWriting(emptiedRoot) && SealKeyFiles(emptiedRoot).Count == 0;
+
+                    string swappedRoot = Path.Combine(root, "swapped");
+                    Protect(Sealed(swappedRoot));
+                    string otherRoot = Path.Combine(root, "other");
+                    Protect(Sealed(otherRoot));
+                    string swappedKey = SealKeyFiles(swappedRoot)[0];
+                    File.Copy(Path.Combine(Seal(otherRoot), Path.GetFileName(swappedKey)), swappedKey, true);
+                    bool swappedRefused = RefusedWithoutWriting(swappedRoot);
+
                     List<string> refused = new List<string>();
                     Refuses(refused, "a relative ring directory", new AccountKeyRingOptions { Directory = "keys", SealKeyDirectory = Seal(root), ApplicationName = ApplicationName });
                     Refuses(refused, "a relative sealing-key directory", new AccountKeyRingOptions { Directory = Ring(root), SealKeyDirectory = "seal", ApplicationName = ApplicationName });
                     Refuses(refused, "no application name", new AccountKeyRingOptions { Directory = Ring(root), SealKeyDirectory = Seal(root), ApplicationName = " " });
                     Refuses(refused, "the sealing key in the ring's own directory", new AccountKeyRingOptions { Directory = Ring(root), SealKeyDirectory = Ring(root), ApplicationName = ApplicationName });
-                    return new FailClosedOutcome(tamperedRefused, lostKeyRefused, ringUntouched, refused);
+                    Refuses(refused, "the same directory with a trailing separator", new AccountKeyRingOptions { Directory = Ring(root), SealKeyDirectory = Ring(root) + Path.DirectorySeparatorChar, ApplicationName = ApplicationName });
+                    Refuses(refused, "the sealing key inside the ring", new AccountKeyRingOptions { Directory = Ring(root), SealKeyDirectory = Path.Combine(Ring(root), "seal"), ApplicationName = ApplicationName });
+                    Refuses(refused, "the ring inside the sealing key's directory", new AccountKeyRingOptions { Directory = Path.Combine(Seal(root), "ring"), SealKeyDirectory = Seal(root), ApplicationName = ApplicationName });
+                    return new FailClosedOutcome(tamperedRefused, lostKeyRefused, ringUntouched, emptiedRefused, swappedRefused, refused);
                 }
                 finally
                 {
@@ -130,10 +191,13 @@ public class AccountKeyRingShould : UnitTestMenuContainer
             .TheTest
             .ShouldPass<FailClosedOutcome>((because, outcome) =>
             {
-                because.ItsTrue("a key altered on disk doesn't open", outcome.TamperedRefused);
-                because.ItsTrue("a sealed ring whose sealing key is gone refuses to start", outcome.LostKeyRefused);
+                because.ItsTrue("a key altered on disk stops the host at start, and no new key is minted", outcome.TamperedRefused);
+                because.ItsTrue("a sealed ring whose sealing-key directory is gone refuses to start", outcome.LostKeyRefused);
                 because.ItsTrue("and nothing new is written: no new key, no new sealing key", outcome.RingUntouched);
-                foreach (string reason in new[] { "a relative ring directory", "a relative sealing-key directory", "no application name", "the sealing key in the ring's own directory" })
+                because.ItsTrue("a sealing-key directory that's there but empty refuses to start, and makes no new sealing key", outcome.EmptiedRefused);
+                because.ItsTrue("a different, valid sealing key refuses to start, and no new key is minted", outcome.SwappedRefused);
+                foreach (string reason in new[] { "a relative ring directory", "a relative sealing-key directory", "no application name", "the sealing key in the ring's own directory",
+                    "the same directory with a trailing separator", "the sealing key inside the ring", "the ring inside the sealing key's directory" })
                 {
                     because.ItsTrue($"it refuses {reason}", outcome.Refused.Contains(reason));
                 }
@@ -142,10 +206,58 @@ public class AccountKeyRingShould : UnitTestMenuContainer
             .UnlessItFailed();
     }
 
-    private static ServiceCollection Sealed(string root)
+    [UnitTest]
+    public void AgreeOnOneSealingKeyWhenHostsStartTogether()
+    {
+        When.A<string>("starts six hosts at once on a fresh volume, each protecting a value, then starts a seventh",
+            () => NewRoot(),
+            (root) =>
+            {
+                try
+                {
+                    string[] values = new string[6];
+                    Parallel.For(0, values.Length, index => values[index] = Protect(Sealed(root)));
+                    ServiceCollection later = Sealed(root);
+                    int opened = values.Count(value => Unprotect(later, value) == Payload);
+                    return new TogetherOutcome(SealKeyFiles(root).Count, opened, values.Length);
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<TogetherOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"one sealing key is made ({outcome.SealKeys})", outcome.SealKeys == 1);
+                because.ItsTrue($"and a later host opens every value they protected ({outcome.Opened} of {outcome.Started})", outcome.Opened == outcome.Started);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    private static bool RefusedWithoutWriting(string root)
+    {
+        int before = Directory.GetFiles(Ring(root), "*.xml").Length;
+        return Throws<InvalidOperationException>(() => Sealed(root)) && Directory.GetFiles(Ring(root), "*.xml").Length == before;
+    }
+
+    private static List<string> SealKeyFiles(string root)
+    {
+        return Directory.GetFiles(Seal(root)).Where(file => !Path.GetFileName(file).StartsWith('.')).ToList();
+    }
+
+    private static ServiceCollection Sealed(string root, bool migrate = false)
     {
         ServiceCollection services = new ServiceCollection();
-        services.AddAccountKeyRing(new AccountKeyRingOptions { Directory = Ring(root), SealKeyDirectory = Seal(root), ApplicationName = ApplicationName });
+        services.AddAccountKeyRing(new AccountKeyRingOptions { Directory = Ring(root), SealKeyDirectory = Seal(root), ApplicationName = ApplicationName, MigrateUnsealedKeys = migrate });
+        return services;
+    }
+
+    private static ServiceCollection Unsealed(string ringDirectory)
+    {
+        ServiceCollection services = new ServiceCollection();
+        services.AddDataProtection().SetApplicationName(ApplicationName).PersistKeysToFileSystem(new DirectoryInfo(ringDirectory));
         return services;
     }
 
@@ -216,7 +328,11 @@ public class AccountKeyRingShould : UnitTestMenuContainer
 
     private sealed record RestartOutcome(string AfterRestart, int KeyFiles, bool SecretSealed, bool NoPlainKey, bool SealKeyApart);
 
-    private sealed record UnsealedOutcome(bool StartedUnsealed, string AfterSwitch);
+    private sealed record MigrationOutcome(bool RefusedWithoutFlag, string AfterMigration, bool ResealedOnDisk, string AfterFlagRemoved);
 
-    private sealed record FailClosedOutcome(bool TamperedRefused, bool LostKeyRefused, bool RingUntouched, List<string> Refused);
+    private sealed record PlantOutcome(int KeysRead, bool RevocationKept, bool StartRefused);
+
+    private sealed record FailClosedOutcome(bool TamperedRefused, bool LostKeyRefused, bool RingUntouched, bool EmptiedRefused, bool SwappedRefused, List<string> Refused);
+
+    private sealed record TogetherOutcome(int SealKeys, int Opened, int Started);
 }

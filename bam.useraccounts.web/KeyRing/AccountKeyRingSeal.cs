@@ -6,12 +6,15 @@ namespace Bam.UserAccounts.Web;
 
 /// <summary>
 /// Seals and opens the key ring's secrets with the host's sealing key (bam.useraccounts#47).  The associated data names
-/// the application, so a key sealed for one site doesn't open as another's.
+/// the application, so a key sealed for one site doesn't open as another's.  The host keeps it for the life of the process;
+/// <see cref="Dispose"/> is for hosts and tests that own it explicitly.
 /// </summary>
 public sealed class AccountKeyRingSeal : IDisposable
 {
     private readonly AeadKey _key;
     private readonly byte[] _associatedData;
+    // AeadKey isn't safe on two threads at once, and data protection seals and opens keys on request threads.
+    private readonly object _sync = new object();
 
     /// <summary>Creates the seal over <paramref name="key"/>, which it now owns.</summary>
     /// <param name="key">The sealing key.</param>
@@ -30,7 +33,10 @@ public sealed class AccountKeyRingSeal : IDisposable
     public byte[] Seal(byte[] plaintext)
     {
         ArgumentNullException.ThrowIfNull(plaintext);
-        return AtRestValue.Seal(_key, plaintext, _associatedData);
+        lock (_sync)
+        {
+            return AtRestValue.Seal(_key, plaintext, _associatedData);
+        }
     }
 
     /// <summary>Opens a value <see cref="Seal"/> made.</summary>
@@ -40,7 +46,11 @@ public sealed class AccountKeyRingSeal : IDisposable
     public byte[] Open(byte[] value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        AtRestOpenResult result = AtRestValue.Open(_key, value, _associatedData);
+        AtRestOpenResult result;
+        lock (_sync)
+        {
+            result = AtRestValue.Open(_key, value, _associatedData);
+        }
         if (!result.Succeeded || result.Plaintext is null)
         {
             throw new CryptographicException("A key in the account key ring could not be opened (" + result.Status + "): it was altered, or sealed with a different key.");

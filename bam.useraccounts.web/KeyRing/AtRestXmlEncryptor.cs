@@ -25,8 +25,15 @@ public sealed class AtRestXmlEncryptor : IXmlEncryptor
     {
         ArgumentNullException.ThrowIfNull(plaintextElement);
         byte[] plaintext = Encoding.UTF8.GetBytes(plaintextElement.ToString(SaveOptions.DisableFormatting));
-        byte[] sealedValue = _seal.Seal(plaintext);
-        System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintext);
+        byte[] sealedValue;
+        try
+        {
+            sealedValue = _seal.Seal(plaintext);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintext);
+        }
         XElement element = new XElement(ElementName, new XAttribute("version", "1"), Convert.ToBase64String(sealedValue));
         return new EncryptedXmlInfo(element, typeof(AtRestXmlDecryptor));
     }

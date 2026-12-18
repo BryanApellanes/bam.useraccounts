@@ -16,9 +16,22 @@ namespace Bam.UserAccounts.Web;
 /// Put <see cref="SealKeyDirectory"/> on a different mount from <see cref="Directory"/> when that matters.
 /// </para>
 /// <para>
-/// <b>Fails closed:</b> if the ring already holds a sealed key and the sealing key is missing, the host refuses to start
-/// rather than make a new, unsealed or differently sealed ring. Keys written unsealed before (for example by
-/// lumberjack.live#138) stay readable; only keys made from now on are sealed.
+/// <b>Fails closed:</b> if the ring holds sealed keys, the host opens every one at start and refuses to start when the
+/// sealing key is missing or doesn't open them (a wrong key restored, a swapped mount, or a key altered on disk), rather
+/// than mint a new key and sign everyone out.  The sealing key is made under an exclusive lock, so containers starting
+/// together on a fresh volume agree on one key.
+/// </para>
+/// <para>
+/// <b>What it doesn't protect:</b> sealing gives the master keys confidentiality, and authenticates each sealed secret.
+/// It doesn't authenticate the rest of a key's XML (its dates) or revocations, so someone who can write
+/// <see cref="Directory"/> can still revoke keys or change their dates, signing users out, but can't add a key the host
+/// will trust or read one it holds.
+/// </para>
+/// <para>
+/// <b>Never reads a key in the clear:</b> the ring is read through <see cref="SealedOnlyXmlRepository"/>, so a key written
+/// to <see cref="Directory"/> unsealed is ignored at start-up and on every reload; writing to the ring can't downgrade it.
+/// A ring that already holds unsealed keys (as lumberjack.live#138 leaves it) refuses to start unless
+/// <see cref="MigrateUnsealedKeys"/> is set.
 /// </para>
 /// </remarks>
 public sealed class AccountKeyRingOptions
@@ -35,6 +48,14 @@ public sealed class AccountKeyRingOptions
     /// <summary>The data-protection application name; fixed per site so every container of the site reads the same ring.</summary>
     public string ApplicationName { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Reseals, in place, the unsealed keys found in the ring at start-up, logging each key's id and creation date, so a ring
+    /// written before sealing keeps its sessions.  Off by default.
+    /// <b>Warning:</b> while it is set, any unsealed key present at a restart is resealed and trusted, including one a writer
+    /// to the volume planted; set it for one deploy, then remove it on the next.
+    /// </summary>
+    public bool MigrateUnsealedKeys { get; set; }
+
     /// <summary>Throws when a setting is missing or a directory isn't absolute.</summary>
     /// <exception cref="ArgumentException">A setting is missing or a directory is relative.</exception>
     public void Validate()
@@ -45,10 +66,25 @@ public sealed class AccountKeyRingOptions
         {
             throw new ArgumentException("AccountKeyRingOptions.ApplicationName is required: a fixed name for the site, so every container reads the same ring.", nameof(ApplicationName));
         }
-        if (string.Equals(Path.GetFullPath(Directory), Path.GetFullPath(SealKeyDirectory), StringComparison.OrdinalIgnoreCase))
+        string ring = Normalized(Directory);
+        string seal = Normalized(SealKeyDirectory);
+        if (Within(seal, ring) || Within(ring, seal))
         {
-            throw new ArgumentException("AccountKeyRingOptions.SealKeyDirectory must not be the ring's own Directory.", nameof(SealKeyDirectory));
+            throw new ArgumentException("AccountKeyRingOptions.SealKeyDirectory must be apart from the ring's Directory: neither may be the other or lie inside it.", nameof(SealKeyDirectory));
         }
+    }
+
+    private static string Normalized(string path)
+    {
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    // Case-insensitive, so a Windows path differing only in case counts as the same; on Linux that refuses a little more than it must.
+    private static bool Within(string path, string directory)
+    {
+        return string.Equals(path, directory, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(directory + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void RequireAbsolute(string value, string name)
