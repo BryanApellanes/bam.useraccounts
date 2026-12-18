@@ -85,5 +85,126 @@ public class InMemoryConfirmationChallengeRepositoryShould : UnitTestMenuContain
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void DropExpiredChallengesOnSave()
+    {
+        When.A<string>("saves 50 challenges that expire, moves the clock past them, then saves one more",
+            "expiry",
+            _ =>
+            {
+                DateTime now = new DateTime(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc);
+                InMemoryConfirmationChallengeRepository repository = new InMemoryConfirmationChallengeRepository(1000, () => now);
+                for (int i = 0; i < 50; i++)
+                {
+                    repository.Save(Expiring("ceremony-" + i, now.AddMinutes(5)));
+                }
+                int before = repository.Count;
+                now = now.AddMinutes(6);
+                repository.Save(Expiring("live", now.AddMinutes(5)));
+                return new ExpiryOutcome(before, repository.Count, repository.Take("ceremony-0"), repository.Take("live"));
+            })
+        .TheTest
+        .ShouldPass<ExpiryOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"all 50 were pending before ({outcome.Before})", outcome.Before == 50);
+            because.ItsTrue($"after the next Save only the live one remains ({outcome.After})", outcome.After == 1);
+            because.ItsTrue("an expired ceremony finds nothing", outcome.Expired == null);
+            because.ItsTrue("the live challenge is still taken", outcome.Live != null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void EvictTheOldestAtCapacity()
+    {
+        When.A<string>("saves 5 live challenges into a store of 3",
+            "capacity",
+            _ =>
+            {
+                DateTime now = new DateTime(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc);
+                InMemoryConfirmationChallengeRepository repository = new InMemoryConfirmationChallengeRepository(3, () => now);
+                for (int i = 0; i < 5; i++)
+                {
+                    repository.Save(Expiring("ceremony-" + i, now.AddMinutes(5)));
+                }
+                int count = repository.Count;
+                string[] taken = Enumerable.Range(0, 5).Select(i => repository.Take("ceremony-" + i) == null ? "-" : i.ToString()).ToArray();
+                return new CapacityOutcome(count, taken);
+            })
+        .TheTest
+        .ShouldPass<CapacityOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"the store holds its capacity ({outcome.Count})", outcome.Count == 3);
+            because.ItsTrue($"the two oldest were evicted and the newest three remain ({string.Join(",", outcome.Taken)})",
+                outcome.Taken.SequenceEqual(new[] { "-", "-", "2", "3", "4" }));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RenewAReSavedHandleWithoutCountingItTwice()
+    {
+        When.A<string>("saves a, b, c into a store of 3, saves a again, then saves d",
+            "renew",
+            _ =>
+            {
+                DateTime now = new DateTime(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc);
+                InMemoryConfirmationChallengeRepository repository = new InMemoryConfirmationChallengeRepository(3, () => now);
+                repository.Save(Expiring("a", now.AddMinutes(5)));
+                repository.Save(Expiring("b", now.AddMinutes(5)));
+                repository.Save(Expiring("c", now.AddMinutes(5)));
+                repository.Save(Expiring("a", now.AddMinutes(5)));
+                int afterResave = repository.Count;
+                repository.Save(Expiring("d", now.AddMinutes(5)));
+                string[] taken = new[] { "a", "b", "c", "d" }.Select(h => repository.Take(h) == null ? "-" : h).ToArray();
+                return new RenewOutcome(afterResave, taken);
+            })
+        .TheTest
+        .ShouldPass<RenewOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"re-saving a handle doesn't add an entry ({outcome.AfterResave})", outcome.AfterResave == 3);
+            because.ItsTrue($"the re-saved handle counts as newest, so b is evicted ({string.Join(",", outcome.Taken)})",
+                outcome.Taken.SequenceEqual(new[] { "a", "-", "c", "d" }));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAZeroCapacity()
+    {
+        When.A<int>("builds a store with capacity 0",
+            0,
+            capacity =>
+            {
+                try
+                {
+                    new InMemoryConfirmationChallengeRepository(capacity, () => DateTime.UtcNow);
+                    return false;
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    return true;
+                }
+            })
+        .TheTest
+        .ShouldPass<bool>((because, _, refused) =>
+        {
+            because.ItsTrue("capacity 0 is refused", refused);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static ConfirmationChallenge Expiring(string handle, DateTime expiresUtc)
+    {
+        return new ConfirmationChallenge { PersonHandle = handle, ChallengeBytes = new byte[] { 1 }, ExpiresUtc = expiresUtc };
+    }
+
     private sealed record TakeTwiceOutcome(ConfirmationChallenge? First, ConfirmationChallenge? Second);
+    private sealed record ExpiryOutcome(int Before, int After, ConfirmationChallenge? Expired, ConfirmationChallenge? Live);
+    private sealed record CapacityOutcome(int Count, string[] Taken);
+    private sealed record RenewOutcome(int AfterResave, string[] Taken);
 }
