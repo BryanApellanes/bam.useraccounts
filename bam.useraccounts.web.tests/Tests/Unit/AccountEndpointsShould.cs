@@ -308,7 +308,7 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                 because.ItsTrue($"this host's RP id ({own.RpId})", own.RpId == "lumberjack.live");
                 because.ItsTrue($"with the person's handle as the default name ({own.Name})", own.Name == "alice");
                 because.ItsTrue($"the JSON binds into a PinnedPasskeyCredential that validates as is ({outcome.PinInvalid ?? "valid"})", outcome.PinInvalid is null);
-                because.ItsTrue($"and a pinned sign-in built from it accepts the passkey, as the default name ({outcome.PinnedAs})", outcome.PinnedSignedIn && outcome.PinnedAs == "alice");
+                because.ItsTrue($"a pinned sign-in built from it accepts the passkey, as the default name ({outcome.PinnedAs})", outcome.PinnedSignedIn && outcome.PinnedAs == "alice");
                 because.ItsTrue("the person's other passkey carries the same user handle", second.CredentialId == outcome.SecondId && second.UserHandle == own.UserHandle);
                 because.ItsTrue($"the settings are never cached ({outcome.Own.CacheControl})", outcome.Own.CacheControl == "no-store");
                 because.ItsTrue($"another person gets 404 for it ({outcome.Bobs.Status})", outcome.Bobs.Status == HttpStatusCode.NotFound);
