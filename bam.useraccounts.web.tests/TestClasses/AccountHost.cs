@@ -27,7 +27,7 @@ public sealed class AccountHost : IDisposable
     private readonly HttpClient _client;
     private volatile CountingReadStream? _lastBody;
 
-    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null)
+    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null, Action<PasskeyOptions>? passkeys = null)
     {
         Fixture = new SignUpFixture();
         Site = new AccountSiteOptions { ProductName = "Lumberjack" };
@@ -44,7 +44,9 @@ public sealed class AccountHost : IDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddRazorComponents();
-        builder.Services.AddPasskeyAccounts(Registry, Site, PasskeyFixture.DefaultOptions());
+        PasskeyOptions passkeyOptions = PasskeyFixture.DefaultOptions();
+        passkeys?.Invoke(passkeyOptions);
+        builder.Services.AddPasskeyAccounts(Registry, Site, passkeyOptions);
         _app = builder.Build();
         // Count what the endpoints read of each body. The count is taken before the endpoint runs,
         // so it is complete by the time the client has the response.
@@ -87,9 +89,9 @@ public sealed class AccountHost : IDisposable
         return Send(HttpMethod.Get, path, null, cookie, false, null);
     }
 
-    public AccountReply Post<TBody>(string path, TBody body, string? cookie = null, bool withHeader = true, string? origin = null) where TBody : class
+    public AccountReply Post<TBody>(string path, TBody body, string? cookie = null, bool withHeader = true, string? origin = null, string? host = null) where TBody : class
     {
-        return Send(HttpMethod.Post, path, PasskeyJson.Serialize(body), cookie, withHeader, origin);
+        return Send(HttpMethod.Post, path, PasskeyJson.Serialize(body), cookie, withHeader, origin, host);
     }
 
     /// <summary>Posts a body as given, with the request header: for the endpoints' body rules.</summary>
@@ -158,9 +160,14 @@ public sealed class AccountHost : IDisposable
         _app.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
-    private AccountReply Send(HttpMethod method, string path, string? json, string? cookie, bool withHeader, string? origin)
+    private AccountReply Send(HttpMethod method, string path, string? json, string? cookie, bool withHeader, string? origin, string? host = null)
     {
         using HttpRequestMessage request = new HttpRequestMessage(method, path);
+        if (host is not null)
+        {
+            // What a proxy forwards: the public Host, while the request reaches Kestrel over plain http.
+            request.Headers.Host = host;
+        }
         if (json is not null)
         {
             request.Content = new StringContent(json, Encoding.UTF8, "application/json");

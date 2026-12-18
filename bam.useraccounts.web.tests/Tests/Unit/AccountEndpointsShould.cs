@@ -101,6 +101,49 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void RefuseRequestsFromARelatedOrigin()
+    {
+        When.A<AccountHost>("lists a related origin, then receives requests from it (bam.useraccounts#50 review)",
+            () => new AccountHost(passkeys: options =>
+            {
+                // The airroamer shape: no allowed origins of its own, only its related https origin.
+                options.AllowedOrigins = new List<string>();
+                options.RelatedOrigins = new List<string> { "https://test.airroamer.co" };
+            }),
+            (host) =>
+            {
+                try
+                {
+                    PasskeySignUpRequest request = new PasskeySignUpRequest { Handle = "bob", DisplayName = "Bob" };
+                    AccountReply related = host.Post("/account/passkey/registration/begin", request, null, true, "https://test.airroamer.co");
+                    AccountReply own = host.Post("/account/passkey/registration/begin", request, null, true, host.BaseUrl.TrimEnd('/'));
+                    AssertionBeginRequest signIn = new AssertionBeginRequest();
+                    AccountReply relatedHost = host.Post("/account/passkey/assertion/begin", signIn, null, true, "https://test.airroamer.co", "test.airroamer.co");
+                    AccountReply otherPort = host.Post("/account/passkey/assertion/begin", signIn, null, true, "https://test.airroamer.co", "test.airroamer.co:8443");
+                    AccountReply otherHost = host.Post("/account/passkey/assertion/begin", signIn, null, true, "https://test.airroamer.co", "whoiam.example");
+                    return new RelatedGuardOutcome(related, own, relatedHost, otherPort, otherHost);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+            .TheTest
+            .ShouldPass<RelatedGuardOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"a POST from a related origin is refused: the request guard admits only the site's own and allowed origins ({outcome.Related.Status})",
+                    outcome.Related.Status == HttpStatusCode.Forbidden && outcome.Related.ErrorCode == AccountErrorCodes.RequestRefused);
+                because.ItsTrue($"a POST from the site's own origin is still accepted ({outcome.Own.Status})", outcome.Own.Status == HttpStatusCode.OK);
+                because.ItsTrue($"the related site's own pages reach its sign-in behind a proxy that doesn't forward https ({outcome.RelatedHost.Status} {outcome.RelatedHost.ErrorCode})",
+                    outcome.RelatedHost.Status == HttpStatusCode.OK);
+                because.ItsTrue($"but not when the Host's port differs ({outcome.OtherPort.Status})", outcome.OtherPort.Status == HttpStatusCode.Forbidden);
+                because.ItsTrue($"and not for another host's requests ({outcome.OtherHost.Status})", outcome.OtherHost.Status == HttpStatusCode.Forbidden && outcome.OtherHost.ErrorCode == AccountErrorCodes.RequestRefused);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseStateChangingRequestsThatAreNotTheSitesOwn()
     {
         When.A<AccountHost>("receives requests without the header or from another origin",
@@ -389,4 +432,6 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     private sealed record PolicyOutcome(AccountReply NoInvite, AccountReply WrongInvite, AccountReply Invited, AccountReply Reserved, AccountReply Limited, bool LeaksInvite);
 
     private sealed record AvailabilityOutcome(AvailabilityResponse Taken, AvailabilityResponse Free, AvailabilityResponse Invalid, AccountReply Disabled, AccountReply TakenWhenDisabled);
+
+    private sealed record RelatedGuardOutcome(AccountReply Related, AccountReply Own, AccountReply RelatedHost, AccountReply OtherPort, AccountReply OtherHost);
 }
