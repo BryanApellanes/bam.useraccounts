@@ -89,9 +89,9 @@ public sealed class AccountHost : IDisposable
         return Send(HttpMethod.Get, path, null, cookie, false, null);
     }
 
-    public AccountReply Post<TBody>(string path, TBody body, string? cookie = null, bool withHeader = true, string? origin = null) where TBody : class
+    public AccountReply Post<TBody>(string path, TBody body, string? cookie = null, bool withHeader = true, string? origin = null, string? host = null) where TBody : class
     {
-        return Send(HttpMethod.Post, path, PasskeyJson.Serialize(body), cookie, withHeader, origin);
+        return Send(HttpMethod.Post, path, PasskeyJson.Serialize(body), cookie, withHeader, origin, host);
     }
 
     /// <summary>Posts a body as given, with the request header: for the endpoints' body rules.</summary>
@@ -160,9 +160,14 @@ public sealed class AccountHost : IDisposable
         _app.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
-    private AccountReply Send(HttpMethod method, string path, string? json, string? cookie, bool withHeader, string? origin)
+    private AccountReply Send(HttpMethod method, string path, string? json, string? cookie, bool withHeader, string? origin, string? host = null)
     {
         using HttpRequestMessage request = new HttpRequestMessage(method, path);
+        if (host is not null)
+        {
+            // What a proxy forwards: the public Host, while the request reaches Kestrel over plain http.
+            request.Headers.Host = host;
+        }
         if (json is not null)
         {
             request.Content = new StringContent(json, Encoding.UTF8, "application/json");

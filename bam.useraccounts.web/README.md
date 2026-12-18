@@ -129,7 +129,7 @@ A refusal is `{ error, message }`. `error` is one of `AccountErrorCodes`; `messa
 
 ### The rule every state-changing request must meet
 
-A `POST` or `DELETE` must carry the header `X-Bam-Account` with any non-empty value. If it also carries an `Origin` header, that origin must be the host's own or one of `PasskeyOptions.AllowedOrigins`. Anything else is refused with 403 `RequestRefused`.
+A `POST` or `DELETE` must carry the header `X-Bam-Account` with any non-empty value. If it also carries an `Origin` header, that origin must be the host's own or one of `PasskeyOptions.AllowedOrigins`, or a `PasskeyOptions.RelatedOrigins` entry whose host and port are the request's own `Host` (a related site calling its own endpoints, even behind a proxy that doesn't forward the scheme). Anything else is refused with 403 `RequestRefused`.
 
 A browser can't add a custom header to a cross-site request without a preflight the host never grants, so another site can't drive these endpoints with a visitor's cookie. A native client sends the header and no `Origin`, and keeps the cookie in its own HTTP client.
 

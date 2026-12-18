@@ -56,9 +56,10 @@ public sealed class PasskeyOptions
     /// on airroamer could relay a whoiam.is passkey assertion into a whoiam.is session (bam.useraccounts#50 review).
     /// </para>
     /// <para>
-    /// Related origins count for sign-in only (<see cref="IsAssertionOriginAllowed"/>).  Registration and the account
-    /// endpoints' request-origin guard use <see cref="IsOriginAllowed"/>, which ignores this list, so a passkey for
-    /// the RP id is never registered at a related origin.
+    /// Related origins count for sign-in only (<see cref="IsAssertionOriginAllowed"/>).  Registration uses
+    /// <see cref="IsOriginAllowed"/>, which ignores this list, so a passkey for the RP id is never registered at a
+    /// related origin.  The account endpoints' request-origin guard admits a related origin only from that origin's
+    /// own host.
     /// </para>
     /// </remarks>
     public List<string> RelatedOrigins { get; set; } = new List<string>();

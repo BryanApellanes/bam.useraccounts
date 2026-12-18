@@ -15,9 +15,11 @@ namespace Bam.UserAccounts.Web;
 /// <para>
 /// Every state-changing request must carry the <see cref="AccountRoutes.RequestHeader"/> header,
 /// and an <c>Origin</c> header, when the client sends one, must be this site's own or one of
-/// <see cref="PasskeyOptions.AllowedOrigins"/> (<see cref="PasskeyOptions.IsOriginAllowed"/>).
-/// <see cref="PasskeyOptions.RelatedOrigins"/> are not admitted: a related origin may present an assertion to a
-/// host that lists it, but never sends requests to these endpoints from the browser.  The signed-in endpoints take the person from
+/// <see cref="PasskeyOptions.AllowedOrigins"/> (<see cref="PasskeyOptions.IsOriginAllowed"/>).  A listed
+/// <see cref="PasskeyOptions.RelatedOrigins"/> entry is admitted only when its host and port are this request's
+/// own <c>Host</c>: that is the related site's own pages calling it, which still holds behind a TLS-terminating
+/// proxy that doesn't forward the scheme.  A related origin is never admitted for another host's requests.  The
+/// signed-in endpoints take the person from
 /// the session cookie and never from the body.
 /// </para>
 /// </summary>
@@ -111,7 +113,20 @@ public static class AccountEndpoints
             return true;
         }
         string own = request.Scheme + "://" + request.Host.Value;
-        return string.Equals(origin, own, StringComparison.OrdinalIgnoreCase) || passkeys.IsOriginAllowed(origin);
+        return string.Equals(origin, own, StringComparison.OrdinalIgnoreCase) || passkeys.IsOriginAllowed(origin) || IsOwnRelatedOrigin(request, passkeys, origin);
+    }
+
+    // A related origin served by this very host (airroamer listing its own https origin, with RpId on whoiam.is).
+    // Behind a proxy that terminates TLS, request.Scheme is http, so the own-origin comparison above misses it.
+    private static bool IsOwnRelatedOrigin(HttpRequest request, PasskeyOptions passkeys, string origin)
+    {
+        if (passkeys.IsOriginAllowed(origin) || !passkeys.IsAssertionOriginAllowed(origin)
+            || !request.Host.HasValue || !Uri.TryCreate(origin, UriKind.Absolute, out Uri? presented))
+        {
+            return false;
+        }
+        bool samePort = request.Host.Port is int port ? presented.Port == port : presented.IsDefaultPort;
+        return samePort && string.Equals(presented.Host, request.Host.Host, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<IResult> BeginRegistrationAsync(HttpContext context, IPasskeySignUp signUp, AccountSiteOptions site)
