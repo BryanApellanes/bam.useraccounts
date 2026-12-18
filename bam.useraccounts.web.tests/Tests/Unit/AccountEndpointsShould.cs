@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using Bam.Encryption;
 using Bam.DependencyInjection;
 using Bam.Test;
 using Bam.UserAccounts.Passkeys;
@@ -268,8 +270,25 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                     AccountReply unknown = host.Get("/account/passkeys/" + Base64UrlEncoder.Default.Encode(new byte[] { 9, 9, 9 }) + "/pin", alice);
                     AccountReply anonymous = host.Get("/account/passkeys/" + first.CredentialIdBase64Url + "/pin");
                     AccountReply page = host.Get("/account", alice);
+
+                    // The exported JSON, bound as is, configures a pinned sign-in that accepts this passkey (#51).
+                    PinnedPasskeyCredential bound = PasskeyJson.Deserialize<PinnedPasskeyCredential>(System.Text.Encoding.UTF8.GetBytes(own.Body));
+                    PasskeyOptions options = PasskeyFixture.DefaultOptions();
+                    string? invalid = null;
+                    try
+                    {
+                        bound.Validate(options);
+                    }
+                    catch (Exception e)
+                    {
+                        invalid = e.Message;
+                    }
+                    PinnedPasskeySignIn pinnedSignIn = new PinnedPasskeySignIn(options, bound, new InMemoryConfirmationChallengeRepository(), new InMemoryPasskeyCounterStore(), new DetachedSignatureVerifier());
+                    PasskeyRequestOptions begun = pinnedSignIn.Begin();
+                    PasskeySignInResult pinned = pinnedSignIn.Complete(first.Assert(Base64UrlEncoder.Default.Decode(begun.Challenge), ceremonyId: begun.CeremonyId,
+                        userHandle: own.As<PasskeyPinSettings>().UserHandle));
                     return new PinOutcome(own, secondPin, bobsPin, unknown, anonymous, page, first.CredentialIdBase64Url, second.CredentialIdBase64Url,
-                        first.PublicKeyPem, (long)first.Algorithm);
+                        first.PublicKeyPem, (long)first.Algorithm, invalid, pinned.Success, pinned.PersonHandle);
                 }
                 finally
                 {
@@ -287,6 +306,9 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                 because.ItsTrue($"its algorithm ({own.Algorithm})", own.Algorithm == outcome.FirstAlgorithm);
                 because.ItsTrue($"its user handle, base64url ({own.UserHandle})", own.UserHandle.Length > 0 && Base64UrlEncoder.Default.Decode(own.UserHandle).Length > 0);
                 because.ItsTrue($"this host's RP id ({own.RpId})", own.RpId == "lumberjack.live");
+                because.ItsTrue($"with the person's handle as the default name ({own.Name})", own.Name == "alice");
+                because.ItsTrue($"the JSON binds into a PinnedPasskeyCredential that validates as is ({outcome.PinInvalid ?? "valid"})", outcome.PinInvalid is null);
+                because.ItsTrue($"and a pinned sign-in built from it accepts the passkey, as the default name ({outcome.PinnedAs})", outcome.PinnedSignedIn && outcome.PinnedAs == "alice");
                 because.ItsTrue("the person's other passkey carries the same user handle", second.CredentialId == outcome.SecondId && second.UserHandle == own.UserHandle);
                 because.ItsTrue($"the settings are never cached ({outcome.Own.CacheControl})", outcome.Own.CacheControl == "no-store");
                 because.ItsTrue($"another person gets 404 for it ({outcome.Bobs.Status})", outcome.Bobs.Status == HttpStatusCode.NotFound);
@@ -490,12 +512,12 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     private sealed record AvailabilityOutcome(AvailabilityResponse Taken, AvailabilityResponse Free, AvailabilityResponse Invalid, AccountReply Disabled, AccountReply TakenWhenDisabled);
 
     private sealed record PinOutcome(AccountReply Own, AccountReply Second, AccountReply Bobs, AccountReply Unknown, AccountReply Anonymous, AccountReply Page,
-        string FirstId, string SecondId, string FirstPem, long FirstAlgorithm);
+        string FirstId, string SecondId, string FirstPem, long FirstAlgorithm, string? PinInvalid, bool PinnedSignedIn, string? PinnedAs);
 
     private static bool SamePublicKey(string left, string right)
     {
-        using System.Security.Cryptography.ECDsa a = System.Security.Cryptography.ECDsa.Create();
-        using System.Security.Cryptography.ECDsa b = System.Security.Cryptography.ECDsa.Create();
+        using ECDsa a = ECDsa.Create();
+        using ECDsa b = ECDsa.Create();
         a.ImportFromPem(left);
         b.ImportFromPem(right);
         return a.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(b.ExportSubjectPublicKeyInfo());

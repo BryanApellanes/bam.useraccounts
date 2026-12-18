@@ -285,6 +285,8 @@ public static class AccountEndpoints
 
     // The values another site needs to accept exactly this passkey (bam.useraccounts#54): all public, but only for
     // the signed-in person's own passkeys, and never cached, because the user handle ties one person's credentials together.
+    // A GET, so GuardAsync's origin check doesn't run, as for GET /passkeys: the session cookie is SameSite, so a
+    // cross-site request carries no session, and without CORS a cross-site page can't read the reply anyway.
     private static IResult PinSettings(string credentialId, HttpContext context, IPasskeyInventory inventory, PasskeyOptions passkeys, AccountSiteOptions site)
     {
         context.Response.Headers.CacheControl = "no-store";
@@ -295,7 +297,7 @@ public static class AccountEndpoints
         {
             return Refusal(StatusCodes.Status404NotFound, AccountErrorCodes.NotFound, site.Strings.ActionFailedMessage);
         }
-        return Json(PasskeyPinSettings.Of(credential, passkeys.RpId));
+        return Json(PasskeyPinSettings.Of(credential, passkeys.RpId, handle));
     }
 
     private static async Task<IResult> RenameAsync(string credentialId, HttpContext context, IPasskeyInventory inventory, AccountSiteOptions site)

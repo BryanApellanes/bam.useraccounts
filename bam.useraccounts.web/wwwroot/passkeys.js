@@ -422,7 +422,7 @@ const actions = {
 
 const ceremonies = new Set(["register", "signin", "add", "recover"]);
 
-// Actions that change a signed-in account. Only the manage page renders them.
+// Actions only the manage page renders: those that change a signed-in account, and pin, which reads one.
 const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery", "pin"]);
 
 function onAccountPage(path) {
