@@ -27,7 +27,7 @@ public sealed class AccountHost : IDisposable
     private readonly HttpClient _client;
     private volatile CountingReadStream? _lastBody;
 
-    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null)
+    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null, Action<PasskeyOptions>? passkeys = null)
     {
         Fixture = new SignUpFixture();
         Site = new AccountSiteOptions { ProductName = "Lumberjack" };
@@ -44,7 +44,9 @@ public sealed class AccountHost : IDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddRazorComponents();
-        builder.Services.AddPasskeyAccounts(Registry, Site, PasskeyFixture.DefaultOptions());
+        PasskeyOptions passkeyOptions = PasskeyFixture.DefaultOptions();
+        passkeys?.Invoke(passkeyOptions);
+        builder.Services.AddPasskeyAccounts(Registry, Site, passkeyOptions);
         _app = builder.Build();
         // Count what the endpoints read of each body. The count is taken before the endpoint runs,
         // so it is complete by the time the client has the response.

@@ -60,6 +60,28 @@ public class PasskeyRelatedOriginsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void RefuseARegistrationAtARelatedOrigin()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Related, rpId: RpId)))
+        .When<SyntheticAuthenticator>("registers a whoiam.is passkey at test.airroamer.co, which is listed as a related origin (bam.useraccounts#50 review)", (authenticator, reg) =>
+        {
+            PasskeyRegistrationVerifier verifier = new PasskeyRegistrationVerifier(RelatedOptions());
+            byte[] challenge = SyntheticAuthenticator.RandomBytes(32);
+            PasskeyVerification related = verifier.Verify(authenticator.Register(challenge), challenge);
+            PasskeyVerification home = verifier.Verify(authenticator.Register(challenge, origin: "https://whoiam.is"), challenge);
+            return new RegistrationOutcome(related.Failure, home.Success, home.Detail);
+        })
+        .TheTest
+        .ShouldPass<RegistrationOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("a registration at a related origin is refused on origin: related origins sign in, never register", outcome.Related == PasskeyVerificationFailure.OriginNotAllowed);
+            because.ItsTrue("a registration at the RP id's own origin still verifies", outcome.Home, outcome.HomeDetail);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void MatchRelatedOriginsExactly()
     {
         After.Setup(reg => reg.Set(RelatedOptions()))
@@ -69,15 +91,17 @@ public class PasskeyRelatedOriginsShould : UnitTestMenuContainer
             PasskeyOptions unvalidated = WhoiamOptions();
             unvalidated.RelatedOrigins = new List<string> { "http://plain.airroamer.co" };
             return new MatchOutcome(
+                options.IsAssertionOriginAllowed(Related),
+                options.IsAssertionOriginAllowed("https://TEST.airroamer.co"),
+                options.IsAssertionOriginAllowed("http://test.airroamer.co"),
+                options.IsAssertionOriginAllowed("https://test.airroamer.co:8443"),
+                options.IsAssertionOriginAllowed("https://test.airroamer.co/signin"),
+                options.IsAssertionOriginAllowed("https://test.airroamer.co.evil.example"),
+                options.IsAssertionOriginAllowed("https://airroamer.co"),
+                unvalidated.IsAssertionOriginAllowed("http://plain.airroamer.co"),
+                WhoiamOptions().RelatedOrigins.Count,
                 options.IsOriginAllowed(Related),
-                options.IsOriginAllowed("https://TEST.airroamer.co"),
-                options.IsOriginAllowed("http://test.airroamer.co"),
-                options.IsOriginAllowed("https://test.airroamer.co:8443"),
-                options.IsOriginAllowed("https://test.airroamer.co/signin"),
-                options.IsOriginAllowed("https://test.airroamer.co.evil.example"),
-                options.IsOriginAllowed("https://airroamer.co"),
-                unvalidated.IsOriginAllowed("http://plain.airroamer.co"),
-                WhoiamOptions().RelatedOrigins.Count);
+                options.IsAssertionOriginAllowed("https://whoiam.is"));
         })
         .TheTest
         .ShouldPass<MatchOutcome>((because, outcome) =>
@@ -91,6 +115,8 @@ public class PasskeyRelatedOriginsShould : UnitTestMenuContainer
             because.ItsTrue("the parent domain is refused", !outcome.Parent);
             because.ItsTrue("an http related origin is refused even when the options were never validated", !outcome.UnvalidatedHttp);
             because.ItsTrue("no related origin is listed by default", outcome.DefaultCount == 0);
+            because.ItsTrue("the registration and request-guard check doesn't admit a related origin", !outcome.RegistrationCheck);
+            because.ItsTrue("the sign-in check still admits the RP id's own origin", outcome.OwnOriginSignIn);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -185,7 +211,9 @@ public class PasskeyRelatedOriginsShould : UnitTestMenuContainer
 
     private sealed record AssertionOutcome(bool Listed, string? ListedDetail, PasskeyVerificationFailure NotListed, PasskeyVerificationFailure Unrelated, PasskeyVerificationFailure Sibling, PasskeyVerificationFailure WrongRpId, bool Home);
 
-    private sealed record MatchOutcome(bool Listed, bool UpperHost, bool Http, bool OtherPort, bool WithPath, bool Suffixed, bool Parent, bool UnvalidatedHttp, int DefaultCount);
+    private sealed record RegistrationOutcome(PasskeyVerificationFailure Related, bool Home, string? HomeDetail);
+
+    private sealed record MatchOutcome(bool Listed, bool UpperHost, bool Http, bool OtherPort, bool WithPath, bool Suffixed, bool Parent, bool UnvalidatedHttp, int DefaultCount, bool RegistrationCheck, bool OwnOriginSignIn);
 
     private sealed record ValidationOutcome(bool Accepted, bool RelatedOnly, bool NoOrigins, bool NullList, bool NullEntry, bool Http, bool WithPath, bool WithUserInfo, bool WithWhitespace, bool RpIdItself, bool RpIdSubdomain, bool AppOrigin, bool RelatedInAllowed);
 }

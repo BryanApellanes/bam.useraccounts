@@ -164,7 +164,11 @@ internal static class PasskeyEncoding
         {
             return PasskeyVerification.Fail(PasskeyVerificationFailure.ChallengeMismatch, "clientDataJSON challenge does not match the issued challenge.");
         }
-        if (!options.IsOriginAllowed(clientData.Origin))
+        // Related origins may sign in, never register (bam.useraccounts#50 review).
+        bool originAllowed = string.Equals(expectedType, ClientData.TypeGet, StringComparison.Ordinal)
+            ? options.IsAssertionOriginAllowed(clientData.Origin)
+            : options.IsOriginAllowed(clientData.Origin);
+        if (!originAllowed)
         {
             return PasskeyVerification.Fail(PasskeyVerificationFailure.OriginNotAllowed, $"clientDataJSON origin '{PasskeyText.Printable(clientData.Origin)}' is not allowed.");
         }

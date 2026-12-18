@@ -15,7 +15,9 @@ namespace Bam.UserAccounts.Web;
 /// <para>
 /// Every state-changing request must carry the <see cref="AccountRoutes.RequestHeader"/> header,
 /// and an <c>Origin</c> header, when the client sends one, must be this site's own or one of
-/// <see cref="PasskeyOptions.AllowedOrigins"/>.  The signed-in endpoints take the person from
+/// <see cref="PasskeyOptions.AllowedOrigins"/> (<see cref="PasskeyOptions.IsOriginAllowed"/>).
+/// <see cref="PasskeyOptions.RelatedOrigins"/> are not admitted: a related origin may present an assertion to a
+/// host that lists it, but never sends requests to these endpoints from the browser.  The signed-in endpoints take the person from
 /// the session cookie and never from the body.
 /// </para>
 /// </summary>

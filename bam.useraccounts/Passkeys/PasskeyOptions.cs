@@ -44,9 +44,22 @@ public sealed class PasskeyOptions
     /// <see cref="AllowedOrigins"/>.  The list is named here and never fetched.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The browser only runs such a ceremony when <c>https://&lt;RpId&gt;/.well-known/webauthn</c> lists the origin
     /// in its <c>origins</c>; this list is the verifier's side of that agreement, and a ceremony from an origin it
     /// doesn't name is refused whatever the well-known file says.  Default empty: no related origin is accepted.
+    /// </para>
+    /// <para>
+    /// List only origins this host itself serves.  The related site (airroamer.co) lists its own origin here; the
+    /// RP id's home host (whoiam.is) never lists another site, and names it only in its well-known file.  Whatever
+    /// this list names can complete a sign-in into this host's sessions: if whoiam.is listed airroamer here, a page
+    /// on airroamer could relay a whoiam.is passkey assertion into a whoiam.is session (bam.useraccounts#50 review).
+    /// </para>
+    /// <para>
+    /// Related origins count for sign-in only (<see cref="IsAssertionOriginAllowed"/>).  Registration and the account
+    /// endpoints' request-origin guard use <see cref="IsOriginAllowed"/>, which ignores this list, so a passkey for
+    /// the RP id is never registered at a related origin.
+    /// </para>
     /// </remarks>
     public List<string> RelatedOrigins { get; set; } = new List<string>();
 
@@ -193,10 +206,12 @@ public sealed class PasskeyOptions
     }
 
     /// <summary>
-    /// Returns whether an origin presented by a browser matches one of <see cref="AllowedOrigins"/>, or an https
-    /// origin matches one of <see cref="RelatedOrigins"/>, on scheme, host (case-insensitively) and port, or an origin presented by a native app is
+    /// Returns whether an origin presented by a browser matches one of <see cref="AllowedOrigins"/> on scheme, host
+    /// (case-insensitively) and port, or an origin presented by a native app is
     /// one of <see cref="AllowedAppOrigins"/> exactly.  The two lists never cross: an app origin is
-    /// only ever compared, as a whole string and case-sensitively, with the app list.
+    /// only ever compared, as a whole string and case-sensitively, with the app list.  <see cref="RelatedOrigins"/>
+    /// is not consulted: this is the check for registration and for the account endpoints' request-origin guard.
+    /// Sign-in uses <see cref="IsAssertionOriginAllowed"/>.
     /// </summary>
     /// <param name="origin">The origin from <c>clientDataJSON</c>.</param>
     public bool IsOriginAllowed(string? origin)
@@ -228,9 +243,28 @@ public sealed class PasskeyOptions
                 return true;
             }
         }
-        if (presented.Scheme != Uri.UriSchemeHttps || RelatedOrigins is null)
+        return false;
+    }
+
+    /// <summary>
+    /// Returns whether an origin may complete a sign-in (an assertion): any origin <see cref="IsOriginAllowed"/>
+    /// accepts, or an https origin that matches one of <see cref="RelatedOrigins"/> on scheme, host
+    /// (case-insensitively) and port.
+    /// </summary>
+    /// <param name="origin">The origin from <c>clientDataJSON</c>.</param>
+    public bool IsAssertionOriginAllowed(string? origin)
+    {
+        if (IsOriginAllowed(origin))
         {
-            // A related origin is https only, even when the options were never validated.
+            return true;
+        }
+        if (RelatedOrigins is null
+            || string.IsNullOrEmpty(origin) || origin.Any(char.IsWhiteSpace)
+            || !Uri.TryCreate(origin, UriKind.Absolute, out Uri? presented)
+            || presented.Scheme != Uri.UriSchemeHttps
+            || presented.AbsolutePath != "/" || !string.IsNullOrEmpty(presented.Query) || !string.IsNullOrEmpty(presented.Fragment) || !string.IsNullOrEmpty(presented.UserInfo))
+        {
+            // A related origin is an https origin and nothing else, even when the options were never validated.
             return false;
         }
         foreach (string related in RelatedOrigins)
