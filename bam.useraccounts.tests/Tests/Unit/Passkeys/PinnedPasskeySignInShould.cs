@@ -1,0 +1,225 @@
+using Bam.DependencyInjection;
+using Bam.Encryption;
+using Bam.Test;
+using Bam.UserAccounts.Passkeys;
+using Bam.UserAccounts.Tests.TestClasses;
+
+namespace Bam.UserAccounts.Tests.Unit.Passkeys;
+
+/// <summary>
+/// Covers signing in with one pinned passkey and no account store (bam.useraccounts#43): the pinned credential
+/// verifies; any other credential, a wrong RP id, a replayed challenge and a counter rollback are refused.
+/// </summary>
+[UnitTestMenu("Pinned passkey sign-in Should", Selector = "pps")]
+public class PinnedPasskeySignInShould : UnitTestMenuContainer
+{
+    private const string RpId = "whoiam.is";
+    private const string Origin = "https://whoiam.is";
+
+    public PinnedPasskeySignInShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
+
+    [UnitTest]
+    public void AcceptOnlyThePinnedCredential()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("signs in with the pinned passkey, another passkey, a wrong RP id and a replayed response", (pinned, reg) =>
+        {
+            PinnedPasskeySignIn signIn = SignIn(pinned, new InMemoryPasskeyCounterStore());
+            pinned.SignCount = 1;
+            PasskeySignInResult first = Complete(signIn, pinned);
+
+            SyntheticAuthenticator other = new SyntheticAuthenticator(origin: Origin, rpId: RpId);
+            PasskeySignInResult otherCredential = Complete(signIn, other);
+
+            SyntheticAuthenticator otherKeySameId = new SyntheticAuthenticator(origin: Origin, rpId: RpId) { CredentialId = pinned.CredentialId, SignCount = 9 };
+            PasskeySignInResult forgedKey = Complete(signIn, otherKeySameId);
+
+            pinned.SignCount = 2;
+            PasskeySignInResult wrongRpId = Complete(signIn, pinned, rpId: "airroamer.co");
+
+            pinned.SignCount = 3;
+            PasskeyRequestOptions begun = signIn.Begin();
+            PasskeyAssertionResponse response = pinned.Assert(Decode(begun.Challenge), ceremonyId: begun.CeremonyId);
+            PasskeySignInResult once = signIn.Complete(response);
+            PasskeySignInResult replayed = signIn.Complete(response);
+
+            PasskeySignInResult noCeremony = signIn.Complete(pinned.Assert(Decode(signIn.Begin().Challenge), ceremonyId: "not-issued"));
+            return new AcceptOutcome(first.Success, first.Message, first.PersonHandle, first.KeyFingerprint, begun.AllowCredentials.Select(c => c.Id).ToArray(), begun.RpId,
+                otherCredential.Failure, forgedKey.Failure, wrongRpId.Failure, once.Success, replayed.Failure, noCeremony.Failure);
+        })
+        .TheTest
+        .ShouldPass<AcceptOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the pinned passkey signs in", outcome.Signed, outcome.Message);
+            because.ItsTrue($"as the pinned name ({outcome.Handle})", outcome.Handle == "owner");
+            because.ItsTrue("with the key's fingerprint", !string.IsNullOrEmpty(outcome.Fingerprint));
+            because.ItsTrue("the challenge allows only the pinned credential, at the pinned RP id", outcome.Allowed.Length == 1 && outcome.RpId == RpId);
+            because.ItsTrue("another passkey is refused", outcome.OtherCredential == PasskeyVerificationFailure.UnknownCredential);
+            because.ItsTrue("another key presenting the pinned credential id is refused on its signature", outcome.ForgedKey == PasskeyVerificationFailure.InvalidSignature);
+            because.ItsTrue("an assertion for another RP id is refused", outcome.WrongRpId == PasskeyVerificationFailure.RpIdMismatch);
+            because.ItsTrue("a fresh response signs in once", outcome.Once);
+            because.ItsTrue("and replaying it finds no pending challenge", outcome.Replayed == PasskeyVerificationFailure.NoPendingChallenge);
+            because.ItsTrue("a ceremony id that was never issued is refused", outcome.NoCeremony == PasskeyVerificationFailure.NoPendingChallenge);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseACounterRollback()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("signs in with counters 5, 5, 3 and 6, and with a passkey that always reports 0", (pinned, reg) =>
+        {
+            InMemoryPasskeyCounterStore counters = new InMemoryPasskeyCounterStore();
+            PinnedPasskeySignIn signIn = SignIn(pinned, counters);
+            pinned.SignCount = 5;
+            PasskeySignInResult five = Complete(signIn, pinned);
+            PasskeySignInResult fiveAgain = Complete(signIn, pinned);
+            pinned.SignCount = 3;
+            PasskeySignInResult three = Complete(signIn, pinned);
+            pinned.SignCount = 6;
+            PasskeySignInResult six = Complete(signIn, pinned);
+            long stored = counters.Read(pinned.CredentialIdBase64Url);
+
+            SyntheticAuthenticator synced = new SyntheticAuthenticator(origin: Origin, rpId: RpId) { SignCount = 0 };
+            PinnedPasskeySignIn syncedSignIn = SignIn(synced, new InMemoryPasskeyCounterStore());
+            PasskeySignInResult zero = Complete(syncedSignIn, synced);
+            PasskeySignInResult zeroAgain = Complete(syncedSignIn, synced);
+            return new CounterOutcome(five.Success, fiveAgain.Failure, three.Failure, six.Success, stored, zero.Success && zeroAgain.Success);
+        })
+        .TheTest
+        .ShouldPass<CounterOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("counter 5 signs in", outcome.Five);
+            because.ItsTrue("the same counter again is refused", outcome.FiveAgain == PasskeyVerificationFailure.SignCountRegressed);
+            because.ItsTrue("a lower counter is refused", outcome.Three == PasskeyVerificationFailure.SignCountRegressed);
+            because.ItsTrue("a higher counter signs in", outcome.Six);
+            because.ItsTrue($"and is stored ({outcome.Stored})", outcome.Stored == 6);
+            because.ItsTrue("a passkey that always reports 0 keeps signing in", outcome.ZeroAccepted);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepTheCounterInAFileAcrossRestarts()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("signs in at counter 7, restarts with a new store on the same directory, then replays 7 and corrupts the file", (pinned, reg) =>
+        {
+            DirectoryInfo directory = new DirectoryInfo(Path.Combine(Path.GetTempPath(), "bam-pinned-counter-" + Guid.NewGuid().ToString("N")));
+            try
+            {
+                pinned.SignCount = 7;
+                PasskeySignInResult seven = Complete(SignIn(pinned, new FilePasskeyCounterStore(directory)), pinned);
+                FilePasskeyCounterStore restarted = new FilePasskeyCounterStore(directory);
+                long read = restarted.Read(pinned.CredentialIdBase64Url);
+                PasskeySignInResult replayedCounter = Complete(SignIn(pinned, restarted), pinned);
+                string[] files = directory.GetFiles().Select(file => file.Name).ToArray();
+
+                File.WriteAllText(directory.GetFiles().Single().FullName, "not a number");
+                pinned.SignCount = 8;
+                PasskeySignInResult corrupt = Complete(SignIn(pinned, new FilePasskeyCounterStore(directory)), pinned);
+                return new FileOutcome(seven.Success, read, replayedCounter.Failure, files, corrupt.Success);
+            }
+            finally
+            {
+                directory.Delete(true);
+            }
+        })
+        .TheTest
+        .ShouldPass<FileOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("counter 7 signs in", outcome.Seven);
+            because.ItsTrue($"a new store on the same directory reads it back ({outcome.Read})", outcome.Read == 7);
+            because.ItsTrue("so counter 7 again is refused after the restart", outcome.ReplayedCounter == PasskeyVerificationFailure.SignCountRegressed);
+            because.ItsTrue($"the file is named for a hash of the credential id, not the id ({string.Join(",", outcome.Files)})",
+                outcome.Files.Length == 1 && outcome.Files[0].Length == 64 + ".counter".Length && outcome.Files[0].EndsWith(".counter"));
+            because.ItsTrue("a counter file that doesn't parse fails the sign-in closed", !outcome.Corrupt);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAPinnedCredentialThatDoesNotFit()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("builds the sign-in with broken pinned credentials", (pinned, reg) =>
+        {
+            return new ValidationOutcome(
+                !Throws(pinned, credential => { }),
+                Throws(pinned, credential => credential.RpId = "airroamer.co"),
+                Throws(pinned, credential => credential.Name = " "),
+                Throws(pinned, credential => credential.CredentialId = "not base64url!"),
+                Throws(pinned, credential => credential.PublicKeyPem = "-----BEGIN PUBLIC KEY-----\nnope\n-----END PUBLIC KEY-----"),
+                Throws(pinned, credential => credential.Algorithm = (Bam.Encryption.Cose.CoseAlgorithm)(-1)));
+        })
+        .TheTest
+        .ShouldPass<ValidationOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("a complete pinned credential is accepted", outcome.Valid);
+            because.ItsTrue("an RP id other than the options' is refused", outcome.WrongRpId);
+            because.ItsTrue("a blank name is refused", outcome.BlankName);
+            because.ItsTrue("a credential id that isn't base64url is refused", outcome.BadCredentialId);
+            because.ItsTrue("a key that doesn't parse is refused", outcome.BadKey);
+            because.ItsTrue("an unsupported algorithm is refused", outcome.BadAlgorithm);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static PasskeyOptions Options()
+    {
+        PasskeyOptions options = PasskeyFixture.DefaultOptions();
+        options.RpId = RpId;
+        options.RpName = "whoiam";
+        options.AllowedOrigins = new List<string> { Origin };
+        return options;
+    }
+
+    private static PinnedPasskeyCredential Pin(SyntheticAuthenticator authenticator) => new PinnedPasskeyCredential
+    {
+        Name = "owner",
+        CredentialId = authenticator.CredentialIdBase64Url,
+        PublicKeyPem = authenticator.PublicKeyPem,
+        Algorithm = authenticator.Algorithm,
+        RpId = RpId
+    };
+
+    private static PinnedPasskeySignIn SignIn(SyntheticAuthenticator authenticator, IPasskeyCounterStore counters) =>
+        new PinnedPasskeySignIn(Options(), Pin(authenticator), new InMemoryConfirmationChallengeRepository(), counters, new DetachedSignatureVerifier());
+
+    private static PasskeySignInResult Complete(PinnedPasskeySignIn signIn, SyntheticAuthenticator authenticator, string? rpId = null)
+    {
+        PasskeyRequestOptions begun = signIn.Begin();
+        return signIn.Complete(authenticator.Assert(Decode(begun.Challenge), ceremonyId: begun.CeremonyId, rpId: rpId));
+    }
+
+    private static byte[] Decode(string base64Url) => Base64UrlEncoder.Default.Decode(base64Url);
+
+    private static bool Throws(SyntheticAuthenticator authenticator, Action<PinnedPasskeyCredential> mutate)
+    {
+        PinnedPasskeyCredential credential = Pin(authenticator);
+        mutate(credential);
+        try
+        {
+            new PinnedPasskeySignIn(Options(), credential, new InMemoryConfirmationChallengeRepository(), new InMemoryPasskeyCounterStore(), new DetachedSignatureVerifier());
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+    }
+
+    private sealed record AcceptOutcome(bool Signed, string? Message, string? Handle, string? Fingerprint, string[] Allowed, string RpId,
+        PasskeyVerificationFailure OtherCredential, PasskeyVerificationFailure ForgedKey, PasskeyVerificationFailure WrongRpId, bool Once, PasskeyVerificationFailure Replayed, PasskeyVerificationFailure NoCeremony);
+
+    private sealed record CounterOutcome(bool Five, PasskeyVerificationFailure FiveAgain, PasskeyVerificationFailure Three, bool Six, long Stored, bool ZeroAccepted);
+
+    private sealed record FileOutcome(bool Seven, long Read, PasskeyVerificationFailure ReplayedCounter, string[] Files, bool Corrupt);
+
+    private sealed record ValidationOutcome(bool Valid, bool WrongRpId, bool BlankName, bool BadCredentialId, bool BadKey, bool BadAlgorithm);
+}
