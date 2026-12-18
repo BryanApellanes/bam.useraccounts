@@ -177,6 +177,57 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void FailClosedWhenTheCounterFileCannotBeWritten()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("signs in while the counter path can't be written, then while another writer holds the lock", (pinned, reg) =>
+        {
+            DirectoryInfo directory = new DirectoryInfo(Path.Combine(Path.GetTempPath(), "bam-pinned-counter-" + Guid.NewGuid().ToString("N")));
+            try
+            {
+                FilePasskeyCounterStore store = new FilePasskeyCounterStore(directory);
+                pinned.SignCount = 1;
+                bool first = Complete(SignIn(pinned, store), pinned).Success;
+                string counterFile = directory.GetFiles("*.counter").Single().FullName;
+                string lockFile = directory.GetFiles("*.lock").Single().FullName;
+
+                // A directory where the counter file belongs: it reads as missing, and the write must fail closed.
+                File.Delete(counterFile);
+                Directory.CreateDirectory(counterFile);
+                pinned.SignCount = 2;
+                PasskeySignInResult unwritable = Complete(SignIn(pinned, store), pinned);
+                Directory.Delete(counterFile);
+
+                bool whileHeld;
+                using (FileStream held = new FileStream(lockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    whileHeld = store.TryAdvance(pinned.CredentialIdBase64Url, 0, 3);
+                }
+                bool afterRelease = store.TryAdvance(pinned.CredentialIdBase64Url, 0, 3);
+                long stored = store.Read(pinned.CredentialIdBase64Url);
+                string[] leftovers = directory.GetFiles("*.tmp").Select(file => file.Name).ToArray();
+                return new WriteFailureOutcome(first, unwritable.Failure, whileHeld, afterRelease, stored, leftovers);
+            }
+            finally
+            {
+                directory.Delete(true);
+            }
+        })
+        .TheTest
+        .ShouldPass<WriteFailureOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("counter 1 signs in and creates the counter and lock files", outcome.First);
+            because.ItsTrue($"a counter that can't be written fails the sign-in closed ({outcome.Unwritable})", outcome.Unwritable == PasskeyVerificationFailure.CounterUnavailable);
+            because.ItsTrue("TryAdvance refuses while another writer holds the lock file", !outcome.WhileHeld);
+            because.ItsTrue("and advances once the lock is released", outcome.AfterRelease);
+            because.ItsTrue($"so the stored counter is the advanced one ({outcome.Stored})", outcome.Stored == 3);
+            because.ItsTrue($"no temporary file is left behind ({string.Join(",", outcome.Leftovers)})", outcome.Leftovers.Length == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseAPinnedCredentialThatDoesNotFit()
     {
         After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
@@ -261,6 +312,8 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
     private sealed record CounterOutcome(bool Five, PasskeyVerificationFailure FiveAgain, PasskeyVerificationFailure Three, bool Six, long Stored, bool ZeroAccepted);
 
     private sealed record FileOutcome(bool Seven, long Read, PasskeyVerificationFailure ReplayedCounter, string[] Files, string[] Leftovers, PasskeyVerificationFailure Emptied, PasskeyVerificationFailure Corrupt);
+
+    private sealed record WriteFailureOutcome(bool First, PasskeyVerificationFailure Unwritable, bool WhileHeld, bool AfterRelease, long Stored, string[] Leftovers);
 
     private sealed record ValidationOutcome(bool Valid, bool WrongRpId, bool BlankName, bool BadCredentialId, bool BlankUserHandle, bool BadUserHandle, bool BadKey, bool BadAlgorithm);
 }

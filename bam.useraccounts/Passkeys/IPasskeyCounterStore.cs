@@ -6,14 +6,19 @@ namespace Bam.UserAccounts.Passkeys;
 /// </summary>
 public interface IPasskeyCounterStore
 {
-    /// <summary>The last counter accepted for the credential, or 0 when none has been.</summary>
+    /// <summary>
+    /// The last counter accepted for the credential, or 0 when none has been.  Throws when the store can't be read
+    /// or holds a value that isn't a counter; it never reports 0 for a counter it couldn't read.
+    /// </summary>
     /// <param name="credentialId">The base64url credential id.</param>
     long Read(string credentialId);
 
     /// <summary>
     /// Moves the credential's counter from <paramref name="expected"/> to <paramref name="next"/>, only if it is
-    /// still <paramref name="expected"/>.  Returns false, changing nothing, when another sign-in moved it first or
-    /// the store could not be written.
+    /// still <paramref name="expected"/>.  Returns false, changing nothing, only when the counter is no longer
+    /// <paramref name="expected"/> or another writer holds it right now.  Throws, leaving the old counter in place,
+    /// when the store can't be read or written: a fault is not a moved counter, and callers report the two
+    /// differently.
     /// </summary>
     /// <param name="credentialId">The base64url credential id.</param>
     /// <param name="expected">The counter the sign-in was verified against.</param>
