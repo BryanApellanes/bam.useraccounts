@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Xml.Linq;
 using Bam.DependencyInjection;
 using Bam.Test;
@@ -129,6 +130,113 @@ public class AccountKeyRingShould : UnitTestMenuContainer
             })
             .SoBeHappy()
             .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void IgnoreAKeyCraftedAroundACopiedSecret()
+    {
+        When.A<string>("plants a key in the clear with a sealed secret copied from a real key beside it, and again with a made-up one",
+            () => NewRoot(),
+            (root) =>
+            {
+                try
+                {
+                    Dictionary<string, CraftOutcome> outcomes = new Dictionary<string, CraftOutcome>();
+                    foreach (string variant in new[] { "copied", "garbage" })
+                    {
+                        string variantRoot = Path.Combine(root, variant);
+                        Protect(Sealed(variantRoot));
+                        XElement copied = XDocument.Load(Directory.GetFiles(Ring(variantRoot), "*.xml")[0]).Descendants(KeyRingXml.EncryptedSecret).First();
+                        if (variant == "garbage")
+                        {
+                            copied.Element(AtRestXmlEncryptor.ElementName)!.Value = Convert.ToBase64String(new byte[64]);
+                        }
+                        string plantRoot = Path.Combine(variantRoot, "plant");
+                        string attackerValue = Protect(Unsealed(plantRoot));
+                        string plantFile = Directory.GetFiles(plantRoot, "*.xml")[0];
+                        XDocument crafted = XDocument.Load(plantFile);
+                        foreach (XElement marked in crafted.Descendants().Where(element => element.Attribute(KeyRingXml.RequiresEncryption) is not null).ToList())
+                        {
+                            marked.Attribute(KeyRingXml.RequiresEncryption)!.Remove();
+                        }
+                        crafted.Root!.Add(new XElement(copied));
+                        crafted.Save(Path.Combine(Ring(variantRoot), Path.GetFileName(plantFile)));
+                        int keysRead = Repository(variantRoot).GetAllElements().Count(element => element.Name.LocalName == "key");
+                        bool startRefused = Throws<InvalidOperationException>(() => Sealed(variantRoot));
+                        bool forged;
+                        try
+                        {
+                            ServiceCollection victim = new ServiceCollection();
+                            victim.AddDataProtection().SetApplicationName(ApplicationName);
+                            victim.Configure<Microsoft.AspNetCore.DataProtection.KeyManagement.KeyManagementOptions>(management => management.XmlRepository = Repository(variantRoot));
+                            forged = Unprotect(victim, attackerValue) == Payload;
+                        }
+                        catch (CryptographicException)
+                        {
+                            forged = false;
+                        }
+                        outcomes[variant] = new CraftOutcome(keysRead, startRefused, forged);
+                    }
+                    return outcomes;
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<Dictionary<string, CraftOutcome>>((because, outcomes) =>
+            {
+                foreach (KeyValuePair<string, CraftOutcome> outcome in outcomes)
+                {
+                    because.ItsTrue($"{outcome.Key} secret: only the real key is read ({outcome.Value.KeysRead})", outcome.Value.KeysRead == 1);
+                    because.ItsTrue($"{outcome.Key} secret: a restart refuses to start beside the crafted key", outcome.Value.StartRefused);
+                    because.ItsTrue($"{outcome.Key} secret: a ring read through the filter doesn't accept the attacker's value", !outcome.Value.Forged);
+                }
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReadItsOwnKeysAfterAnUpgrade()
+    {
+        When.A<string>("protects a value, rewrites the decryptor's assembly version in the sealed key to an older one, as a later build reads a ring an earlier build wrote, and restarts",
+            () => NewRoot(),
+            (root) =>
+            {
+                try
+                {
+                    string protectedValue = Protect(Sealed(root));
+                    string keyFile = Directory.GetFiles(Ring(root), "*.xml")[0];
+                    XDocument key = XDocument.Load(keyFile);
+                    XAttribute decryptor = key.Descendants(KeyRingXml.EncryptedSecret).First().Attribute("decryptorType")!;
+                    decryptor.Value = System.Text.RegularExpressions.Regex.Replace(decryptor.Value, "Version=[0-9.]+", "Version=0.9.0.0");
+                    key.Save(keyFile);
+                    bool stillSealed = KeyRingXml.IsSealed(XDocument.Load(keyFile).Root!);
+                    string afterUpgrade = Unprotect(Sealed(root), protectedValue);
+                    return new UpgradeOutcome(decryptor.Value.Contains("Version=0.9.0.0", StringComparison.Ordinal), stillSealed, afterUpgrade, Directory.GetFiles(Ring(root), "*.xml").Length);
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<UpgradeOutcome>((because, outcome) =>
+            {
+                because.ItsTrue("the key names an older version of the decryptor", outcome.Rewritten);
+                because.ItsTrue("it still counts as this host's sealed key", outcome.StillSealed);
+                because.ItsTrue($"the value still unprotects ({outcome.AfterUpgrade})", outcome.AfterUpgrade == Payload);
+                because.ItsTrue($"and no new key is minted ({outcome.KeyFiles})", outcome.KeyFiles == 1);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    private static SealedOnlyXmlRepository Repository(string root)
+    {
+        return new SealedOnlyXmlRepository(new Microsoft.AspNetCore.DataProtection.Repositories.FileSystemXmlRepository(new DirectoryInfo(Ring(root)), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance));
     }
 
     [UnitTest]
@@ -335,4 +443,8 @@ public class AccountKeyRingShould : UnitTestMenuContainer
     private sealed record FailClosedOutcome(bool TamperedRefused, bool LostKeyRefused, bool RingUntouched, bool EmptiedRefused, bool SwappedRefused, List<string> Refused);
 
     private sealed record TogetherOutcome(int SealKeys, int Opened, int Started);
+
+    private sealed record CraftOutcome(int KeysRead, bool StartRefused, bool Forged);
+
+    private sealed record UpgradeOutcome(bool Rewritten, bool StillSealed, string AfterUpgrade, int KeyFiles);
 }

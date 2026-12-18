@@ -41,9 +41,13 @@ public static class AccountKeyRingRegistration
 
         AeadKey key = GetOrCreateSealKey(ringDirectory, sealDirectory);
         AccountKeyRingSeal seal = new AccountKeyRingSeal(key, options.ApplicationName);
-        RequireSealedKeysOpen(ringDirectory, sealDirectory, seal);
         AtRestXmlEncryptor encryptor = new AtRestXmlEncryptor(seal);
-        ResealUnsealedKeys(ringDirectory, encryptor, options.MigrateUnsealedKeys);
+        using (FileStream held = TakeLock(Path.Combine(sealDirectory, CreateLockName)))
+        {
+            // Under the lock, so containers migrating together don't rewrite the same file at once.
+            ResealUnsealedKeys(ringDirectory, encryptor, options.MigrateUnsealedKeys);
+        }
+        RequireSealedKeysOpen(ringDirectory, sealDirectory, seal);
         IXmlRepository repository = new SealedOnlyXmlRepository(new FileSystemXmlRepository(new DirectoryInfo(ringDirectory), NullLoggerFactory.Instance));
         services.AddSingleton(seal);
         services.AddDataProtection().SetApplicationName(options.ApplicationName);
@@ -74,19 +78,33 @@ public static class AccountKeyRingRegistration
         {
             XDocument document = Load(file);
             XElement? root = document.Root;
-            if (root is null || !KeyRingXml.IsKey(root) || !KeyRingXml.RequiresSealing(root))
+            if (root is null || !KeyRingXml.IsKey(root) || KeyRingXml.IsSealed(root))
             {
                 continue;
             }
             string id = (string?)root.Attribute("id") ?? Path.GetFileNameWithoutExtension(file);
+            if (!KeyRingXml.IsPlainUnsealed(root))
+            {
+                // Neither a key this host sealed nor a plain key data protection wrote: something crafted, or damaged.
+                throw new InvalidOperationException(
+                    $"The account key ring at {ringDirectory} holds a key ({id}) this host didn't write and can't reseal. Remove it; the host won't start beside it.");
+            }
             if (!migrate)
             {
                 throw new InvalidOperationException(
                     $"The account key ring at {ringDirectory} holds an unsealed key ({id}). Set AccountKeyRingOptions.MigrateUnsealedKeys for one deploy to reseal it, then remove it.");
             }
             KeyRingXml.Seal(root, encryptor);
-            string temporary = file + ".resealing";
-            document.Save(temporary);
+            if (!KeyRingXml.IsSealed(root))
+            {
+                throw new InvalidOperationException($"The account key ring's key {id} didn't reseal to the expected shape.");
+            }
+            string temporary = file + "." + Guid.NewGuid().ToString("N") + ".resealing";
+            // CreateNew never follows or overwrites a file planted at the name.
+            using (FileStream written = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                document.Save(written);
+            }
             File.Move(temporary, file, true);
             Log.Warn("Account key ring: resealed unsealed key {0} (created {1}) found at start-up.", id, (string?)root.Element("creationDate") ?? "unknown");
             resealed.Add(id);
@@ -179,7 +197,23 @@ public static class AccountKeyRingRegistration
                 try
                 {
                     byte[] plaintext = seal.Open(Convert.FromBase64String(sealedSecret.Value));
-                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintext);
+                    try
+                    {
+                        // What opens must be a master key, so a sealed secret can only ever stand for one.
+                        XElement opened = XElement.Parse(System.Text.Encoding.UTF8.GetString(plaintext));
+                        if (opened.Name.LocalName != "masterKey")
+                        {
+                            throw new System.Security.Cryptography.CryptographicException("A sealed secret in the ring isn't a master key.");
+                        }
+                    }
+                    catch (System.Xml.XmlException e)
+                    {
+                        throw new System.Security.Cryptography.CryptographicException("A sealed secret in the ring isn't XML.", e);
+                    }
+                    finally
+                    {
+                        System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintext);
+                    }
                 }
                 catch (Exception e) when (e is System.Security.Cryptography.CryptographicException || e is FormatException)
                 {

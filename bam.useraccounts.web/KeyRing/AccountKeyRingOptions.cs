@@ -18,18 +18,23 @@ namespace Bam.UserAccounts.Web;
 /// <para>
 /// <b>Fails closed:</b> if the ring holds sealed keys, the host opens every one at start and refuses to start when the
 /// sealing key is missing or doesn't open them (a wrong key restored, a swapped mount, or a key altered on disk), rather
-/// than mint a new key and sign everyone out.  The sealing key is made under an exclusive lock, so containers starting
-/// together on a fresh volume agree on one key.
+/// than mint a new key and sign everyone out.  The sealing key is made under an exclusive lock file, so containers starting
+/// together on a fresh volume agree on one key; that lock is advisory on Linux and may not hold on NFS or some SMB mounts,
+/// so keep <see cref="SealKeyDirectory"/> on a local volume until bam.encryption#65 lands.
 /// </para>
 /// <para>
 /// <b>What it doesn't protect:</b> sealing gives the master keys confidentiality, and authenticates each sealed secret.
 /// It doesn't authenticate the rest of a key's XML (its dates) or revocations, so someone who can write
 /// <see cref="Directory"/> can still revoke keys or change their dates, signing users out, but can't add a key the host
-/// will trust or read one it holds.
+/// will trust or read one it holds.  The seal binds the site, not the key id, so a sealed secret moved into another key
+/// only repeats a key the host already has.
 /// </para>
 /// <para>
-/// <b>Never reads a key in the clear:</b> the ring is read through <see cref="SealedOnlyXmlRepository"/>, so a key written
-/// to <see cref="Directory"/> unsealed is ignored at start-up and on every reload; writing to the ring can't downgrade it.
+/// <b>Reads only keys it wrote:</b> the ring is read through <see cref="SealedOnlyXmlRepository"/>, which passes a key only
+/// when it has exactly the shape this host writes, its one secret sealed inside the descriptor
+/// (<see cref="KeyRingXml.IsSealed"/>).  A key in the clear, or one crafted around a copied sealed secret, is ignored on
+/// every reload, and a restart refuses to start beside it, so writing to the ring can't add a key the host trusts.
+/// Within one host's lifetime the filter checks the shape, not the seal; the seal is checked when the host starts.
 /// A ring that already holds unsealed keys (as lumberjack.live#138 leaves it) refuses to start unless
 /// <see cref="MigrateUnsealedKeys"/> is set.
 /// </para>
