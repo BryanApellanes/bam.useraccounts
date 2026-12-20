@@ -1,4 +1,5 @@
 using Bam.Encryption.Cose;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -65,12 +66,12 @@ public sealed record AttestationObject
     }
 
     /// <summary>Parses an attestation object.</summary>
-    /// <exception cref="PasskeyFormatException">The bytes are not a valid attestation object.</exception>
+    /// <exception cref="WebAuthnFormatException">The bytes are not a valid attestation object.</exception>
     public static AttestationObject Parse(byte[] cbor)
     {
         if (!TryParse(cbor, out AttestationObject? attestationObject, out string? error))
         {
-            throw new PasskeyFormatException(error!);
+            throw new WebAuthnFormatException(error!);
         }
         return attestationObject!;
     }

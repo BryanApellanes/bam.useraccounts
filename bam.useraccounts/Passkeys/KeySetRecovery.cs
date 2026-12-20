@@ -5,6 +5,7 @@ using Bam.Logging;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -160,7 +161,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
         DateTime eligibleUtc = heir.CreatedUtc.Add(_options.RecoveryCredentialAge);
         if (Now < eligibleUtc)
         {
-            Log.Info("Key-set recovery for {0} refused: heir passkey {1} is too new (eligible {2})", PasskeyText.Printable(personHandle), PasskeyText.Printable(heir.CredentialId), eligibleUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+            Log.Info("Key-set recovery for {0} refused: heir passkey {1} is too new (eligible {2})", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(heir.CredentialId), eligibleUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
             return new KeySetRecoveryStart { Refusal = KeySetRecoveryRefusal.HeirTooNew, EligibleUtc = eligibleUtc };
         }
 
@@ -179,8 +180,8 @@ public sealed class KeySetRecovery : IKeySetRecovery
             ChallengeBytes = Encoding.UTF8.GetBytes(PasskeyJson.Serialize(state)),
             ExpiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime)
         });
-        Log.Info("Key-set recovery begun for {0}: heir passkey {1}{2}", PasskeyText.Printable(personHandle), PasskeyText.Printable(heir.CredentialId),
-            removes is null ? string.Empty : ", removing " + PasskeyText.Printable(removes.CredentialId));
+        Log.Info("Key-set recovery begun for {0}: heir passkey {1}{2}", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(heir.CredentialId),
+            removes is null ? string.Empty : ", removing " + WebAuthnText.Printable(removes.CredentialId));
         List<string> transports = heir.TransportList();
         return new KeySetRecoveryStart
         {
@@ -253,7 +254,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
             {
                 response = PasskeyAssertionResponse.FromJson(assertionJson);
             }
-            catch (PasskeyFormatException)
+            catch (WebAuthnFormatException)
             {
                 return Failed(personHandle, KeySetRecoveryRefusal.ProofRefused, "the assertion is not a passkey assertion.");
             }
@@ -306,9 +307,9 @@ public sealed class KeySetRecovery : IKeySetRecovery
                 PasskeyInventory.RecordRemovedKey(_recoveries, removes);
                 _credentials.Remove(personHandle, removes.CredentialId);
             }
-            Log.Warn("Key-set recovery {0} for {1} proved by passkey {2}: the key set moves at {3} unless canceled{4}", PasskeyText.Printable(recoveryId), PasskeyText.Printable(personHandle),
-                PasskeyText.Printable(heir.CredentialId), recovery.EffectiveUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
-                removes is null ? string.Empty : "; passkey " + PasskeyText.Printable(removes.CredentialId) + " was removed");
+            Log.Warn("Key-set recovery {0} for {1} proved by passkey {2}: the key set moves at {3} unless canceled{4}", WebAuthnText.Printable(recoveryId), WebAuthnText.Printable(personHandle),
+                WebAuthnText.Printable(heir.CredentialId), recovery.EffectiveUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
+                removes is null ? string.Empty : "; passkey " + WebAuthnText.Printable(removes.CredentialId) + " was removed");
             return new KeySetRecoveryResult
             {
                 Refusal = KeySetRecoveryRefusal.None,
@@ -335,7 +336,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
                 return false;
             }
             End(recovery, KeySetRecoveryEnd.Canceled, sessionCredentialId);
-            Log.Warn("Key-set recovery {0} for {1} canceled by the session of passkey {2}", PasskeyText.Printable(recoveryId), PasskeyText.Printable(personHandle), PasskeyText.Printable(sessionCredentialId ?? "(unknown)"));
+            Log.Warn("Key-set recovery {0} for {1} canceled by the session of passkey {2}", WebAuthnText.Printable(recoveryId), WebAuthnText.Printable(personHandle), WebAuthnText.Printable(sessionCredentialId ?? "(unknown)"));
             return true;
         }
     }
@@ -357,7 +358,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
             if (Owned(personHandle, recovery.HeirCredentialId) is null)
             {
                 End(recovery, KeySetRecoveryEnd.HeirGone, null);
-                Log.Warn("Key-set recovery {0} for {1} canceled: its heir passkey {2} was removed", PasskeyText.Printable(recovery.RecoveryId), PasskeyText.Printable(personHandle), PasskeyText.Printable(recovery.HeirCredentialId));
+                Log.Warn("Key-set recovery {0} for {1} canceled: its heir passkey {2} was removed", WebAuthnText.Printable(recovery.RecoveryId), WebAuthnText.Printable(personHandle), WebAuthnText.Printable(recovery.HeirCredentialId));
                 return null;
             }
             return recovery;
@@ -373,7 +374,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
         }
         catch (Exception e)
         {
-            Log.Warn("Key-set recovery for {0} could not settle now ({1}); the next request tries again", PasskeyText.Printable(personHandle), PasskeyText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+            Log.Warn("Key-set recovery for {0} could not settle now ({1}); the next request tries again", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
             return KeySetRecoverySettlement.Deferred;
         }
     }
@@ -409,7 +410,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
             if (current is null || !string.Equals(KeySetRotationPayload.AnchorSha256(current), recovery.Anchor, StringComparison.Ordinal))
             {
                 End(recovery, KeySetRecoveryEnd.KeySetChanged, null);
-                Log.Warn("Key-set recovery {0} for {1} ended: the key set moved some other way before it was due", PasskeyText.Printable(recovery.RecoveryId), PasskeyText.Printable(personHandle));
+                Log.Warn("Key-set recovery {0} for {1} ended: the key set moved some other way before it was due", WebAuthnText.Printable(recovery.RecoveryId), WebAuthnText.Printable(personHandle));
                 return KeySetRecoverySettlement.Ended;
             }
             PublicKeySetData proposed = PasskeyKeySet.From(heir);
@@ -429,14 +430,14 @@ public sealed class KeySetRecovery : IKeySetRecovery
             catch (KeySetRotationTooSoonException)
             {
                 // The handle rotated recently (bam.protocol#89): stay waiting and try on a later request.
-                Log.Info("Key-set recovery {0} for {1} is due but the handle rotated too recently; it waits", PasskeyText.Printable(recovery.RecoveryId), PasskeyText.Printable(personHandle));
+                Log.Info("Key-set recovery {0} for {1} is due but the handle rotated too recently; it waits", WebAuthnText.Printable(recovery.RecoveryId), WebAuthnText.Printable(personHandle));
                 return KeySetRecoverySettlement.Deferred;
             }
             catch (InvalidKeySetRotationException e)
             {
                 // The proof verified a moment ago, so the registrar's own verification failing (or
                 // throwing) is a fault, not a decision: stay waiting.  The recovery can still be canceled.
-                Log.Warn("Key-set recovery {0} for {1} is due but the registrar could not verify it now ({2}); it waits", PasskeyText.Printable(recovery.RecoveryId), PasskeyText.Printable(personHandle), PasskeyText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+                Log.Warn("Key-set recovery {0} for {1} is due but the registrar could not verify it now ({2}); it waits", WebAuthnText.Printable(recovery.RecoveryId), WebAuthnText.Printable(personHandle), WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
                 return KeySetRecoverySettlement.Deferred;
             }
             catch (KeySetRegistrationException e)
@@ -456,14 +457,14 @@ public sealed class KeySetRecovery : IKeySetRecovery
         recovery.CompletedUtc = Now;
         _recoveries.Update(recovery);
         _credentials.SetRegisteredKeySet(recovery.PersonHandle, heir.CredentialId, true);
-        Log.Warn("Key-set recovery {0} for {1} done: the key set moved to passkey {2}", PasskeyText.Printable(recovery.RecoveryId), PasskeyText.Printable(recovery.PersonHandle), PasskeyText.Printable(heir.CredentialId));
+        Log.Warn("Key-set recovery {0} for {1} done: the key set moved to passkey {2}", WebAuthnText.Printable(recovery.RecoveryId), WebAuthnText.Printable(recovery.PersonHandle), WebAuthnText.Printable(heir.CredentialId));
         return KeySetRecoverySettlement.Settled;
     }
 
     private KeySetRecoverySettlement Refused(PendingKeySetRecoveryData recovery, string personHandle, string? reason)
     {
         End(recovery, KeySetRecoveryEnd.Refused, null);
-        Log.Warn("Key-set recovery {0} for {1} ended: the rotation was refused ({2})", PasskeyText.Printable(recovery.RecoveryId), PasskeyText.Printable(personHandle), PasskeyText.Printable(reason ?? string.Empty, PasskeyVerification.MaxDetailLength));
+        Log.Warn("Key-set recovery {0} for {1} ended: the rotation was refused ({2})", WebAuthnText.Printable(recovery.RecoveryId), WebAuthnText.Printable(personHandle), WebAuthnText.Printable(reason ?? string.Empty, PasskeyVerification.MaxDetailLength));
         return KeySetRecoverySettlement.Ended;
     }
 
@@ -523,7 +524,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
             bool complete = !string.IsNullOrEmpty(state.Handle) && !string.IsNullOrEmpty(state.Heir) && !string.IsNullOrEmpty(state.Anchor);
             return complete ? state : null;
         }
-        catch (PasskeyFormatException)
+        catch (WebAuthnFormatException)
         {
             return null;
         }
@@ -556,7 +557,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
         {
             earlier = PasskeyAssertionResponse.FromJson(Encoding.UTF8.GetBytes(earlierJson));
         }
-        catch (PasskeyFormatException)
+        catch (WebAuthnFormatException)
         {
             return false;
         }
@@ -578,7 +579,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
 
     private static KeySetRecoveryResult Failed(string? personHandle, KeySetRecoveryRefusal refusal, string detail)
     {
-        Log.Warn("Key-set recovery for {0} refused: {1} ({2})", PasskeyText.Printable(personHandle), refusal, PasskeyText.Printable(detail, PasskeyVerification.MaxDetailLength));
+        Log.Warn("Key-set recovery for {0} refused: {1} ({2})", WebAuthnText.Printable(personHandle), refusal, WebAuthnText.Printable(detail, PasskeyVerification.MaxDetailLength));
         return new KeySetRecoveryResult { Refusal = refusal };
     }
 

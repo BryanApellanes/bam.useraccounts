@@ -1,4 +1,5 @@
 using Newtonsoft.Json;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -21,7 +22,7 @@ public sealed record PasskeyRegistrationResponse
     public PasskeyAttestationResponseData Response { get; init; } = null!;
 
     /// <summary>Parses the browser JSON.</summary>
-    /// <exception cref="PasskeyFormatException">The JSON is not a registration response.</exception>
+    /// <exception cref="WebAuthnFormatException">The JSON is not a registration response.</exception>
     public static PasskeyRegistrationResponse FromJson(byte[] utf8Json)
     {
         return PasskeyJson.Deserialize<PasskeyRegistrationResponse>(utf8Json);

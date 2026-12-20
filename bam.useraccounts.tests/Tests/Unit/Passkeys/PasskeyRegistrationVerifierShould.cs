@@ -5,6 +5,7 @@ using Bam.Encryption.Cose;
 using Bam.Test;
 using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Tests.Unit.Passkeys;
 

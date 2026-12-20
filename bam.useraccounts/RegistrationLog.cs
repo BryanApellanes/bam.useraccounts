@@ -4,6 +4,7 @@ using Bam.Protocol.Data.Common;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Data.Server;
 using Bam.UserAccounts.Passkeys;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts;
 
@@ -43,6 +44,6 @@ public sealed class RegistrationLog : IRegistrationNotifier
 
     private static string HandleOf(IProfile profile)
     {
-        return profile.PersonHandle is { Length: > 0 } handle ? PasskeyText.Printable(handle) : "(unknown)";
+        return profile.PersonHandle is { Length: > 0 } handle ? WebAuthnText.Printable(handle) : "(unknown)";
     }
 }

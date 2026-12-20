@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Web;
 
@@ -213,7 +214,7 @@ public static class AccountEndpoints
         }
         catch (Exception e)
         {
-            Log.Warn("Sign-in for {0} could not read its waiting recovery: {1}", PasskeyText.Printable(handle), PasskeyText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+            Log.Warn("Sign-in for {0} could not read its waiting recovery: {1}", WebAuthnText.Printable(handle), WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
             pending = null;
         }
         return Json(new SignedInResponse
@@ -563,7 +564,7 @@ public static class AccountEndpoints
         {
             return PasskeyJson.Deserialize<TBody>(buffer.ToArray());
         }
-        catch (PasskeyFormatException)
+        catch (WebAuthnFormatException)
         {
             return null;
         }

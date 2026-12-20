@@ -1,5 +1,6 @@
 using Bam.Encryption;
 using Bam.Encryption.Cose;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -46,16 +47,16 @@ public sealed record PasskeyVerification
     }
 
     /// <summary>The most characters of a failure detail that are kept.</summary>
-    public const int MaxDetailLength = 400;
+    public const int MaxDetailLength = WebAuthnFormatException.MaxMessageLength;
 
     /// <summary>
     /// A failed verification.  The detail may quote what the client sent (an origin, a type, a
-    /// parser's complaint about its bytes), so it is passed through <see cref="PasskeyText.Printable"/>:
+    /// parser's complaint about its bytes), so it is passed through <see cref="WebAuthnText.Printable"/>:
     /// one line, no control characters, at most <see cref="MaxDetailLength"/> characters.
     /// </summary>
     public static PasskeyVerification Fail(PasskeyVerificationFailure failure, string detail)
     {
-        return new PasskeyVerification(false, failure, PasskeyText.Printable(detail, MaxDetailLength), null, null);
+        return new PasskeyVerification(false, failure, WebAuthnText.Printable(detail, MaxDetailLength), null, null);
     }
 }
 

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Bam.Encryption;
 using Bam.Encryption.Cose;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 

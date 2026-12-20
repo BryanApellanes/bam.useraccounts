@@ -3,6 +3,7 @@ using Bam.Logging;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -125,7 +126,7 @@ public sealed class KeySetHandover : IKeySetHandover
             ChallengeBytes = System.Text.Encoding.UTF8.GetBytes(PasskeyJson.Serialize(state)),
             ExpiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime)
         });
-        Log.Info("Key-set handover begun for {0}: from passkey {1} to {2}", PasskeyText.Printable(personHandle), PasskeyText.Printable(removes.CredentialId), PasskeyText.Printable(heir.CredentialId));
+        Log.Info("Key-set handover begun for {0}: from passkey {1} to {2}", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removes.CredentialId), WebAuthnText.Printable(heir.CredentialId));
         List<string> transports = removes.TransportList();
         return new KeySetHandoverStart
         {
@@ -197,7 +198,7 @@ public sealed class KeySetHandover : IKeySetHandover
             // passkey signing in but no longer the key set, and its removal is then plain.
             _credentials.SetRegisteredKeySet(personHandle, heir.CredentialId, true);
             _credentials.Remove(personHandle, removes.CredentialId);
-            Log.Info("Key-set handover for {0} done: the key set moved from passkey {1} to {2}, and {1} was removed", PasskeyText.Printable(personHandle), PasskeyText.Printable(removes.CredentialId), PasskeyText.Printable(heir.CredentialId));
+            Log.Info("Key-set handover for {0} done: the key set moved from passkey {1} to {2}, and {1} was removed", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removes.CredentialId), WebAuthnText.Printable(heir.CredentialId));
             return new KeySetHandoverResult
             {
                 Refusal = KeySetHandoverRefusal.None,
@@ -239,7 +240,7 @@ public sealed class KeySetHandover : IKeySetHandover
             bool complete = !string.IsNullOrEmpty(state.Handle) && !string.IsNullOrEmpty(state.Removes) && !string.IsNullOrEmpty(state.Heir) && !string.IsNullOrEmpty(state.Anchor);
             return complete ? state : null;
         }
-        catch (PasskeyFormatException)
+        catch (WebAuthnFormatException)
         {
             return null;
         }
@@ -259,7 +260,7 @@ public sealed class KeySetHandover : IKeySetHandover
 
     private static KeySetHandoverResult Failed(string? personHandle, KeySetHandoverRefusal refusal, string detail)
     {
-        Log.Warn("Key-set handover for {0} refused: {1} ({2})", PasskeyText.Printable(personHandle), refusal, PasskeyText.Printable(detail, PasskeyVerification.MaxDetailLength));
+        Log.Warn("Key-set handover for {0} refused: {1} ({2})", WebAuthnText.Printable(personHandle), refusal, WebAuthnText.Printable(detail, PasskeyVerification.MaxDetailLength));
         return new KeySetHandoverResult { Refusal = refusal };
     }
 
