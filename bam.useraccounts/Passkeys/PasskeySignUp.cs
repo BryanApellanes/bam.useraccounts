@@ -1,6 +1,7 @@
 using Bam.Logging;
 using Bam.Protocol.Data;
 using Bam.Protocol.Profile.Registration;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -60,7 +61,7 @@ public sealed class PasskeySignUp : IPasskeySignUp
         }
         if (refusal != SignUpRefusal.None)
         {
-            Log.Warn("Passkey sign-up for {0} refused at begin: {1}", PasskeyText.Printable(handle, PrintableHandleLength), refusal);
+            Log.Warn("Passkey sign-up for {0} refused at begin: {1}", WebAuthnText.Printable(handle, PrintableHandleLength), refusal);
             return new PasskeySignUpBeginResult { Success = false, Refusal = refusal, Message = MessageFor(refusal) };
         }
 
@@ -81,14 +82,14 @@ public sealed class PasskeySignUp : IPasskeySignUp
         }
         if (refusal != SignUpRefusal.None)
         {
-            Log.Warn("Passkey sign-up for {0} refused at completion: {1}", PasskeyText.Printable(handle, PrintableHandleLength), refusal);
+            Log.Warn("Passkey sign-up for {0} refused at completion: {1}", WebAuthnText.Printable(handle, PrintableHandleLength), refusal);
             return new PasskeySignUpResult { Success = false, Refusal = refusal, Message = MessageFor(refusal) };
         }
 
         PasskeyRegistrationResult registration = _ceremony.CompleteRegistration(handle, response);
         if (!registration.Success)
         {
-            Log.Warn("Passkey sign-up for {0} refused at completion: {1} ({2})", PasskeyText.Printable(handle, PrintableHandleLength), SignUpRefusal.CeremonyFailed, registration.Failure);
+            Log.Warn("Passkey sign-up for {0} refused at completion: {1} ({2})", WebAuthnText.Printable(handle, PrintableHandleLength), SignUpRefusal.CeremonyFailed, registration.Failure);
             return new PasskeySignUpResult { Success = false, Refusal = SignUpRefusal.CeremonyFailed, Message = SignUpFailedMessage };
         }
 
@@ -110,7 +111,7 @@ public sealed class PasskeySignUp : IPasskeySignUp
             ProfileCreated = profileCreated
         };
         string? nextUrl = RunSteps(person);
-        Log.Info("Passkey sign-up completed for {0} (key {1}, profile created: {2})", PasskeyText.Printable(handle, PrintableHandleLength), registration.KeyFingerprint ?? string.Empty, profileCreated);
+        Log.Info("Passkey sign-up completed for {0} (key {1}, profile created: {2})", WebAuthnText.Printable(handle, PrintableHandleLength), registration.KeyFingerprint ?? string.Empty, profileCreated);
         return new PasskeySignUpResult
         {
             Success = true,
@@ -154,7 +155,7 @@ public sealed class PasskeySignUp : IPasskeySignUp
         string handle = SignUpPolicy.NormalizeHandle(personHandle);
         if (handle.Length == 0 || !_credentials.FindByHandle(handle).Any(credential => !credential.Pending))
         {
-            Log.Warn("Profile completion for {0} refused: the handle has no passkey", PasskeyText.Printable(handle, PrintableHandleLength));
+            Log.Warn("Profile completion for {0} refused: the handle has no passkey", WebAuthnText.Printable(handle, PrintableHandleLength));
             return ProfileCompletion.NoPasskey;
         }
         string? address = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
@@ -231,7 +232,7 @@ public sealed class PasskeySignUp : IPasskeySignUp
             RegistrationResult registered = _accounts.RegisterPerson(data);
             if (!registered.Success)
             {
-                Log.Warn("Passkey sign-up for {0}: the passkey claimed the handle but the profile was refused ({1})", PasskeyText.Printable(handle, PrintableHandleLength), PasskeyText.Printable(registered.Message));
+                Log.Warn("Passkey sign-up for {0}: the passkey claimed the handle but the profile was refused ({1})", WebAuthnText.Printable(handle, PrintableHandleLength), WebAuthnText.Printable(registered.Message));
                 return false;
             }
             string? profileHandle = registered.Profile?.ProfileHandle;
@@ -243,7 +244,7 @@ public sealed class PasskeySignUp : IPasskeySignUp
         }
         catch (Exception e)
         {
-            Log.Warn("Passkey sign-up for {0}: the passkey claimed the handle but the profile write faulted ({1}: {2})", PasskeyText.Printable(handle, PrintableHandleLength), e.GetType().Name, PasskeyText.Printable(e.Message));
+            Log.Warn("Passkey sign-up for {0}: the passkey claimed the handle but the profile write faulted ({1}: {2})", WebAuthnText.Printable(handle, PrintableHandleLength), e.GetType().Name, WebAuthnText.Printable(e.Message));
             return false;
         }
     }
@@ -263,7 +264,7 @@ public sealed class PasskeySignUp : IPasskeySignUp
             }
             catch (Exception e)
             {
-                Log.Warn("Post-sign-up step for {0} faulted and was skipped ({1}: {2})", PasskeyText.Printable(person.PersonHandle, PrintableHandleLength), e.GetType().Name, PasskeyText.Printable(e.Message));
+                Log.Warn("Post-sign-up step for {0} faulted and was skipped ({1}: {2})", WebAuthnText.Printable(person.PersonHandle, PrintableHandleLength), e.GetType().Name, WebAuthnText.Printable(e.Message));
             }
         }
         return nextUrl;

@@ -1,5 +1,6 @@
 using System.Text;
 using Newtonsoft.Json;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -26,7 +27,7 @@ public sealed record PasskeyAssertionResponse
     public string? CeremonyId { get; init; }
 
     /// <summary>Parses the browser JSON.</summary>
-    /// <exception cref="PasskeyFormatException">The JSON is not an assertion response.</exception>
+    /// <exception cref="WebAuthnFormatException">The JSON is not an assertion response.</exception>
     public static PasskeyAssertionResponse FromJson(byte[] utf8Json)
     {
         return PasskeyJson.Deserialize<PasskeyAssertionResponse>(utf8Json);

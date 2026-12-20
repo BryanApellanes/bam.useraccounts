@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Bam.Encryption;
 using Bam.Logging;
 using Bam.Protocol.Profile;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -141,7 +142,7 @@ public sealed class PinnedPasskeySignIn
 
     private static PasskeySignInResult Failed(string? credentialId, PasskeyVerificationFailure failure, string? detail)
     {
-        Log.Warn("Pinned passkey sign-in for credential {0} failed: {1} ({2})", PasskeyText.Printable(credentialId), failure, PasskeyText.Printable(detail ?? string.Empty, PasskeyVerification.MaxDetailLength));
+        Log.Warn("Pinned passkey sign-in for credential {0} failed: {1} ({2})", WebAuthnText.Printable(credentialId), failure, WebAuthnText.Printable(detail ?? string.Empty, PasskeyVerification.MaxDetailLength));
         return new PasskeySignInResult { Success = false, Failure = failure, Message = PasskeyCeremony.VerificationFailedMessage };
     }
 }

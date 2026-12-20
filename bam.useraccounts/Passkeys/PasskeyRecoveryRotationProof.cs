@@ -5,6 +5,7 @@ using Bam.Logging;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -96,7 +97,7 @@ public sealed class PasskeyRecoveryRotationProof : IKeySetRotationProof
         }
         catch (Exception e)
         {
-            Log.Warn("Passkey recovery proof could not read the recoveries of {0}: {1}", PasskeyText.Printable(current?.KeySetHandle), PasskeyText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+            Log.Warn("Passkey recovery proof could not read the recoveries of {0}: {1}", WebAuthnText.Printable(current?.KeySetHandle), WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
             return false;
         }
     }
@@ -133,7 +134,7 @@ public sealed class PasskeyRecoveryRotationProof : IKeySetRotationProof
         {
             response = PasskeyAssertionResponse.FromJson(stored);
         }
-        catch (PasskeyFormatException)
+        catch (WebAuthnFormatException)
         {
             return Failed("The stored assertion is not a passkey assertion.");
         }

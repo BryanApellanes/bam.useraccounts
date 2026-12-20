@@ -5,6 +5,7 @@ using Bam.Logging;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -355,7 +356,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
                 {
                     if (IsRegisteredKeySetOf(stored))
                     {
-                        Log.Warn("Passkey registration for {0}: the registrar faulted but holds the key of credential {1}; the row is kept pending", PasskeyText.Printable(personHandle), PasskeyText.Printable(credential.CredentialId));
+                        Log.Warn("Passkey registration for {0}: the registrar faulted but holds the key of credential {1}; the row is kept pending", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(credential.CredentialId));
                     }
                     else
                     {
@@ -364,7 +365,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
                 }
                 catch (Exception cleanupFault)
                 {
-                    Log.Warn("Passkey registration for {0}: the pending credential {1} is left as it is after a registrar fault ({2})", PasskeyText.Printable(personHandle), PasskeyText.Printable(credential.CredentialId), PasskeyText.Printable(cleanupFault.Message, PasskeyVerification.MaxDetailLength));
+                    Log.Warn("Passkey registration for {0}: the pending credential {1} is left as it is after a registrar fault ({2})", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(credential.CredentialId), WebAuthnText.Printable(cleanupFault.Message, PasskeyVerification.MaxDetailLength));
                 }
                 throw;
             }
@@ -453,17 +454,17 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
             }
             catch (Exception e)
             {
-                Log.Warn("Stale pending passkey credential {0} of {1} left as it is: the registrar could not be asked ({2})", PasskeyText.Printable(row.CredentialId), PasskeyText.Printable(row.PersonHandle), PasskeyText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+                Log.Warn("Stale pending passkey credential {0} of {1} left as it is: the registrar could not be asked ({2})", WebAuthnText.Printable(row.CredentialId), WebAuthnText.Printable(row.PersonHandle), WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
                 continue;
             }
             if (accepted)
             {
-                Log.Warn("Activating stale pending passkey credential {0} of {1} (saved {2}): the registrar holds its key as the handle's key set", PasskeyText.Printable(row.CredentialId), PasskeyText.Printable(row.PersonHandle), row.CreatedUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+                Log.Warn("Activating stale pending passkey credential {0} of {1} (saved {2}): the registrar holds its key as the handle's key set", WebAuthnText.Printable(row.CredentialId), WebAuthnText.Printable(row.PersonHandle), row.CreatedUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
                 _credentials.Activate(row.PersonHandle, row.CredentialId);
             }
             else
             {
-                Log.Warn("Removing stale pending passkey credential {0} of {1} (saved {2}, never accepted by the registrar)", PasskeyText.Printable(row.CredentialId), PasskeyText.Printable(row.PersonHandle), row.CreatedUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+                Log.Warn("Removing stale pending passkey credential {0} of {1} (saved {2}, never accepted by the registrar)", WebAuthnText.Printable(row.CredentialId), WebAuthnText.Printable(row.PersonHandle), row.CreatedUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
                 _credentials.Remove(row.PersonHandle, row.CredentialId);
             }
         }
@@ -551,14 +552,14 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         // The handle and, through the detail, the client's own bytes are caller-chosen: one bounded line each.
         // A detail from PasskeyVerification.Fail is already printable; Printable leaves its truncation note alone.
         // A raw detail (a registrar exception message) is cut here for the first time.
-        Log.Warn("Passkey registration for {0} failed: {1} ({2})", PasskeyText.Printable(personHandle), failure, PasskeyText.Printable(detail ?? string.Empty, PasskeyVerification.MaxDetailLength));
+        Log.Warn("Passkey registration for {0} failed: {1} ({2})", WebAuthnText.Printable(personHandle), failure, WebAuthnText.Printable(detail ?? string.Empty, PasskeyVerification.MaxDetailLength));
         return new PasskeyRegistrationResult { Success = false, Failure = failure, Message = VerificationFailedMessage };
     }
 
     private static PasskeySignInResult SignInFailed(string? credentialId, PasskeyVerificationFailure failure, string? detail)
     {
         // The credential id comes straight from the response when no stored credential matched it.
-        Log.Warn("Passkey assertion for credential {0} failed: {1} ({2})", PasskeyText.Printable(credentialId), failure, PasskeyText.Printable(detail ?? string.Empty, PasskeyVerification.MaxDetailLength));
+        Log.Warn("Passkey assertion for credential {0} failed: {1} ({2})", WebAuthnText.Printable(credentialId), failure, WebAuthnText.Printable(detail ?? string.Empty, PasskeyVerification.MaxDetailLength));
         return new PasskeySignInResult { Success = false, Failure = failure, Message = VerificationFailedMessage };
     }
 }

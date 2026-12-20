@@ -4,13 +4,15 @@ using Bam.Logging;
 using Bam.Test;
 using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Tests.Unit.Passkeys;
 
 /// <summary>
 /// Covers bam.useraccounts#17: text an anonymous caller chose (origin, client data type, handle,
 /// credential id, parser messages about its bytes) reaches failure details and the log as one
-/// bounded line with no control characters.
+/// bounded line with no control characters. The sanitizer itself (<c>WebAuthnText.Printable</c>) and its cases moved to
+/// bam.encryption (<c>WebAuthnParsersShould.ReduceTextToOnePrintableLine</c>, bam.encryption#68).
 /// </summary>
 [UnitTestMenu("PasskeyText Should", Selector = "pktx")]
 public class PasskeyTextShould : UnitTestMenuContainer
@@ -18,62 +20,6 @@ public class PasskeyTextShould : UnitTestMenuContainer
     private const string Forged = "FORGED-ENTRY";
 
     public PasskeyTextShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
-
-    [UnitTest]
-    public void ReduceTextToOnePrintableLine()
-    {
-        After.Setup(reg => reg.Set(new SyntheticAuthenticator()))
-        .When<SyntheticAuthenticator>("makes hostile and ordinary strings printable", (unused, reg) =>
-        {
-            return new PrintableOutcome(
-                PasskeyText.Printable(null),
-                PasskeyText.Printable(string.Empty),
-                PasskeyText.Printable("https://lumberjack.live"),
-                PasskeyText.Printable("android:apk-key-hash:-sYXRdwJA3hvue3mKpYrOZ9zSPC7b4mbgzJmdZEDO5w"),
-                PasskeyText.Printable("a\rb\nc\td\0e" + U(0x001B) + "f"),
-                PasskeyText.Printable("a" + U(0x2028) + "b" + U(0x2029) + "c" + U(0x0085) + "d"),
-                PasskeyText.Printable("a" + U(0x202E) + "b" + U(0x200B) + "c" + U(0xFEFF) + "d"),
-                PasskeyText.Printable("a" + U(0xD800) + "b" + U(0xDC00) + "c"),
-                PasskeyText.Printable("jos" + U(0x00E9) + " " + U(0x65E5) + "" + U(0x672C) + " " + U(0x1F511) + ""),
-                PasskeyText.Printable("a" + U(0xE000) + "b"),
-                PasskeyText.Printable(new string('x', 500)),
-                PasskeyText.Printable("abcdef", 3),
-                PasskeyText.Printable("abcdef", 0),
-                PasskeyText.Printable("ab" + U(0x1F511) + "", 3),
-                PasskeyText.Printable("abcdef", 6),
-                NotIdempotent(),
-                PasskeyText.Printable(new string('x', 400) + "...(+7 more)", 400),
-                PasskeyText.Printable(new string('x', 400) + " and ...(+7 more) then more text", 400),
-                PasskeyText.Printable(new string('x', 400) + "...(+ more)", 400),
-                PasskeyText.Printable(new string('x', 500) + "...(+7 more)", 400));
-        })
-        .TheTest
-        .ShouldPass<PrintableOutcome>((because, outcome) =>
-        {
-            because.ItsTrue("null reads as (none)", outcome.Null == "(none)");
-            because.ItsTrue("empty stays empty", outcome.Empty.Length == 0);
-            because.ItsTrue("a browser origin is unchanged", outcome.BrowserOrigin == "https://lumberjack.live");
-            because.ItsTrue("an app origin is unchanged", outcome.AppOrigin == "android:apk-key-hash:-sYXRdwJA3hvue3mKpYrOZ9zSPC7b4mbgzJmdZEDO5w");
-            because.ItsTrue("CR, LF, tab, NUL and escape are replaced", outcome.Controls == "a?b?c?d?e?f");
-            because.ItsTrue("line separator, paragraph separator and NEL are replaced", outcome.Separators == "a?b?c?d");
-            because.ItsTrue("bidirectional override, zero-width space and BOM are replaced", outcome.Formats == "a?b?c?d");
-            because.ItsTrue("lone surrogates are replaced", outcome.LoneSurrogates == "a?b?c");
-            because.ItsTrue("accented letters, other scripts and a valid surrogate pair are kept", outcome.International == "jos" + U(0x00E9) + " " + U(0x65E5) + "" + U(0x672C) + " " + U(0x1F511) + "");
-            because.ItsTrue("a private-use character is replaced", outcome.PrivateUse == "a?b");
-            because.ItsTrue("long text is cut at the default length with a note", outcome.Long == new string('x', 120) + "...(+380 more)");
-            because.ItsTrue("a smaller cap is honoured", outcome.Short == "abc...(+3 more)");
-            because.ItsTrue("a cap below one keeps one character", outcome.ZeroCap == "a...(+5 more)");
-            because.ItsTrue("a surrogate pair split by the cap does not leave half a character", outcome.SplitPair == "ab?...(+1 more)");
-            because.ItsTrue("text exactly at the cap gets no note", outcome.ExactlyAtCap == "abcdef");
-            because.ItsTrue("a second pass with the same cap changes nothing: " + outcome.NotIdempotent, outcome.NotIdempotent.Length == 0);
-            because.ItsTrue("text that already ends in a note within the allowance is kept whole", outcome.AlreadyCut == new string('x', 400) + "...(+7 more)");
-            because.ItsTrue("a note in the middle does not exempt the text from the cap", outcome.NoteInMiddle == new string('x', 400) + "...(+32 more)");
-            because.ItsTrue("a note without digits is not a note", outcome.NoteWithoutDigits == new string('x', 400) + "...(+11 more)");
-            because.ItsTrue("a note cannot carry more than the allowance past the cap", outcome.NoteTooFar == new string('x', 400) + "...(+112 more)");
-        })
-        .SoBeHappy()
-        .UnlessItFailed();
-    }
 
     [UnitTest]
     public void KeepClientTextOutOfFailureDetails()
@@ -149,7 +95,7 @@ public class PasskeyTextShould : UnitTestMenuContainer
                 {
                     PasskeyAssertionResponse.FromJson(longAssertion);
                 }
-                catch (PasskeyFormatException e)
+                catch (WebAuthnFormatException e)
                 {
                     exceptionMessage = e.Message;
                 }
@@ -163,11 +109,11 @@ public class PasskeyTextShould : UnitTestMenuContainer
                 {
                     ClientData.Parse(longClientData);
                 }
-                catch (PasskeyFormatException e)
+                catch (WebAuthnFormatException e)
                 {
                     parseMessage = e.Message;
                 }
-                string directMessage = new PasskeyFormatException("bad\r\n" + Forged + new string('E', 5000)).Message;
+                string directMessage = new WebAuthnFormatException("bad\r\n" + Forged + new string('E', 5000)).Message;
 
                 IReadOnlyList<LogEvent> events = logger.Events;
                 List<string> values = events.SelectMany(e => e.MessageVariableValues ?? Array.Empty<string?>()).Where(v => v is not null).Select(v => v!).ToList();
@@ -212,35 +158,10 @@ public class PasskeyTextShould : UnitTestMenuContainer
             because.ItsTrue("the challenge verifier returns that message uncut, with the same note", outcome.VerifierKeepsTheNote);
             because.ItsTrue("the challenge verifier's message is bounded, length " + outcome.VerifierMessageLength, outcome.VerifierMessageLength < 520);
             because.ItsTrue("ClientData.Parse throws a bounded one-line message", outcome.ParseMessageBounded);
-            because.ItsTrue("any PasskeyFormatException message is one bounded line with the real dropped count", outcome.DirectMessageBounded);
+            because.ItsTrue("any WebAuthnFormatException message is one bounded line with the real dropped count", outcome.DirectMessageBounded);
         })
         .SoBeHappy()
         .UnlessItFailed();
-    }
-
-    private static string NotIdempotent()
-    {
-        // Every length around the caps in use, with a control character mixed in, at three caps.
-        List<string> different = new List<string>();
-        foreach (int cap in new int[] { 1, 40, 120, 400 })
-        {
-            foreach (int length in new int[] { 0, 1, cap - 1, cap, cap + 1, cap + 20, cap + 21, cap + 22, cap + 1000, 70000 })
-            {
-                if (length < 0)
-                {
-                    continue;
-                }
-                string text = length == 0 ? string.Empty : "\n" + new string('y', length - 1);
-                string once = PasskeyText.Printable(text, cap);
-                string twice = PasskeyText.Printable(once, cap);
-                string thrice = PasskeyText.Printable("prefix: " + once, cap + 8);
-                if (once != twice || thrice != "prefix: " + once)
-                {
-                    different.Add(cap + "/" + length);
-                }
-            }
-        }
-        return string.Join(" ", different);
     }
 
     private static string U(int codePoint)
@@ -284,8 +205,6 @@ public class PasskeyTextShould : UnitTestMenuContainer
             }
         }
     }
-
-    private sealed record PrintableOutcome(string Null, string Empty, string BrowserOrigin, string AppOrigin, string Controls, string Separators, string Formats, string LoneSurrogates, string International, string PrivateUse, string Long, string Short, string ZeroCap, string SplitPair, string ExactlyAtCap, string NotIdempotent, string AlreadyCut, string NoteInMiddle, string NoteWithoutDigits, string NoteTooFar);
 
     private sealed record DetailOutcome(PasskeyVerificationFailure OriginFailure, bool OriginHasLineBreak, int OriginDetailLength, bool OriginStillNamed, PasskeyVerificationFailure TypeFailure, bool TypeHasLineBreak, bool TypeStillNamed, bool DirectHasLineBreak, int DirectLength);
 

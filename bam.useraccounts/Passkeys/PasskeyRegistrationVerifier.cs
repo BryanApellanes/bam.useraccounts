@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Bam.Encryption;
 using Bam.Encryption.Cose;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -157,7 +158,7 @@ internal static class PasskeyEncoding
     {
         if (!string.Equals(clientData.Type, expectedType, StringComparison.Ordinal))
         {
-            return PasskeyVerification.Fail(PasskeyVerificationFailure.WrongType, $"clientDataJSON type is '{PasskeyText.Printable(clientData.Type)}', expected '{expectedType}'.");
+            return PasskeyVerification.Fail(PasskeyVerificationFailure.WrongType, $"clientDataJSON type is '{WebAuthnText.Printable(clientData.Type)}', expected '{expectedType}'.");
         }
         byte[]? presentedChallenge = TryDecode(clientData.Challenge);
         if (presentedChallenge is null || !CryptographicOperations.FixedTimeEquals(presentedChallenge, expectedChallenge))
@@ -170,7 +171,7 @@ internal static class PasskeyEncoding
             : options.IsOriginAllowed(clientData.Origin);
         if (!originAllowed)
         {
-            return PasskeyVerification.Fail(PasskeyVerificationFailure.OriginNotAllowed, $"clientDataJSON origin '{PasskeyText.Printable(clientData.Origin)}' is not allowed.");
+            return PasskeyVerification.Fail(PasskeyVerificationFailure.OriginNotAllowed, $"clientDataJSON origin '{WebAuthnText.Printable(clientData.Origin)}' is not allowed.");
         }
         return null;
     }

@@ -4,6 +4,7 @@ using Bam.Encryption;
 using Bam.Logging;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -92,7 +93,7 @@ public sealed class PasskeyKeySetRotationProof : IKeySetRotationProof
         {
             response = proof is null || proof.Length == 0 ? null : PasskeyAssertionResponse.FromJson(proof);
         }
-        catch (PasskeyFormatException)
+        catch (WebAuthnFormatException)
         {
             // The format exception's message can quote the caller's bytes; the chain logs ours.
             return Failed("The proof is not a passkey assertion.");
@@ -129,7 +130,7 @@ public sealed class PasskeyKeySetRotationProof : IKeySetRotationProof
         }
         catch (Exception e)
         {
-            Log.Warn("Passkey rotation proof could not read the credentials of {0}: {1}", PasskeyText.Printable(keySet.KeySetHandle), PasskeyText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+            Log.Warn("Passkey rotation proof could not read the credentials of {0}: {1}", WebAuthnText.Printable(keySet.KeySetHandle), WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
             return null;
         }
     }

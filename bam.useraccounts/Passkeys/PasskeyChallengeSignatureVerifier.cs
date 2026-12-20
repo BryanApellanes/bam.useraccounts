@@ -1,6 +1,7 @@
 using System.Text;
 using Bam.Encryption;
 using Bam.Protocol.Profile;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -37,9 +38,9 @@ public sealed class PasskeyChallengeSignatureVerifier : IChallengeSignatureVerif
         {
             response = signedChallenge is null || signedChallenge.Length == 0 ? null : PasskeyAssertionResponse.FromJson(signedChallenge);
         }
-        catch (PasskeyFormatException e)
+        catch (WebAuthnFormatException e)
         {
-            // A PasskeyFormatException's message is already one bounded line, whoever threw it.
+            // A WebAuthnFormatException's message is already one bounded line, whoever threw it.
             return Failed(signerPublicKey, "assertion is not valid JSON: " + e.Message);
         }
         if (response is null || string.IsNullOrEmpty(response.Id))

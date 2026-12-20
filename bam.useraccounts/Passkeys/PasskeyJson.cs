@@ -1,6 +1,7 @@
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
+using Bam.Encryption.WebAuthn;
 
 namespace Bam.UserAccounts.Passkeys;
 
@@ -25,7 +26,7 @@ public static class PasskeyJson
     }
 
     /// <summary>Deserializes UTF-8 JSON with the passkey conventions.</summary>
-    /// <exception cref="PasskeyFormatException">The bytes are not valid JSON for the type.</exception>
+    /// <exception cref="WebAuthnFormatException">The bytes are not valid JSON for the type.</exception>
     public static T Deserialize<T>(byte[] utf8Json) where T : class
     {
         ArgumentNullException.ThrowIfNull(utf8Json);
@@ -34,16 +35,16 @@ public static class PasskeyJson
             T? value = JsonConvert.DeserializeObject<T>(Encoding.UTF8.GetString(utf8Json), Settings);
             if (value is null)
             {
-                throw new PasskeyFormatException($"JSON did not produce a {typeof(T).Name}.");
+                throw new WebAuthnFormatException($"JSON did not produce a {typeof(T).Name}.");
             }
             return value;
         }
         catch (JsonException e)
         {
-            // The parser's message quotes the caller's own property names and values.  PasskeyFormatException makes
+            // The parser's message quotes the caller's own property names and values.  WebAuthnFormatException makes
             // its Message one bounded line; the JsonException stays attached as InnerException with its full text, so
             // a host that logs ToString() still gets all of it.
-            throw new PasskeyFormatException($"JSON is not a valid {typeof(T).Name}: {e.Message}", e);
+            throw new WebAuthnFormatException($"JSON is not a valid {typeof(T).Name}: {e.Message}", e);
         }
     }
 }
