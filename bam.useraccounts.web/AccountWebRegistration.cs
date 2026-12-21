@@ -60,6 +60,10 @@ public static class AccountWebRegistration
             passkeys.ResidentKey = DiscoverableResidentKey;
         }
         registry.AddPasskeys(passkeys).AddPasskeySignUp(site.SignUp);
+        if (site.DeviceLinking.Enabled && !registry.Contains<IDeviceLinking>())
+        {
+            registry.AddDeviceLinking(site.DeviceLinking);
+        }
 
         services.AddSingleton(site);
         services.AddSingleton(passkeys);
@@ -69,6 +73,10 @@ public static class AccountWebRegistration
         services.AddTransient<IPasskeyInventory>(_ => registry.Get<IPasskeyInventory>());
         services.AddTransient<IKeySetHandover>(_ => registry.Get<IKeySetHandover>());
         services.AddTransient<IKeySetRecovery>(_ => registry.Get<IKeySetRecovery>());
+        if (site.DeviceLinking.Enabled)
+        {
+            services.AddTransient<IDeviceLinking>(_ => registry.Get<IDeviceLinking>());
+        }
         // The manage page resolves the key set once per view; a host that already binds the registrar keeps its binding.
         services.TryAddTransient<IPublicKeySetRegistrar>(_ => registry.Get<IPublicKeySetRegistrar>());
         services.AddTransient<IPasskeyCredentialRepository>(_ => registry.Get<IPasskeyCredentialRepository>());
@@ -127,6 +135,11 @@ public static class AccountWebRegistration
             RequireResolvable<IPasskeyInventory>(registry, problems);
             RequireResolvable<IKeySetHandover>(registry, problems);
             RequireResolvable<IKeySetRecovery>(registry, problems);
+            AccountSiteOptions? site = services.GetService<AccountSiteOptions>();
+            if (site is not null && site.DeviceLinking.Enabled)
+            {
+                RequireResolvable<IDeviceLinking>(registry, problems);
+            }
         }
         if (problems.Count > 0)
         {

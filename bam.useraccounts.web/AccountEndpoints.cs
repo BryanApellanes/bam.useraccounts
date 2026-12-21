@@ -66,6 +66,11 @@ public static class AccountEndpoints
         group.MapPost("/keyset/recovery/complete", CompleteRecoveryAsync).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         group.MapPost("/keyset/recovery/{recoveryId}/cancel", CancelRecovery).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         group.MapPost("/profile", CompleteProfileAsync).RequireAuthorization(AccountWebRegistration.Policy);
+        if (site.DeviceLinking.Enabled)
+        {
+            // Off by default: a host that doesn't link devices grows no anonymous link routes.
+            group.MapDeviceLinking(site);
+        }
         return group;
     }
 
@@ -87,7 +92,8 @@ public static class AccountEndpoints
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/signout")
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/profile")
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/keyset")
-            || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/handle");
+            || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/handle")
+            || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/devices");
     }
 
     private static async ValueTask<object?> GuardAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
@@ -519,23 +525,23 @@ public static class AccountEndpoints
         };
     }
 
-    private static IResult BadRequest(AccountSiteOptions site)
+    internal static IResult BadRequest(AccountSiteOptions site)
     {
         return Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.BadRequest, site.Strings.ActionFailedMessage);
     }
 
-    private static IResult Refusal(int statusCode, string code, string message)
+    internal static IResult Refusal(int statusCode, string code, string message)
     {
         return Results.Content(PasskeyJson.Serialize(new AccountError { Error = code, Message = message }), "application/json", System.Text.Encoding.UTF8, statusCode);
     }
 
-    private static IResult Json<TBody>(TBody body) where TBody : class
+    internal static IResult Json<TBody>(TBody body) where TBody : class
     {
         return Results.Content(PasskeyJson.Serialize(body), "application/json", System.Text.Encoding.UTF8, StatusCodes.Status200OK);
     }
 
     // Reads a JSON body of at most MaxBodyBytes; null for a missing, oversized, non-JSON or malformed body.
-    private static async Task<TBody?> ReadAsync<TBody>(HttpRequest request) where TBody : class
+    internal static async Task<TBody?> ReadAsync<TBody>(HttpRequest request) where TBody : class
     {
         if (request.ContentType is null || !request.ContentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
         {

@@ -154,6 +154,53 @@ public static class PasskeysServiceRegistration
         return registry;
     }
 
+    /// <summary>
+    /// Registers device linking (threeheadz-tracker#77): <see cref="IDeviceLinking"/>
+    /// (<see cref="DeviceLinking"/>) with the given limits, <see cref="DeviceLinkCode"/>, and,
+    /// unless the host bound them, <see cref="IDeviceLinkNotice"/> (<see cref="LogDeviceLinkNotice"/>)
+    /// and <see cref="IDeviceLinkRepository"/>: <see cref="PersistedDeviceLinkRepository"/> when the
+    /// registry has an <c>IRepository</c>, else <see cref="InMemoryDeviceLinkRepository"/>.  Needs
+    /// <see cref="AddPasskeys"/> and an <see cref="IPasskeyInventory"/> (the sign-up registration).
+    /// </summary>
+    /// <param name="registry">The host registry.</param>
+    /// <param name="options">The limits; validated here.</param>
+    /// <returns>The registry.</returns>
+    public static ServiceRegistry AddDeviceLinking(this ServiceRegistry registry, DeviceLinkOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        registry.For<DeviceLinkOptions>().UseSingleton(options);
+        registry.For<DeviceLinkCode>().UseSingleton(new DeviceLinkCode());
+        if (!registry.Contains<IDeviceLinkNotice>())
+        {
+            registry.For<IDeviceLinkNotice>().UseSingleton(new LogDeviceLinkNotice());
+        }
+        if (!registry.Contains<IDeviceLinkRepository>())
+        {
+            if (registry.Contains<Bam.Data.Repositories.IRepository>())
+            {
+                registry.For<IDeviceLinkRepository>().UseSingleton<PersistedDeviceLinkRepository>();
+            }
+            else
+            {
+                registry.For<IDeviceLinkRepository>().UseSingleton(new InMemoryDeviceLinkRepository());
+            }
+        }
+        DeviceLinking? linking = null;
+        object gate = new object();
+        // One instance, built on first use: it holds the per-session wrong-code counts.
+        registry.For<IDeviceLinking>().Use<DeviceLinking>(reg =>
+        {
+            lock (gate)
+            {
+                return linking ??= new DeviceLinking(reg.Get<IDeviceLinkRepository>(), reg.Get<IPasskeyCeremony>(), reg.Get<IPasskeyInventory>(),
+                    reg.Get<IDeviceLinkNotice>(), reg.Get<DeviceLinkCode>(), reg.Get<DeviceLinkOptions>(), Clock(reg));
+            }
+        });
+        return registry;
+    }
+
     private static TimeProvider Clock(ServiceRegistry registry)
     {
         return registry.Contains<TimeProvider>() ? registry.Get<TimeProvider>() : TimeProvider.System;
