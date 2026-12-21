@@ -3,6 +3,9 @@
 // Usage: node passkeys.check.mjs <path to passkeys.js>. Exits 0 when every check passes.
 import { readFileSync } from "node:fs";
 
+// West of UTC, so a server time read as local time would be hours off (round-2 S4, N3).
+process.env.TZ = "America/Los_Angeles";
+
 const source = readFileSync(process.argv[2], "utf8");
 
 class Element {
@@ -112,6 +115,9 @@ globalThis.FormData = class { constructor(form) { this.values = form.values || [
 globalThis.fetch = async (url, init) => {
     fetched.push({ url, method: init.method, header: init.headers["X-Bam-Account"], body: init.body ? JSON.parse(init.body) : null });
     const next = queue.length > 0 ? queue.shift() : { status: 200, body: nextReply };
+    if (next.fails) {
+        throw new TypeError("Failed to fetch");
+    }
     return { ok: next.status < 300, status: next.status, headers: { get: () => "application/json" }, json: async () => next.body };
 };
 globalThis.location = { pathname: "/account", assign: url => assigned.push(url), reload: () => assigned.push("(reload)") };
@@ -297,6 +303,217 @@ at("/account/signin");
 await click(gadget("recover"), {}, [recoveryBegun]);
 await click(gadget("cancelrecovery", { accountRecovery: "r-1" }), {});
 expect("recover and cancel run only on the manage page", fetched.length === 0 && confirmed === 0, { fetched, confirmed });
+
+// Device linking (bam.useraccounts#71). The manage page previews a typed code, then approves it with
+// a passkey or denies it; every refusal shows the host's wording for its code, never the server's.
+const linkMessages = {
+    actionFailed: "That didn't work.",
+    "link.DeviceLinkExpired": "Host: expired.",
+    "link.DeviceLinkDenied": "Host: denied.",
+    "link.DeviceLinkCodeInvalid": "Host: no such code.",
+    linkAskedJustNow: "Asked just now",
+    linkAskedMinutesAgo: "Asked {0} min ago",
+    linkApproved: "Approved.",
+    linkDenied: "Denied.",
+    linkTakenBack: "Taken back.",
+    linkApprovedDevice: "Approved: {0}",
+    linkTooLate: "Too late.",
+    linkExpiresIn: "Expires in {0}",
+    linkJoining: "Joins @{0}."
+};
+function linkShell() {
+    const page = new Element({ dataset: { accountConfig: JSON.stringify({ availability: false, messages: linkMessages }) }, classes: ["account-shell"], parent: root });
+    new Element({ dataset: { accountStatus: "" }, parent: page });
+    return page;
+}
+function statusOf(page) {
+    return page.querySelector("[data-account-status]").textContent;
+}
+function linkPart(page, name) {
+    return all(page, "[data-account-link-" + name + "]", [])[0] || null;
+}
+function linkElement(page, name) {
+    const key = "accountLink" + name[0].toUpperCase() + name.slice(1);
+    const dataset = {};
+    dataset[key] = "";
+    return new Element({ dataset, parent: page });
+}
+const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+at("/account");
+const managePage = linkShell();
+const codeForm = new Element({ id: "account-link", classes: ["account-form"], parent: managePage });
+codeForm.values = [["code", " abcd-efgh "]];
+const preview = linkElement(managePage, "preview");
+linkElement(preview, "device");
+linkElement(preview, "asked");
+linkElement(preview, "warning");
+const lookUp = new Element({ dataset: { accountAction: "linkpreview", accountForm: "account-link" }, parent: codeForm });
+const approve = new Element({ dataset: { accountAction: "linkapprove" }, parent: preview });
+const deny = new Element({ dataset: { accountAction: "linkdeny" }, parent: preview });
+const approvedArea = linkElement(managePage, "approved");
+const approvedName = new Element({ dataset: { accountLinkApprovedName: "" }, parent: approvedArea });
+const takeBack = new Element({ dataset: { accountAction: "linktakeback" }, parent: approvedArea });
+const previewed = { linkId: "l-1", deviceName: "Chrome on Windows", platform: "Chrome on Windows", requestedUtc: new Date(Date.now() - 185000).toISOString(), warning: "Only approve a device you are holding." };
+
+await click(lookUp, previewed);
+expect("a typed code is previewed through the module's own path",
+    fetched.length === 1 && fetched[0].url === "/account/devices/link/preview" && fetched[0].body.code === "abcd-efgh" && fetched[0].header === "1", fetched);
+expect("the preview shows the device, when it asked and the warning",
+    preview.hidden === false && linkPart(managePage, "device").textContent === "Chrome on Windows" && linkPart(managePage, "asked").textContent === "Asked 3 min ago"
+    && linkPart(managePage, "warning").textContent === "Only approve a device you are holding.", { hidden: preview.hidden, device: linkPart(managePage, "device").textContent, asked: linkPart(managePage, "asked").textContent });
+
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+expect("approve begins with the code and completes with the passkey's assertion",
+    fetched.length === 2 && fetched[0].url === "/account/devices/link/approve/begin" && fetched[0].body.code === "abcd-efgh"
+    && fetched[1].url === "/account/devices/link/approve/complete" && fetched[1].body.linkId === "l-1" && fetched[1].body.credential.id === "cred-1", fetched);
+expect("and says so, hiding the preview", statusOf(managePage) === "Approved." && preview.hidden === true, { status: statusOf(managePage), hidden: preview.hidden });
+
+expect("after approving, the approval can be taken back, naming the device", approvedArea.hidden === false && approvedName.textContent === "Approved: Chrome on Windows", { hidden: approvedArea.hidden, name: approvedName.textContent });
+await click(takeBack, { linkId: "l-1", outcome: "denied" });
+expect("taking it back denies the approved link", fetched.length === 1 && fetched[0].url === "/account/devices/link/deny" && fetched[0].body.linkId === "l-1"
+    && statusOf(managePage) === "Taken back." && approvedArea.hidden === true, { fetched, status: statusOf(managePage) });
+
+await click(approve, {});
+expect("approve does nothing without a fresh preview", fetched.length === 0, fetched);
+
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(takeBack, {}, [{ status: 409, body: { error: "DeviceLinkUsed", message: "<b>server text</b>" } }]);
+expect("taking it back after the device finished says it's too late", statusOf(managePage) === "Too late." && approvedArea.hidden === true, statusOf(managePage));
+
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(takeBack, {}, [{ status: 410, body: { error: "DeviceLinkExpired", message: "<b>server text</b>" } }]);
+expect("taking back an approval that already expired counts as taken back", statusOf(managePage) === "Taken back." && approvedArea.hidden === true, statusOf(managePage));
+
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(takeBack, {}, [{ status: 404, body: { error: "DeviceLinkCodeInvalid", message: "<b>server text</b>" } }]);
+expect("a take-back refused as not this account's keeps the button and doesn't claim success",
+    approvedArea.hidden === false && statusOf(managePage) !== "Taken back." && statusOf(managePage) === "Host: no such code.", statusOf(managePage));
+await click(takeBack, { linkId: "l-1", outcome: "denied" });
+
+
+for (const code of ["DeviceLinkDenied", "DeviceLinkLocked"]) {
+    await click(lookUp, previewed);
+    await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+    await click(takeBack, {}, [{ status: 409, body: { error: code } }]);
+    expect(`a take-back answered ${code} counts as taken back`, statusOf(managePage) === "Taken back." && approvedArea.hidden === true, statusOf(managePage));
+}
+
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(lookUp, Object.assign({}, previewed, { deviceName: "$& x" }));
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+expect("a device name with $ patterns shows as typed", approvedName.textContent === "Approved: $& x (Chrome on Windows)", approvedName.textContent);
+await click(takeBack, { linkId: "l-1", outcome: "denied" });
+
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(lookUp, Object.assign({}, previewed, { linkId: "l-9" }));
+await click(takeBack, { linkId: "l-1", outcome: "denied" });
+expect("looking up another code keeps the earlier approval's take-back", fetched.length === 1 && fetched[0].body.linkId === "l-1", fetched);
+
+await click(lookUp, Object.assign({}, previewed, { requestedUtc: new Date(Date.now() - 305000).toISOString().replace("Z", "") }));
+expect("a server time with no zone is read as UTC", linkPart(managePage, "asked").textContent === "Asked 5 min ago", linkPart(managePage, "asked").textContent);
+
+
+await click(lookUp, previewed);
+await click(deny, { linkId: "l-1", outcome: "denied" });
+expect("deny posts the previewed link's id", fetched.length === 1 && fetched[0].url === "/account/devices/link/deny" && fetched[0].body.linkId === "l-1" && statusOf(managePage) === "Denied.", { fetched, status: statusOf(managePage) });
+
+await click(lookUp, {}, [{ status: 410, body: { error: "DeviceLinkExpired", message: "<b>server text</b>" } }]);
+expect("a refusal shows the host's wording for its code", statusOf(managePage) === "Host: expired." && preview.hidden === true, statusOf(managePage));
+await click(lookUp, {}, [{ status: 400, body: { error: "SomethingNew", message: "<b>server text</b>" } }]);
+expect("a code the host has no wording for shows its general failure, not the server's text", statusOf(managePage) === "That didn't work.", statusOf(managePage));
+
+at("/account/signin");
+await click(gadget("linkpreview"), previewed);
+await click(gadget("linkdeny"), {});
+expect("approving and denying run only on the manage page", fetched.length === 0, fetched);
+
+// The new device, on the sign-in page: ask for a code, show it, claim until approved, name the
+// account, then make this device's passkey and sign in.
+at("/account/signin");
+const linkingPage = linkShell();
+const panel = linkElement(linkingPage, "panel");
+linkElement(panel, "code");
+linkElement(panel, "countdown");
+linkElement(panel, "joining");
+const finishBox = linkElement(panel, "finish");
+const start = new Element({ dataset: { accountAction: "linkdevice" }, parent: linkingPage });
+const finish = new Element({ dataset: { accountAction: "linkfinish" }, parent: finishBox });
+const opened = { linkId: "l-2", linkSecret: "secret-2", userCode: "ABCD-EFGH", verificationUri: "https://example.test/account", expiresIn: 600, interval: 0.01 };
+
+await click(start, {}, [{ status: 200, body: opened }, { status: 409, body: { error: "DeviceLinkPending", message: "Waiting", interval: 0.01 } }, { status: 200, body: { options: { user: { name: "jane" } } } }]);
+await pause(150);
+expect("the new device asks for a code with its coarse label, then claims until approved",
+    fetched.length === 3 && fetched[0].url === "/account/devices/link/request" && fetched[0].body.deviceName === "A browser" && fetched[0].body.platform === "A browser"
+    && fetched[1].url === "/account/devices/link/claim" && fetched[1].body.linkId === "l-2" && fetched[1].body.linkSecret === "secret-2" && fetched[2].url === "/account/devices/link/claim", fetched);
+expect("it shows the code, then names the account before finishing",
+    panel.hidden === false && linkPart(linkingPage, "code").textContent === "ABCD-EFGH" && linkPart(linkingPage, "joining").textContent === "Joins @jane." && finishBox.hidden === false,
+    { code: linkPart(linkingPage, "code").textContent, joining: linkPart(linkingPage, "joining").textContent, finish: finishBox.hidden });
+expect("the link's secret never reaches the page", !all(linkingPage, "[data-account-link-code],[data-account-link-countdown],[data-account-link-joining],[data-account-status]", []).some(element => String(element.textContent).includes("secret-2")), null);
+
+await click(finish, { handle: "jane", nextUrl: "/account" });
+expect("finish makes this device's passkey and signs in",
+    fetched.length === 1 && fetched[0].url === "/account/devices/link/finish" && fetched[0].body.linkId === "l-2" && fetched[0].body.linkSecret === "secret-2" && fetched[0].body.credential.id === "new-cred"
+    && assigned[0] === "/account", { fetched, assigned });
+await click(finish, {});
+expect("a finished link can't finish again", fetched.length === 0, fetched);
+
+await click(start, {}, [{ status: 200, body: opened }, { status: 409, body: { error: "DeviceLinkDenied", message: "<b>server text</b>" } }]);
+await pause(100);
+expect("a denied link stops claiming and says so in the host's words", fetched.length === 2 && statusOf(linkingPage) === "Host: denied." && finishBox.hidden === true, { fetched, status: statusOf(linkingPage) });
+
+await click(start, {}, [{ status: 200, body: Object.assign({}, opened, { expiresIn: 0 }) }, { status: 409, body: { error: "DeviceLinkPending", message: "Waiting", interval: 0.01 } }]);
+await pause(100);
+expect("a code that ran out gets one last claim, then stops", fetched.length === 2 && statusOf(linkingPage) === "Host: expired." && finishBox.hidden === true, { fetched, status: statusOf(linkingPage) });
+
+await click(start, {}, [{ status: 200, body: opened }, { status: 502, body: null }, { fails: true }, { status: 429, body: null }, { status: 200, body: { options: { user: { name: "jane" } } } }]);
+await pause(400);
+expect("a 5xx, a dropped connection and a rate limit while waiting are tried again",
+    fetched.length === 5 && fetched.slice(1).every(call => call.url === "/account/devices/link/claim") && finishBox.hidden === false && linkPart(linkingPage, "joining").textContent === "Joins @jane.",
+    { fetched: fetched.map(call => call.url), status: statusOf(linkingPage) });
+
+const create = navigator.credentials.create;
+navigator.credentials.create = async () => { throw Object.assign(new Error("dismissed"), { name: "NotAllowedError" }); };
+await click(finish, {});
+navigator.credentials.create = create;
+expect("a dismissed passkey prompt keeps the link", fetched.length === 0 && finishBox.hidden === false && statusOf(linkingPage) === "The passkey prompt was dismissed.", { fetched, status: statusOf(linkingPage) });
+await click(finish, { handle: "jane", nextUrl: "/account" });
+expect("and finishing again uses the same link", fetched.length === 1 && fetched[0].url === "/account/devices/link/finish" && fetched[0].body.linkId === "l-2" && fetched[0].body.linkSecret === "secret-2" && assigned[0] === "/account", { fetched, assigned });
+
+const support = window.PublicKeyCredential;
+window.PublicKeyCredential = undefined;
+await click(start, opened);
+window.PublicKeyCredential = support;
+expect("a browser without passkeys asks for no code", fetched.length === 0 && statusOf(linkingPage) === "This browser doesn't support passkeys.", { fetched, status: statusOf(linkingPage) });
+
+at("/account/signin/");
+const slashPage = linkShell();
+const slashStart = new Element({ dataset: { accountAction: "linkdevice" }, parent: slashPage });
+await click(slashStart, {}, [{ status: 200, body: Object.assign({}, opened, { expiresIn: 0 }) }, { status: 410, body: { error: "DeviceLinkExpired" } }]);
+await pause(100);
+expect("the sign-in page with a trailing slash counts", fetched.length >= 1 && fetched[0].url === "/account/devices/link/request", fetched);
+
+at("/account");
+await click(gadget("linkdevice"), opened);
+expect("a device links itself only from the sign-in page", fetched.length === 0, fetched);
+
+for (const [agent, label] of [
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Chrome on Windows"],
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0", "Edge on Windows"],
+    ["Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36", "Chrome on Android"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", "Safari on iOS"],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 14.0; rv:133.0) Gecko/20100101 Firefox/133.0", "Firefox on macOS"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1", "Chrome on iOS"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15", "Firefox on iOS"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/131.0 Mobile/15E148 Safari/605.1.15", "Edge on iOS"],
+    [undefined, "A browser"]]) {
+    expect(`deviceLabel gives ${label}`, module.deviceLabel(agent) === label, module.deviceLabel(agent));
+}
 
 expect("the module exports isLocalPath", typeof module.isLocalPath === "function", Object.keys(module));
 for (const [url, local] of typeof module.isLocalPath !== "function" ? [] : [["/account", true], ["/", true], ["//x", false], ["/\\x", false], ["http://x", false], ["/a\tb", false], ["/a\u0085b", false]]) {

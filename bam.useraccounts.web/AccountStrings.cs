@@ -243,6 +243,66 @@ public sealed class AccountStrings
     /// <summary>A linked device whose passkey didn't register.</summary>
     public string DeviceLinkRegistrationFailedMessage { get; set; } = "This device's passkey wasn't added. Start again.";
 
+    /// <summary>Heading of the manage page's device-link section (bam.useraccounts#71).</summary>
+    public string LinkDeviceTitle { get; set; } = "Link a device";
+
+    /// <summary>Label of the code field on the manage page.</summary>
+    public string LinkDeviceCodeLabel { get; set; } = "Code shown on the new device";
+
+    /// <summary>The button that looks up a typed code.</summary>
+    public string LinkDeviceLookUp { get; set; } = "Continue";
+
+    /// <summary>The button that approves the previewed device with a passkey.</summary>
+    public string LinkDeviceApprove { get; set; } = "Approve with my passkey";
+
+    /// <summary>The button that denies the previewed device.</summary>
+    public string LinkDeviceDeny { get; set; } = "Deny";
+
+    /// <summary>When the previewed device asked, under a minute ago.</summary>
+    public string LinkDeviceAskedJustNow { get; set; } = "Asked just now";
+
+    /// <summary>When the previewed device asked; {0} is minutes.</summary>
+    public string LinkDeviceAskedMinutesAgo { get; set; } = "Asked {0} min ago";
+
+    /// <summary>Shown after an approval.</summary>
+    public string LinkDeviceApprovedMessage { get; set; } = "Approved. Finish on the new device.";
+
+    /// <summary>Shown after a deny.</summary>
+    public string LinkDeviceDeniedMessage { get; set; } = "Denied. That device can't use the code.";
+
+    /// <summary>Names the approved device beside its take-back; {0} is the device.</summary>
+    public string LinkDeviceApprovedDevice { get; set; } = "Approved: {0}";
+
+    /// <summary>Takes back an approval before the device finishes.</summary>
+    public string LinkDeviceTakeBack { get; set; } = "Take it back";
+
+    /// <summary>Shown after an approval is taken back.</summary>
+    public string LinkDeviceTakenBackMessage { get; set; } = "Approval taken back. That device can't finish linking.";
+
+    /// <summary>Shown when an approval was taken back too late, after the device finished.</summary>
+    public string LinkDeviceTooLateMessage { get; set; } = "Too late: that device already finished linking. Remove its passkey from your list.";
+
+    /// <summary>The manage page's notice for a recently linked device; {0} is its name, {1} the day.</summary>
+    public string LinkedDeviceNotice { get; set; } = "{0} was linked to your account on {1}.";
+
+    /// <summary>Removes the passkey of a device the person didn't link.</summary>
+    public string LinkedDeviceNotMe { get; set; } = "Not me: remove it";
+
+    /// <summary>The sign-in page's way in for a device with no passkey here yet.</summary>
+    public string SignInWithAnotherDevice { get; set; } = "Sign in with another device";
+
+    /// <summary>Shown with the code on the new device; {0} is where to enter it.</summary>
+    public string LinkDeviceEnterCodeNote { get; set; } = "On a device where you're signed in, open {0}, choose Link a device and enter this code.";
+
+    /// <summary>The code's countdown; {0} is minutes and seconds.</summary>
+    public string LinkDeviceExpiresIn { get; set; } = "Expires in {0}";
+
+    /// <summary>Shown on the new device once approved; {0} is the account's handle.</summary>
+    public string LinkDeviceJoining { get; set; } = "This device will join @{0}. Continue only if that's your account.";
+
+    /// <summary>The button that creates the new device's passkey.</summary>
+    public string LinkDeviceCreatePasskey { get; set; } = "Create this device's passkey";
+
     /// <summary>Terms link text.</summary>
     public string TermsLink { get; set; } = "Terms";
 
