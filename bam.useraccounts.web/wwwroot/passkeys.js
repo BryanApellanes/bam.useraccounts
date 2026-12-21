@@ -441,7 +441,7 @@ function hide(element) {
 }
 
 function fill(template, value) {
-    return typeof template === "string" ? template.replace("{0}", value) : String(value);
+    return typeof template === "string" ? template.replace("{0}", () => String(value)) : String(value);
 }
 
 // The code being approved on the manage page: { code, linkId } after a preview.

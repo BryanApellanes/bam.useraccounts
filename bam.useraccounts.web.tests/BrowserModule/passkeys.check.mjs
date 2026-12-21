@@ -385,6 +385,8 @@ expect("taking it back after the device finished says it's too late", statusOf(m
 await click(lookUp, previewed);
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
 await click(takeBack, {}, [{ status: 410, body: { error: "DeviceLinkExpired", message: "<b>server text</b>" } }]);
+expect("taking back an approval that already expired counts as taken back", statusOf(managePage) === "Taken back." && approvedArea.hidden === true, statusOf(managePage));
+
 await click(lookUp, previewed);
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
 await click(takeBack, {}, [{ status: 404, body: { error: "DeviceLinkCodeInvalid", message: "<b>server text</b>" } }]);
@@ -392,7 +394,20 @@ expect("a take-back refused as not this account's keeps the button and doesn't c
     approvedArea.hidden === false && statusOf(managePage) !== "Taken back." && statusOf(managePage) === "Host: no such code.", statusOf(managePage));
 await click(takeBack, { linkId: "l-1", outcome: "denied" });
 
-expect("taking back an approval that already expired counts as taken back", statusOf(managePage) === "Taken back." && approvedArea.hidden === true, statusOf(managePage));
+
+for (const code of ["DeviceLinkDenied", "DeviceLinkLocked"]) {
+    await click(lookUp, previewed);
+    await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+    await click(takeBack, {}, [{ status: 409, body: { error: code } }]);
+    expect(`a take-back answered ${code} counts as taken back`, statusOf(managePage) === "Taken back." && approvedArea.hidden === true, statusOf(managePage));
+}
+
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(lookUp, Object.assign({}, previewed, { deviceName: "$& x" }));
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+expect("a device name with $ patterns shows as typed", approvedName.textContent === "Approved: $& x (Chrome on Windows)", approvedName.textContent);
+await click(takeBack, { linkId: "l-1", outcome: "denied" });
 
 await click(lookUp, previewed);
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
