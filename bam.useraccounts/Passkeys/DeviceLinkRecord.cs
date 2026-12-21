@@ -111,11 +111,37 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         };
     }
 
-    /// <summary>Copies the fields a link may change after it is stored onto this row.</summary>
+    /// <summary>Whether a link is one nobody approved whose code expired before <paramref name="expiredBefore"/>.</summary>
+    /// <param name="row">The link.</param>
+    /// <param name="expiredBefore">The cut-off.</param>
+    /// <returns>True when the row can be pruned.</returns>
+    public static bool Prunable(DeviceLinkRecord row, DateTime expiredBefore)
+    {
+        return string.IsNullOrEmpty(row.ApprovedHandle) && row.ExpiresUtc < expiredBefore;
+    }
+
+    /// <summary>
+    /// Copies the fields a link may change after it is stored onto this row, forward only: an ended link
+    /// (Consumed, Denied, Expired, Locked) keeps its state, an approved one never goes back to pending, and
+    /// the linked passkey is set once.  A stale copy from another instance therefore can't move the row back
+    /// or link a second passkey.
+    /// </summary>
     /// <param name="changed">The changed row.</param>
-    public void AdvanceFrom(DeviceLinkRecord changed)
+    /// <returns>False, with this row unchanged, when the change would move the link backward.</returns>
+    public bool AdvanceFrom(DeviceLinkRecord changed)
     {
         ArgumentNullException.ThrowIfNull(changed);
+        DeviceLinkState from = CurrentState();
+        DeviceLinkState to = changed.CurrentState();
+        bool ended = from is DeviceLinkState.Consumed or DeviceLinkState.Denied or DeviceLinkState.Expired or DeviceLinkState.Locked;
+        if ((ended && to != from) || (from == DeviceLinkState.Approved && to == DeviceLinkState.Pending))
+        {
+            return false;
+        }
+        if (!string.IsNullOrEmpty(LinkedCredentialId) && !string.Equals(LinkedCredentialId, changed.LinkedCredentialId, StringComparison.Ordinal))
+        {
+            return false;
+        }
         State = changed.State;
         ApprovalHandle = changed.ApprovalHandle;
         ApprovalCeremonyId = changed.ApprovalCeremonyId;
@@ -125,5 +151,6 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         EndedUtc = changed.EndedUtc;
         LinkedCredentialId = changed.LinkedCredentialId;
         WrongSecrets = changed.WrongSecrets;
+        return true;
     }
 }

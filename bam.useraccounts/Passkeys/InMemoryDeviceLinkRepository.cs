@@ -83,6 +83,20 @@ public sealed class InMemoryDeviceLinkRepository : IDeviceLinkRepository
     }
 
     /// <inheritdoc />
+    public int Prune(DateTime expiredBefore)
+    {
+        lock (_lock)
+        {
+            List<string> ids = _rows.Values.Where(row => DeviceLinkRecord.Prunable(row, expiredBefore)).Select(row => row.LinkId).ToList();
+            foreach (string id in ids)
+            {
+                _rows.Remove(id);
+            }
+            return ids.Count;
+        }
+    }
+
+    /// <inheritdoc />
     public bool Update(DeviceLinkRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -92,8 +106,7 @@ public sealed class InMemoryDeviceLinkRepository : IDeviceLinkRepository
             {
                 return false;
             }
-            stored.AdvanceFrom(record);
-            return true;
+            return stored.AdvanceFrom(record);
         }
     }
 }

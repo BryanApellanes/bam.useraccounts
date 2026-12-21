@@ -18,8 +18,11 @@ namespace Bam.UserAccounts.Passkeys;
 /// else may call them anonymously.
 /// </para>
 /// <para>
-/// State changes run under one lock, so a link finishes once per process; across instances the
-/// store's row is the arbiter, as for recoveries.  Wrong-code counts per session are kept in memory:
+/// State changes run under one lock, so a link finishes once per process.  Across instances the
+/// store's row is the arbiter: <see cref="DeviceLinkRecord.AdvanceFrom"/> only moves a link forward,
+/// and finish registers nothing when its write to Consumed is refused.  (A persisted store reads and
+/// writes without a compare-and-set, so two instances racing in the same instant can still both pass;
+/// only the secret holder could try.)  Links nobody approved are pruned a day after their code expires.  Wrong-code counts per session are kept in memory:
 /// a restart forgets a lockout, which only gives a guesser a fresh five of 2^40.
 /// </para>
 /// </summary>
@@ -81,6 +84,13 @@ public sealed class DeviceLinking : IDeviceLinking
 
     private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
+    /// <summary>How long after its code expires a link nobody approved is kept.</summary>
+    public static readonly TimeSpan PruneAfter = TimeSpan.FromDays(1);
+
+    private static readonly TimeSpan PruneEvery = TimeSpan.FromMinutes(1);
+
+    private DateTime _lastPrune = DateTime.MinValue;
+
     /// <inheritdoc />
     public DeviceLinkOpened Open(string? deviceName, string? platform)
     {
@@ -98,7 +108,11 @@ public sealed class DeviceLinking : IDeviceLinking
             RequestedUtc = now,
             ExpiresUtc = now.Add(_options.Lifetime)
         };
-        _links.Add(record);
+        lock (_lock)
+        {
+            _links.Add(record);
+            PruneNow(now);
+        }
         Log.Info("Device link {0} opened by \"{1}\"", record.LinkId, WebAuthnText.Printable(record.DeviceName));
         return new DeviceLinkOpened
         {
@@ -166,7 +180,8 @@ public sealed class DeviceLinking : IDeviceLinking
             DeviceLinkRefusal state = Settle(record);
             if (record is null || state != DeviceLinkRefusal.Pending)
             {
-                return new DeviceLinkDecision { Refusal = record is null ? DeviceLinkRefusal.CodeInvalid : state };
+                // An approved link (state None) can't be approved again: never answer success here.
+                return new DeviceLinkDecision { Refusal = record is null ? DeviceLinkRefusal.CodeInvalid : state == DeviceLinkRefusal.None ? DeviceLinkRefusal.ApprovalRefused : state };
             }
             bool sameCeremony = !string.IsNullOrEmpty(record.ApprovalCeremonyId)
                 && string.Equals(record.ApprovalCeremonyId, response.CeremonyId, StringComparison.Ordinal)
@@ -213,9 +228,20 @@ public sealed class DeviceLinking : IDeviceLinking
         {
             DeviceLinkRecord? record = _links.Find(linkId);
             DeviceLinkRefusal state = Settle(record);
-            if (record is null || state != DeviceLinkRefusal.Pending)
+            if (record is null)
             {
-                return new DeviceLinkDecision { Refusal = record is null ? DeviceLinkRefusal.CodeInvalid : state };
+                return new DeviceLinkDecision { Refusal = DeviceLinkRefusal.CodeInvalid };
+            }
+            // The approver can take an approval back until the device finishes; nobody else can touch it, and
+            // to them it looks like no link at all.
+            bool approvedByThem = state == DeviceLinkRefusal.None && string.Equals(record.ApprovedHandle, personHandle, StringComparison.Ordinal);
+            if (state == DeviceLinkRefusal.None && !approvedByThem)
+            {
+                return new DeviceLinkDecision { Refusal = DeviceLinkRefusal.CodeInvalid };
+            }
+            if (state != DeviceLinkRefusal.Pending && !approvedByThem)
+            {
+                return new DeviceLinkDecision { Refusal = state };
             }
             End(record, DeviceLinkState.Denied);
             Log.Info("Device link {0} denied by {1}", record.LinkId, WebAuthnText.Printable(personHandle));
@@ -264,7 +290,12 @@ public sealed class DeviceLinking : IDeviceLinking
             }
             // Used up before the ceremony runs, so a link finishes once even if the registration fails.
             handle = record.ApprovedHandle!;
-            End(record, DeviceLinkState.Consumed);
+            if (!End(record, DeviceLinkState.Consumed))
+            {
+                // Another instance ended this link first (consumed, denied or expired it): register nothing.
+                DeviceLinkRefusal ended = Settle(_links.Find(record.LinkId));
+                return new DeviceLinkFinished { Refusal = ended is DeviceLinkRefusal.None or DeviceLinkRefusal.Pending ? DeviceLinkRefusal.Used : ended };
+            }
         }
         // #23: pass the claim's registration ceremony id here once bam.useraccounts#23 lands.
         PasskeyRegistrationResult registered = _ceremony.CompleteAdditionalRegistration(handle, response);
@@ -278,7 +309,9 @@ public sealed class DeviceLinking : IDeviceLinking
             record.LinkedCredentialId = registered.CredentialId;
             _links.Update(record);
         }
-        _inventory.Rename(handle, registered.CredentialId, string.IsNullOrWhiteSpace(passkeyName) ? record.DeviceName : passkeyName);
+        // The device names its own passkey, so the name is cleaned like a device name: no control, format or
+        // bidi characters to disguise it in the account's list.
+        _inventory.Rename(handle, registered.CredentialId, Clean(passkeyName, MaxDeviceNameLength) ?? record.DeviceName);
         try
         {
             _notice.Linked(handle, record.DeviceName, registered.CredentialId);
@@ -411,13 +444,36 @@ public sealed class DeviceLinking : IDeviceLinking
         }
     }
 
-    private void End(DeviceLinkRecord record, DeviceLinkState state)
+    // Ends a link; false when the store refused, because the link had already ended elsewhere.
+    private bool End(DeviceLinkRecord record, DeviceLinkState state)
     {
         record.State = state.ToString();
         record.EndedUtc = Now;
         record.ApprovalCeremonyId = null;
         record.ApprovalHandle = null;
-        _links.Update(record);
+        return _links.Update(record);
+    }
+
+    // At most once a minute, drops links nobody approved a day after their code expired.
+    private void PruneNow(DateTime now)
+    {
+        if (now - _lastPrune < PruneEvery)
+        {
+            return;
+        }
+        _lastPrune = now;
+        try
+        {
+            int removed = _links.Prune(now - PruneAfter);
+            if (removed > 0)
+            {
+                Log.Info("Device links: pruned {0} that nobody approved", removed);
+            }
+        }
+        catch (Exception e)
+        {
+            Log.Warn("Device links: pruning failed: {0}", WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+        }
     }
 
     private static DeviceLinkDecision ApprovalRefused(DeviceLinkRecord record, string personHandle, string why)

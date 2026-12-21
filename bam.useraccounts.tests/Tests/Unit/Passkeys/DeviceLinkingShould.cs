@@ -319,6 +319,186 @@ public class DeviceLinkingShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void LetOnlyTheApproverTakeAnApprovalBack()
+    {
+        When.A<LinkFixture>("approves links, then denies one as the approver and one as someone else, and approves one twice", new LinkFixture(), (fixture) =>
+        {
+            SyntheticAuthenticator other = new SyntheticAuthenticator();
+            fixture.Passkeys.Register(other, LinkFixture.Other);
+
+            DeviceLinkOpened mistake = fixture.Linking.Open("Phone", null);
+            fixture.Approve(mistake.UserCode!, fixture.Approver);
+            DeviceLinkDecision revoked = fixture.Linking.Deny(Handle, mistake.LinkId);
+            DeviceLinkClaim claimAfterRevoke = fixture.Linking.Claim(mistake.LinkId, mistake.LinkSecret);
+            DeviceLinkFinished finishAfterRevoke = fixture.Linking.Finish(mistake.LinkId, mistake.LinkSecret, new SyntheticAuthenticator().Register(new byte[32]), null);
+
+            DeviceLinkOpened kept = fixture.Linking.Open("Phone", null);
+            fixture.Approve(kept.UserCode!, fixture.Approver);
+            DeviceLinkDecision othersDeny = fixture.Linking.Deny(LinkFixture.Other, kept.LinkId);
+            DeviceLinkState keptState = fixture.StateOf(kept);
+
+            DeviceLinkOpened twice = fixture.Linking.Open("Phone", null);
+            DeviceLinkApprovalStart start = fixture.Linking.BeginApproval(Handle, twice.UserCode, LinkFixture.Session);
+            PasskeyAssertionResponse assertion = LinkFixture.Next(fixture.Approver).Assert(Base64UrlEncoder.Default.Decode(start.Options!.Challenge), start.Options.CeremonyId);
+            DeviceLinkDecision first = fixture.Linking.CompleteApproval(Handle, start.LinkId, assertion);
+            DeviceLinkDecision second = fixture.Linking.CompleteApproval(Handle, start.LinkId, assertion);
+            return new RevokeOutcome(revoked, fixture.StateOf(mistake), claimAfterRevoke, finishAfterRevoke, othersDeny, keptState, first, second, fixture.Notice.Linked.Count);
+        })
+        .TheTest
+        .ShouldPass<RevokeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the approver's deny ends an approved link", outcome.Revoked.Success && outcome.RevokedState == DeviceLinkState.Denied);
+            because.ItsTrue("so its device can't claim or finish", outcome.ClaimAfterRevoke.Refusal == DeviceLinkRefusal.Denied && outcome.FinishAfterRevoke.Refusal == DeviceLinkRefusal.Denied
+                && outcome.Notices == 0);
+            because.ItsTrue("someone else's deny is refused as no link, and the approval stands", outcome.OthersDeny.Refusal == DeviceLinkRefusal.CodeInvalid && outcome.KeptState == DeviceLinkState.Approved);
+            because.ItsTrue("a second approval of an approved link is refused, not answered as success", outcome.First.Success && outcome.Second.Refusal == DeviceLinkRefusal.ApprovalRefused);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void OnlyMoveALinkForward()
+    {
+        When.A<string>("writes stale copies over stored links", "repository", (_) =>
+        {
+            InMemoryDeviceLinkRepository links = new InMemoryDeviceLinkRepository();
+            links.Add(new DeviceLinkRecord { LinkId = "a", State = nameof(DeviceLinkState.Consumed), LinkedCredentialId = "cred-1" });
+            links.Add(new DeviceLinkRecord { LinkId = "b", State = nameof(DeviceLinkState.Approved) });
+            links.Add(new DeviceLinkRecord { LinkId = "c", State = nameof(DeviceLinkState.Pending) });
+            bool consumedToApproved = links.Update(new DeviceLinkRecord { LinkId = "a", State = nameof(DeviceLinkState.Approved), LinkedCredentialId = "cred-1" });
+            bool secondPasskey = links.Update(new DeviceLinkRecord { LinkId = "a", State = nameof(DeviceLinkState.Consumed), LinkedCredentialId = "cred-2" });
+            bool approvedToPending = links.Update(new DeviceLinkRecord { LinkId = "b", State = nameof(DeviceLinkState.Pending) });
+            bool approvedToConsumed = links.Update(new DeviceLinkRecord { LinkId = "b", State = nameof(DeviceLinkState.Consumed) });
+            bool pendingToDenied = links.Update(new DeviceLinkRecord { LinkId = "c", State = nameof(DeviceLinkState.Denied) });
+            bool deniedToApproved = links.Update(new DeviceLinkRecord { LinkId = "c", State = nameof(DeviceLinkState.Approved), ApprovedHandle = "thief" });
+
+            // A link another instance ended while this one held an approved copy: finish registers nothing.
+            LinkFixture fixture = new LinkFixture();
+            DeviceLinkOpened opened = fixture.Linking.Open("Phone", null);
+            fixture.Approve(opened.UserCode!, fixture.Approver);
+            DeviceLinkClaim claim = fixture.Linking.Claim(opened.LinkId, opened.LinkSecret);
+            RacingRepository racing = new RacingRepository(fixture.Links);
+            DeviceLinking elsewhere = new DeviceLinking(racing, fixture.Passkeys.Ceremony, fixture.Inventory, fixture.Notice, new DeviceLinkCode(), fixture.Options, fixture.Clock);
+            int before = fixture.Passkeys.Credentials.FindByHandle(Handle).Count;
+            DeviceLinkFinished lost = elsewhere.Finish(opened.LinkId, opened.LinkSecret, new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(claim.Options!.Challenge)), null);
+            return new ForwardOutcome(consumedToApproved, secondPasskey, approvedToPending, approvedToConsumed, pendingToDenied, deniedToApproved,
+                links.Find("a")!.CurrentState(), links.Find("a")!.LinkedCredentialId, links.Find("c")!.ApprovedHandle, lost,
+                fixture.Passkeys.Credentials.FindByHandle(Handle).Count - before, fixture.StateOf(opened));
+        })
+        .TheTest
+        .ShouldPass<ForwardOutcome>((because, outcome) =>
+        {
+            because.ItsFalse("a consumed link doesn't go back to approved", outcome.ConsumedToApproved);
+            because.ItsFalse("a link's passkey is set once", outcome.SecondPasskey);
+            because.ItsFalse("an approved link doesn't go back to pending", outcome.ApprovedToPending);
+            because.ItsTrue("forward moves are stored", outcome.ApprovedToConsumed && outcome.PendingToDenied);
+            because.ItsFalse("a denied link can't be approved afterwards", outcome.DeniedToApproved);
+            because.ItsTrue("refused writes change nothing", outcome.AState == DeviceLinkState.Consumed && outcome.ALinked == "cred-1" && outcome.CApprover is null);
+            because.ItsTrue("finish on a link ended elsewhere registers nothing", outcome.Lost.Refusal == DeviceLinkRefusal.Denied && outcome.Added == 0
+                && outcome.LostState == DeviceLinkState.Denied);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void PruneLinksNobodyApproved()
+    {
+        When.A<LinkFixture>("leaves links unapproved, links one device, then opens a link a day later", new LinkFixture(), (fixture) =>
+        {
+            DeviceLinkOpened abandoned = fixture.Linking.Open("Phone", null);
+            DeviceLinkOpened denied = fixture.Linking.Open("Phone", null);
+            fixture.Linking.Deny(Handle, fixture.Linking.Preview(Handle, denied.UserCode, LinkFixture.Session).LinkId);
+            DeviceLinkOpened linked = fixture.Linking.Open("Phone", null);
+            fixture.Approve(linked.UserCode!, fixture.Approver);
+            fixture.Finish(linked, new SyntheticAuthenticator());
+            fixture.Clock.Advance(TimeSpan.FromHours(23));
+            fixture.Linking.Open("Phone", null);
+            bool keptWithinADay = fixture.Links.Find(abandoned.LinkId!) is not null;
+            fixture.Clock.Advance(TimeSpan.FromHours(2));
+            DeviceLinkOpened later = fixture.Linking.Open("Phone", null);
+            return new PruneOutcome(keptWithinADay, fixture.Links.Find(abandoned.LinkId!) is null, fixture.Links.Find(denied.LinkId!) is null,
+                fixture.Links.Find(linked.LinkId!) is not null, fixture.Links.Find(later.LinkId!) is not null, fixture.Linking.LinkedBy(Handle).Count);
+        })
+        .TheTest
+        .ShouldPass<PruneOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("an unapproved link is kept for a day after its code expires", outcome.KeptWithinADay);
+            because.ItsTrue("then links nobody approved are removed, pending or denied", outcome.AbandonedGone && outcome.DeniedGone);
+            because.ItsTrue("a linked device's record stays, and so does the new link", outcome.LinkedKept && outcome.LaterKept && outcome.LinkedCount == 1);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void CleanThePasskeyNameTheDeviceChooses()
+    {
+        When.A<LinkFixture>("finishes with a name full of bidi and control characters, and one with none left", new LinkFixture(), (fixture) =>
+        {
+            DeviceLinkOpened disguised = fixture.Linking.Open("Pixel 8", null);
+            fixture.Approve(disguised.UserCode!, fixture.Approver);
+            DeviceLinkClaim claim = fixture.Linking.Claim(disguised.LinkId, disguised.LinkSecret);
+            DeviceLinkFinished first = fixture.Linking.Finish(disguised.LinkId, disguised.LinkSecret,
+                new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(claim.Options!.Challenge)), "\u202Eenoh\u200BP \u0007ym" + new string('x', 80));
+
+            DeviceLinkOpened blank = fixture.Linking.Open("Pixel 8", null);
+            fixture.Approve(blank.UserCode!, fixture.Approver);
+            DeviceLinkClaim blankClaim = fixture.Linking.Claim(blank.LinkId, blank.LinkSecret);
+            DeviceLinkFinished second = fixture.Linking.Finish(blank.LinkId, blank.LinkSecret,
+                new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(blankClaim.Options!.Challenge)), "\u202E\u200B");
+            List<string> names = fixture.Inventory.ReceivedCalls().Where(call => call.GetMethodInfo().Name == nameof(IPasskeyInventory.Rename))
+                .Select(call => (string)call.GetArguments()[2]!).ToList();
+            return new NameOutcome(first, second, names);
+        })
+        .TheTest
+        .ShouldPass<NameOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("both finish", outcome.First.Success && outcome.Second.Success && outcome.Names.Count == 2);
+            because.ItsTrue($"control and format characters are dropped and the name is cut to 48 ({outcome.Names[0]})", outcome.Names[0].StartsWith("enohP ymxx", StringComparison.Ordinal)
+                && outcome.Names[0].Length == DeviceLinking.MaxDeviceNameLength && !outcome.Names[0].Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format));
+            because.ItsTrue("a name with nothing left falls back to the device name", outcome.Names[1] == "Pixel 8");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    // Stands in for another instance: it ends the link as Denied just before this instance writes Consumed.
+    private sealed class RacingRepository : IDeviceLinkRepository
+    {
+        private readonly InMemoryDeviceLinkRepository _inner;
+
+        public RacingRepository(InMemoryDeviceLinkRepository inner)
+        {
+            _inner = inner;
+        }
+
+        public void Add(DeviceLinkRecord record) => _inner.Add(record);
+
+        public DeviceLinkRecord? Find(string linkId) => _inner.Find(linkId);
+
+        public DeviceLinkRecord? FindPendingByCode(string codeHash) => _inner.FindPendingByCode(codeHash);
+
+        public IReadOnlyList<DeviceLinkRecord> FindApprovedBy(string personHandle) => _inner.FindApprovedBy(personHandle);
+
+        public int RemoveFor(string personHandle) => _inner.RemoveFor(personHandle);
+
+        public int Prune(DateTime expiredBefore) => _inner.Prune(expiredBefore);
+
+        public bool Update(DeviceLinkRecord record)
+        {
+            if (record.CurrentState() == DeviceLinkState.Consumed)
+            {
+                DeviceLinkRecord ended = _inner.Find(record.LinkId)!;
+                ended.State = nameof(DeviceLinkState.Denied);
+                _inner.Update(ended);
+            }
+            return _inner.Update(record);
+        }
+    }
+
+    [UnitTest]
     public void RegisterLinkingOnlyWhenAsked()
     {
         When.A<string>("registers device linking with its limits", "registry", (_) =>
@@ -374,6 +554,16 @@ public class DeviceLinkingShould : UnitTestMenuContainer
     private sealed record DenyOutcome(DeviceLinkDecision Denied, DeviceLinkDecision DeniedTwice, DeviceLinkDecision ApproveAfter, DeviceLinkClaim Claim, DeviceLinkState State);
 
     private sealed record NoSignUpOutcome(DeviceLinkFinished NotApproved, DeviceLinkFinished BadRegistration, DeviceLinkFinished Retry, int Before, int After, bool NoNewPerson, int Notices);
+
+    private sealed record RevokeOutcome(DeviceLinkDecision Revoked, DeviceLinkState RevokedState, DeviceLinkClaim ClaimAfterRevoke, DeviceLinkFinished FinishAfterRevoke,
+        DeviceLinkDecision OthersDeny, DeviceLinkState KeptState, DeviceLinkDecision First, DeviceLinkDecision Second, int Notices);
+
+    private sealed record ForwardOutcome(bool ConsumedToApproved, bool SecondPasskey, bool ApprovedToPending, bool ApprovedToConsumed, bool PendingToDenied, bool DeniedToApproved,
+        DeviceLinkState AState, string? ALinked, string? CApprover, DeviceLinkFinished Lost, int Added, DeviceLinkState LostState);
+
+    private sealed record PruneOutcome(bool KeptWithinADay, bool AbandonedGone, bool DeniedGone, bool LinkedKept, bool LaterKept, int LinkedCount);
+
+    private sealed record NameOutcome(DeviceLinkFinished First, DeviceLinkFinished Second, List<string> Names);
 
     private sealed record RemovalOutcome(int Removed, int Again, int Nobody, int MineLeft, int TheirsLeft, int StoreRemoved, int StoreAgain, List<string> StoreLeft);
 

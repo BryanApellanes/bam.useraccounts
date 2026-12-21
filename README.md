@@ -302,7 +302,9 @@ DeviceLinkFinished finished = linking.Finish(opened.LinkId, opened.LinkSecret, r
 - The approval must come from the signed-in person's own passkey, for the ceremony begin started, with user verification. Each begin allows one complete.
 - A wrong secret answers like an unknown link and changes nothing; 5 lock the link. 5 wrong codes lock that session out of linking for 15 minutes (kept in memory, per instance).
 - Finish never signs anyone up. It adds a passkey to the approver's account only, uses the link up even when the registration fails, and tells `IDeviceLinkNotice` (a log warning by default). `LinkedBy(handle)` lists the links a person approved, and `IDeviceLinkRepository.RemoveFor(handle)` removes them for account deletion.
-- Links are kept in `PersistedDeviceLinkRepository` when the registry has an `IRepository`, else in memory.
+- Links are kept in `PersistedDeviceLinkRepository` when the registry has an `IRepository`, else in memory. Links nobody approved are pruned a day after their code expires. Approved and consumed links stay. A link only moves forward (an ended link keeps its state, and the linked passkey is set once), and finish registers nothing if the link ended elsewhere first.
+- The approver can deny an approved link until the device finishes. To anyone else, a deny or a second approval looks like no link.
+- **Don't enable linking on a production host yet.** The person isn't yet told when a device is linked (an email and a banner on their other devices, bam.useraccounts#73); `LogDeviceLinkNotice` only writes a log line.
 - Known limit until bam.useraccounts#23: the pending registration is keyed by handle, so another add-a-passkey for the same person during the claim window makes the device's finish fail closed, using the link up.
 - The web template maps `/account/devices/link/request`, `preview`, `approve/begin`, `approve/complete`, `deny`, `claim` and `finish` only when `AccountSiteOptions.DeviceLinking.Enabled` is set.
 

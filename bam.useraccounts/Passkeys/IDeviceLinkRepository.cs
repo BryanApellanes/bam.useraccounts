@@ -30,8 +30,16 @@ public interface IDeviceLinkRepository
     /// <returns>How many links were removed.</returns>
     int RemoveFor(string personHandle);
 
-    /// <summary>Stores the changed state of an existing link.</summary>
+    /// <summary>
+    /// Removes links nobody approved whose code expired before <paramref name="expiredBefore"/>: the rows an
+    /// anonymous request leaves behind.  Approved and consumed links stay, for <c>LinkedBy</c>.
+    /// </summary>
+    /// <param name="expiredBefore">Links whose code expired before this are removed.</param>
+    /// <returns>How many links were removed.</returns>
+    int Prune(DateTime expiredBefore);
+
+    /// <summary>Stores the changed state of an existing link, forward only (see <see cref="DeviceLinkRecord.AdvanceFrom"/>).</summary>
     /// <param name="record">The link, as read and changed.</param>
-    /// <returns>Whether the link existed.</returns>
+    /// <returns>False when the link doesn't exist or the change would move it backward; the stored row is then unchanged.</returns>
     bool Update(DeviceLinkRecord record);
 }
