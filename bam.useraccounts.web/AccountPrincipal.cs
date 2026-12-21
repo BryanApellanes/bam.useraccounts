@@ -57,6 +57,18 @@ public static class AccountPrincipal
         return Build(result.PersonHandle, result.DisplayName, result.CredentialId, result.KeyFingerprint);
     }
 
+    /// <summary>The principal for a device that finished a link, or null when it did not.</summary>
+    /// <param name="result">The link's outcome.</param>
+    /// <returns>An authenticated principal under <see cref="AccountCookieOptions.Scheme"/>, or null.</returns>
+    public static ClaimsPrincipal? From(DeviceLinkFinished? result)
+    {
+        if (result is null || !result.Success)
+        {
+            return null;
+        }
+        return Build(result.PersonHandle, null, result.CredentialId, result.KeyFingerprint);
+    }
+
     /// <summary>The handle of an account session's principal, or null when it is not one.</summary>
     /// <param name="principal">The request's user.</param>
     public static string? Handle(ClaimsPrincipal? principal)

@@ -207,6 +207,27 @@ public static class AccountErrorCodes
 
     /// <summary>There is no key set to recover.</summary>
     public const string NoKeySet = "NoKeySet";
+
+    /// <summary>No pending device link has that code, or that link id and secret.</summary>
+    public const string DeviceLinkCodeInvalid = "DeviceLinkCodeInvalid";
+
+    /// <summary>The device link was not approved, or not finished, in time.</summary>
+    public const string DeviceLinkExpired = "DeviceLinkExpired";
+
+    /// <summary>The device link was denied.</summary>
+    public const string DeviceLinkDenied = "DeviceLinkDenied";
+
+    /// <summary>Too many wrong secrets locked the link, or too many wrong codes locked this session out of linking.</summary>
+    public const string DeviceLinkLocked = "DeviceLinkLocked";
+
+    /// <summary>The device link was already used.</summary>
+    public const string DeviceLinkUsed = "DeviceLinkUsed";
+
+    /// <summary>The device link isn't approved yet; claim again after the interval.</summary>
+    public const string DeviceLinkPending = "DeviceLinkPending";
+
+    /// <summary>The approval's passkey check failed: it did not verify, was not this person's, or was not user-verified.</summary>
+    public const string DeviceLinkApprovalRefused = "DeviceLinkApprovalRefused";
 }
 
 /// <summary>The <see cref="AccountErrorCodes.HeirTooNew"/> refusal: the usual error body plus when the heir becomes old enough.</summary>
@@ -459,4 +480,151 @@ public sealed class PasskeyPinSettings
             RpId = rpId
         };
     }
+}
+
+/// <summary>Body of <c>devices/link/request</c> (threeheadz-tracker#77).</summary>
+public sealed class DeviceLinkRequestBody
+{
+    /// <summary>The name the device gives itself.</summary>
+    public string? DeviceName { get; set; }
+
+    /// <summary>The coarse platform it runs on ("Android phone", "Chrome on Windows").</summary>
+    public string? Platform { get; set; }
+
+    /// <summary>Reserved for phase 2 (bam.maui#36): the device key's SPKI.  Accepted and ignored.</summary>
+    public string? DeviceKeySpki { get; set; }
+
+    /// <summary>Reserved for phase 2 (bam.maui#36): the request key's SPKI.  Accepted and ignored.</summary>
+    public string? RequestKeySpki { get; set; }
+}
+
+/// <summary>Response of <c>devices/link/request</c>.</summary>
+public sealed class DeviceLinkOpenedResponse
+{
+    /// <summary>The link's id.</summary>
+    public string LinkId { get; set; } = string.Empty;
+
+    /// <summary>The secret only this device holds; claim and finish need it.  Keep it in memory only.</summary>
+    public string LinkSecret { get; set; } = string.Empty;
+
+    /// <summary>The code to show, <c>XXXX-XXXX</c>.</summary>
+    public string UserCode { get; set; } = string.Empty;
+
+    /// <summary>Where the signed-in person enters the code.</summary>
+    public string VerificationUri { get; set; } = string.Empty;
+
+    /// <summary>Seconds the code lives.</summary>
+    public int ExpiresIn { get; set; }
+
+    /// <summary>Seconds between claims.</summary>
+    public int Interval { get; set; }
+}
+
+/// <summary>Body of <c>devices/link/preview</c> and <c>devices/link/approve/begin</c>.</summary>
+public sealed class DeviceLinkCodeRequest
+{
+    /// <summary>The code as typed; case and dashes don't matter.</summary>
+    public string? Code { get; set; }
+}
+
+/// <summary>Response of <c>devices/link/preview</c>: what the device said it is, and when it asked.  No IP address or user agent.</summary>
+public sealed class DeviceLinkPreviewResponse
+{
+    /// <summary>The link's id.</summary>
+    public string LinkId { get; set; } = string.Empty;
+
+    /// <summary>The name the device gave itself.</summary>
+    public string DeviceName { get; set; } = string.Empty;
+
+    /// <summary>The coarse platform it named.</summary>
+    public string Platform { get; set; } = string.Empty;
+
+    /// <summary>When it asked.</summary>
+    public DateTime RequestedUtc { get; set; }
+
+    /// <summary>The host's warning to show before approving.</summary>
+    public string Warning { get; set; } = string.Empty;
+}
+
+/// <summary>Response of <c>devices/link/approve/begin</c>.</summary>
+public sealed class DeviceLinkApprovalBeginResponse
+{
+    /// <summary>The link's id, to send back with the assertion.</summary>
+    public string LinkId { get; set; } = string.Empty;
+
+    /// <summary>Options for <c>navigator.credentials.get</c>, user verification required.</summary>
+    public PasskeyRequestOptions Options { get; set; } = null!;
+}
+
+/// <summary>Body of <c>devices/link/approve/complete</c>.</summary>
+public sealed class DeviceLinkApprovalCompleteRequest
+{
+    /// <summary>The link's id from <c>approve/begin</c>.</summary>
+    public string? LinkId { get; set; }
+
+    /// <summary><c>PublicKeyCredential.toJSON()</c> of the assertion.</summary>
+    public PasskeyAssertionResponse? Credential { get; set; }
+}
+
+/// <summary>Body of <c>devices/link/deny</c>.</summary>
+public sealed class DeviceLinkIdRequest
+{
+    /// <summary>The link's id.</summary>
+    public string? LinkId { get; set; }
+}
+
+/// <summary>Response of <c>devices/link/approve/complete</c> and <c>devices/link/deny</c>.</summary>
+public sealed class DeviceLinkDecisionResponse
+{
+    /// <summary>The link's id.</summary>
+    public string LinkId { get; set; } = string.Empty;
+
+    /// <summary><c>approved</c> or <c>denied</c>.</summary>
+    public string Outcome { get; set; } = string.Empty;
+}
+
+/// <summary>Body of <c>devices/link/claim</c>.</summary>
+public sealed class DeviceLinkClaimRequest
+{
+    /// <summary>The link's id.</summary>
+    public string? LinkId { get; set; }
+
+    /// <summary>The secret from <c>request</c>.</summary>
+    public string? LinkSecret { get; set; }
+}
+
+/// <summary>Response of <c>devices/link/claim</c> once approved: creation options for this device's own passkey.</summary>
+public sealed class DeviceLinkClaimResponse
+{
+    /// <summary>Options for <c>navigator.credentials.create</c>.</summary>
+    public PasskeyCreationOptions Options { get; set; } = null!;
+}
+
+/// <summary>The <see cref="AccountErrorCodes.DeviceLinkPending"/> refusal: the usual error body plus how long to wait.</summary>
+public sealed class DeviceLinkPendingError
+{
+    /// <summary>Always <see cref="AccountErrorCodes.DeviceLinkPending"/>.</summary>
+    public string Error { get; set; } = AccountErrorCodes.DeviceLinkPending;
+
+    /// <summary>The host's wording.</summary>
+    public string Message { get; set; } = string.Empty;
+
+    /// <summary>Seconds to wait before claiming again.</summary>
+    public int Interval { get; set; }
+}
+
+/// <summary>Body of <c>devices/link/finish</c>.</summary>
+public sealed class DeviceLinkFinishRequest
+{
+    /// <summary>The link's id.</summary>
+    public string? LinkId { get; set; }
+
+    /// <summary>The secret from <c>request</c>.</summary>
+    public string? LinkSecret { get; set; }
+
+    /// <summary><c>PublicKeyCredential.toJSON()</c> of the new passkey.</summary>
+    public PasskeyRegistrationResponse? Credential { get; set; }
+
+    /// <summary>A name for the new passkey; the device's name when blank.</summary>
+    public string? Name { get; set; }
 }

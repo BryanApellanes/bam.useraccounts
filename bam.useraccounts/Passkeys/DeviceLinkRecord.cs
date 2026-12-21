@@ -1,0 +1,129 @@
+using Bam.Data.Repositories;
+
+namespace Bam.UserAccounts.Passkeys;
+
+/// <summary>Where a device link is in its life (threeheadz-tracker#77).  A link only moves forward.</summary>
+public enum DeviceLinkState
+{
+    /// <summary>Opened by the new device, waiting for a signed-in person to approve it.</summary>
+    Pending,
+
+    /// <summary>Approved by a user-verified passkey; waiting for the new device to make its passkey.</summary>
+    Approved,
+
+    /// <summary>The new device made its passkey (or tried to): the link is used up.</summary>
+    Consumed,
+
+    /// <summary>A signed-in person said no.</summary>
+    Denied,
+
+    /// <summary>Not approved within its lifetime, or not finished within the claim window.</summary>
+    Expired,
+
+    /// <summary>Too many wrong link secrets.</summary>
+    Locked
+}
+
+/// <summary>
+/// One device link request.  Only hashes of its code and secret are kept, never the values.  Rows
+/// are never deleted, so they are the audit trail of every link, and the account's record of the
+/// devices linked to it.
+/// </summary>
+[Serializable]
+public class DeviceLinkRecord : KeyedAuditRepoData
+{
+    /// <summary>The link's id, given to the new device.</summary>
+    [CompositeKey]
+    public string LinkId { get; set; } = null!;
+
+    /// <summary>SHA-256 of the normalized code (<see cref="DeviceLinkCode.Hash"/>).</summary>
+    public string CodeHash { get; set; } = null!;
+
+    /// <summary>SHA-256 of the link secret only the new device holds.</summary>
+    public string SecretHash { get; set; } = null!;
+
+    /// <summary>The name the new device gave itself, cleaned (<see cref="DeviceLinking.MaxDeviceNameLength"/>).</summary>
+    public string DeviceName { get; set; } = null!;
+
+    /// <summary>The coarse platform the new device named ("Android phone", "Chrome on Windows"), cleaned.</summary>
+    public string Platform { get; set; } = null!;
+
+    /// <summary>The link's state, as its name (<see cref="DeviceLinkState"/>).</summary>
+    public string State { get; set; } = nameof(DeviceLinkState.Pending);
+
+    /// <summary>When the new device asked.</summary>
+    public DateTime RequestedUtc { get; set; }
+
+    /// <summary>When the link stops being approvable.</summary>
+    public DateTime ExpiresUtc { get; set; }
+
+    /// <summary>The handle an approval was begun for, with <see cref="ApprovalCeremonyId"/>.</summary>
+    public string? ApprovalHandle { get; set; }
+
+    /// <summary>The assertion ceremony an approval must complete; one approval attempt at a time.</summary>
+    public string? ApprovalCeremonyId { get; set; }
+
+    /// <summary>The handle that approved the link, from the approver's session.</summary>
+    public string? ApprovedHandle { get; set; }
+
+    /// <summary>When it was approved.</summary>
+    public DateTime? ApprovedUtc { get; set; }
+
+    /// <summary>When an approved link stops being claimable.</summary>
+    public DateTime? ClaimExpiresUtc { get; set; }
+
+    /// <summary>When it was consumed, denied, expired or locked.</summary>
+    public DateTime? EndedUtc { get; set; }
+
+    /// <summary>The passkey the new device made, when it finished.</summary>
+    public string? LinkedCredentialId { get; set; }
+
+    /// <summary>Wrong link secrets presented so far.</summary>
+    public int WrongSecrets { get; set; }
+
+    /// <summary>The state as the enum; an unreadable value reads as <see cref="DeviceLinkState.Expired"/>.</summary>
+    public DeviceLinkState CurrentState()
+    {
+        return Enum.TryParse(State, out DeviceLinkState state) ? state : DeviceLinkState.Expired;
+    }
+
+    /// <summary>A detached copy, so a store's rows are never changed by reference.</summary>
+    public DeviceLinkRecord Copy()
+    {
+        return new DeviceLinkRecord
+        {
+            LinkId = LinkId,
+            CodeHash = CodeHash,
+            SecretHash = SecretHash,
+            DeviceName = DeviceName,
+            Platform = Platform,
+            State = State,
+            RequestedUtc = RequestedUtc,
+            ExpiresUtc = ExpiresUtc,
+            ApprovalHandle = ApprovalHandle,
+            ApprovalCeremonyId = ApprovalCeremonyId,
+            ApprovedHandle = ApprovedHandle,
+            ApprovedUtc = ApprovedUtc,
+            ClaimExpiresUtc = ClaimExpiresUtc,
+            EndedUtc = EndedUtc,
+            LinkedCredentialId = LinkedCredentialId,
+            WrongSecrets = WrongSecrets
+        };
+    }
+
+    /// <summary>Copies the fields a link may change after it is stored onto this row.</summary>
+    /// <param name="changed">The changed row.</param>
+    public void AdvanceFrom(DeviceLinkRecord changed)
+    {
+        ArgumentNullException.ThrowIfNull(changed);
+        State = changed.State;
+        ApprovalHandle = changed.ApprovalHandle;
+        ApprovalCeremonyId = changed.ApprovalCeremonyId;
+        ApprovedHandle = changed.ApprovedHandle;
+        ApprovedUtc = changed.ApprovedUtc;
+        ClaimExpiresUtc = changed.ClaimExpiresUtc;
+        EndedUtc = changed.EndedUtc;
+        LinkedCredentialId = changed.LinkedCredentialId;
+        WrongSecrets = changed.WrongSecrets;
+    }
+}

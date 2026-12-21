@@ -277,6 +277,35 @@ recovery.Settle("person-handle");
 - One recovery waits at a time, and a handover is refused while one waits. Removing the heir cancels it. A key set that moved some other way ends it. A refusal at settle (the proof refuses cleanly, or the heir key is blocklisted or claimed) ends it. A fault never does: a store error while the proof or the registrar verifies, and `KeySetRotationTooSoonException` (bam.protocol#91), leave it waiting for the next request.
 - Begin refuses `HeirTooNew` with the time the heir becomes eligible, plus `NotFound`, `NotKeySet`, `RemovesRequired`, `InvalidHeir`, `NoKeySet`, `RotationUnavailable` and `RecoveryPending`. Complete refuses `RecoveryExpired`, `ProofRefused`, `KeySetChanged`, `HeirGone` and `RecoveryPending`; a refused complete changes nothing.
 
+### Linking another device with a passkey
+
+A browser or app that isn't signed in can get a passkey for an account a person already holds, without sign-up being open (bam.useraccounts#70, threeheadz-tracker#77). The new device shows a short code, the person approves it from a signed-in session with a user-verified passkey, and the new device makes its own passkey for that account and is signed in.
+
+```csharp
+registry.AddDeviceLinking(new DeviceLinkOptions { Enabled = true });   // after AddPasskeys
+IDeviceLinking linking = registry.Get<IDeviceLinking>();
+
+// The new device: show opened.UserCode (XXXX-XXXX); keep LinkId and LinkSecret to itself.
+DeviceLinkOpened opened = linking.Open("Pixel 8", "Android phone");
+// The signed-in person enters the code; sessionKey scopes the wrong-code lockout.
+DeviceLinkPreview preview = linking.Preview(handle, code, sessionKey);
+DeviceLinkApprovalStart start = linking.BeginApproval(handle, code, sessionKey);
+// start.Options goes to navigator.credentials.get() with user verification required.
+DeviceLinkDecision decision = linking.CompleteApproval(handle, start.LinkId, assertion);
+// The new device polls Claim until approved, then registers and finishes.
+DeviceLinkClaim claim = linking.Claim(opened.LinkId, opened.LinkSecret);
+DeviceLinkFinished finished = linking.Finish(opened.LinkId, opened.LinkSecret, registration, "Phone");
+```
+
+- A code lives 10 minutes (`Lifetime`); an approved link must finish within 5 (`ClaimWindow`). The device claims every 5 seconds (`PollInterval`); before approval a claim answers `Pending`.
+- Only SHA-256 hashes of the code and the 32-byte link secret are stored, compared in constant time. Codes use Crockford base32: case, spaces and dashes are ignored, and O, I and L read as 0, 1 and 1.
+- The approval must come from the signed-in person's own passkey, for the ceremony begin started, with user verification. Each begin allows one complete.
+- A wrong secret answers like an unknown link and changes nothing; 5 lock the link. 5 wrong codes lock that session out of linking for 15 minutes (kept in memory, per instance).
+- Finish never signs anyone up. It adds a passkey to the approver's account only, uses the link up even when the registration fails, and tells `IDeviceLinkNotice` (a log warning by default). `LinkedBy(handle)` lists the links a person approved, and `IDeviceLinkRepository.RemoveFor(handle)` removes them for account deletion.
+- Links are kept in `PersistedDeviceLinkRepository` when the registry has an `IRepository`, else in memory.
+- Known limit until bam.useraccounts#23: the pending registration is keyed by handle, so another add-a-passkey for the same person during the claim window makes the device's finish fail closed, using the link up.
+- The web template maps `/account/devices/link/request`, `preview`, `approve/begin`, `approve/complete`, `deny`, `claim` and `finish` only when `AccountSiteOptions.DeviceLinking.Enabled` is set.
+
 ## Known Gaps / Not Yet Implemented
 
 - **`IAuthenticator` interface** -- Contains a `TODO: redesign this concept to align with modern authentication concepts` comment, suggesting a future move toward challenge-based authentication.

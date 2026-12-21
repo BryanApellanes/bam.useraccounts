@@ -67,6 +67,12 @@ public sealed class AccountSiteOptions
     /// <summary>Who may sign up and what a handle looks like.</summary>
     public SignUpPolicy SignUp { get; set; } = new SignUpPolicy();
 
+    /// <summary>
+    /// Device linking (threeheadz-tracker#77): a device that isn't signed in asks to join an account and a
+    /// signed-in person approves it.  Off by default; while off, no link route is mapped.
+    /// </summary>
+    public DeviceLinkOptions DeviceLinking { get; set; } = new DeviceLinkOptions();
+
     /// <summary>Throws <see cref="InvalidOperationException"/> naming the first setting that is not usable.</summary>
     public void Validate()
     {
@@ -95,6 +101,7 @@ public sealed class AccountSiteOptions
         (Cookie ?? throw new InvalidOperationException("AccountSiteOptions.Cookie is required.")).Validate();
         (RateLimits ?? throw new InvalidOperationException("AccountSiteOptions.RateLimits is required.")).Validate();
         (SignUp ?? throw new InvalidOperationException("AccountSiteOptions.SignUp is required.")).Validate();
+        (DeviceLinking ?? throw new InvalidOperationException("AccountSiteOptions.DeviceLinking is required.")).Validate();
     }
 
     private static void RequireLink(string name, string? value)

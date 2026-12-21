@@ -1,0 +1,199 @@
+using System.Security.Claims;
+using Bam.UserAccounts.Passkeys;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+
+namespace Bam.UserAccounts.Web;
+
+/// <summary>
+/// The device-link routes under <c>/account/devices/link/</c> (threeheadz-tracker#77), mapped onto
+/// the account group by <see cref="AccountEndpoints.MapPasskeyAccounts"/> only when
+/// <see cref="AccountSiteOptions.DeviceLinking"/> is enabled, so they inherit its request-header,
+/// Origin and body-size guard.
+/// <list type="bullet">
+/// <item>The new device, not signed in: <c>request</c>, <c>claim</c>, <c>finish</c>, rate-limited as anonymous ceremony routes.</item>
+/// <item>The signed-in person: <c>preview</c> and <c>deny</c> need the session; <c>approve/begin</c> and
+/// <c>approve/complete</c> need it too and share the ceremony routes' rate limit, because each stores a
+/// challenge or runs a ceremony.</item>
+/// </list>
+/// The approving handle always comes from the session cookie, never from a body.
+/// </summary>
+public static class DeviceLinkEndpoints
+{
+    /// <summary>The routes' common path, under <see cref="AccountRoutes.Prefix"/>.</summary>
+    public const string Path = "/devices/link";
+
+    /// <summary>Maps the device-link routes onto the account group.</summary>
+    /// <param name="group">The account group from <see cref="AccountEndpoints.MapPasskeyAccounts"/>.</param>
+    /// <param name="site">The host's options.</param>
+    /// <returns>The group.</returns>
+    public static RouteGroupBuilder MapDeviceLinking(this RouteGroupBuilder group, AccountSiteOptions site)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        ArgumentNullException.ThrowIfNull(site);
+        group.MapPost(Path + "/request", RequestAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        group.MapPost(Path + "/claim", ClaimAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        group.MapPost(Path + "/finish", FinishAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        group.MapPost(Path + "/preview", PreviewAsync).RequireAuthorization(AccountWebRegistration.Policy);
+        group.MapPost(Path + "/deny", DenyAsync).RequireAuthorization(AccountWebRegistration.Policy);
+        group.MapPost(Path + "/approve/begin", BeginApprovalAsync).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        group.MapPost(Path + "/approve/complete", CompleteApprovalAsync).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        return group;
+    }
+
+    /// <summary>What identifies a session for the wrong-code lockout: its handle and the passkey it was opened with.</summary>
+    /// <param name="user">The request's user.</param>
+    public static string SessionKey(ClaimsPrincipal user)
+    {
+        return (AccountPrincipal.Handle(user) ?? string.Empty) + "|" + (AccountPrincipal.CredentialId(user) ?? string.Empty);
+    }
+
+    private static async Task<IResult> RequestAsync(HttpContext context, IDeviceLinking linking, AccountSiteOptions site)
+    {
+        DeviceLinkRequestBody? body = await AccountEndpoints.ReadAsync<DeviceLinkRequestBody>(context.Request);
+        if (body is null)
+        {
+            return AccountEndpoints.BadRequest(site);
+        }
+        DeviceLinkOpened opened = linking.Open(body.DeviceName, body.Platform);
+        if (!opened.Success)
+        {
+            return Refused(opened.Refusal, site, opened.Interval);
+        }
+        return AccountEndpoints.Json(new DeviceLinkOpenedResponse
+        {
+            LinkId = opened.LinkId!,
+            LinkSecret = opened.LinkSecret!,
+            UserCode = opened.UserCode!,
+            VerificationUri = context.Request.Scheme + "://" + context.Request.Host.Value + AccountRoutes.Manage,
+            ExpiresIn = (int)opened.ExpiresIn.TotalSeconds,
+            Interval = (int)opened.Interval.TotalSeconds
+        });
+    }
+
+    private static async Task<IResult> PreviewAsync(HttpContext context, IDeviceLinking linking, AccountSiteOptions site)
+    {
+        DeviceLinkCodeRequest? body = await AccountEndpoints.ReadAsync<DeviceLinkCodeRequest>(context.Request);
+        if (body is null)
+        {
+            return AccountEndpoints.BadRequest(site);
+        }
+        DeviceLinkPreview preview = linking.Preview(AccountPrincipal.Handle(context.User)!, body.Code, SessionKey(context.User));
+        if (!preview.Success)
+        {
+            return Refused(preview.Refusal, site, TimeSpan.Zero);
+        }
+        return AccountEndpoints.Json(new DeviceLinkPreviewResponse
+        {
+            LinkId = preview.LinkId!,
+            DeviceName = preview.DeviceName ?? string.Empty,
+            Platform = preview.Platform ?? string.Empty,
+            RequestedUtc = preview.RequestedUtc,
+            Warning = site.Strings.DeviceLinkWarning
+        });
+    }
+
+    private static async Task<IResult> BeginApprovalAsync(HttpContext context, IDeviceLinking linking, AccountSiteOptions site)
+    {
+        DeviceLinkCodeRequest? body = await AccountEndpoints.ReadAsync<DeviceLinkCodeRequest>(context.Request);
+        if (body is null)
+        {
+            return AccountEndpoints.BadRequest(site);
+        }
+        DeviceLinkApprovalStart start = linking.BeginApproval(AccountPrincipal.Handle(context.User)!, body.Code, SessionKey(context.User));
+        if (!start.Success || start.Options is null)
+        {
+            return Refused(start.Refusal, site, TimeSpan.Zero);
+        }
+        return AccountEndpoints.Json(new DeviceLinkApprovalBeginResponse { LinkId = start.LinkId!, Options = start.Options });
+    }
+
+    private static async Task<IResult> CompleteApprovalAsync(HttpContext context, IDeviceLinking linking, AccountSiteOptions site)
+    {
+        DeviceLinkApprovalCompleteRequest? body = await AccountEndpoints.ReadAsync<DeviceLinkApprovalCompleteRequest>(context.Request);
+        if (body is null || body.Credential is null || string.IsNullOrEmpty(body.LinkId))
+        {
+            return AccountEndpoints.BadRequest(site);
+        }
+        DeviceLinkDecision decision = linking.CompleteApproval(AccountPrincipal.Handle(context.User)!, body.LinkId, body.Credential);
+        if (!decision.Success)
+        {
+            return Refused(decision.Refusal, site, TimeSpan.Zero);
+        }
+        return AccountEndpoints.Json(new DeviceLinkDecisionResponse { LinkId = decision.LinkId!, Outcome = "approved" });
+    }
+
+    private static async Task<IResult> DenyAsync(HttpContext context, IDeviceLinking linking, AccountSiteOptions site)
+    {
+        DeviceLinkIdRequest? body = await AccountEndpoints.ReadAsync<DeviceLinkIdRequest>(context.Request);
+        if (body is null || string.IsNullOrEmpty(body.LinkId))
+        {
+            return AccountEndpoints.BadRequest(site);
+        }
+        DeviceLinkDecision decision = linking.Deny(AccountPrincipal.Handle(context.User)!, body.LinkId);
+        if (!decision.Success)
+        {
+            return Refused(decision.Refusal, site, TimeSpan.Zero);
+        }
+        return AccountEndpoints.Json(new DeviceLinkDecisionResponse { LinkId = decision.LinkId!, Outcome = "denied" });
+    }
+
+    private static async Task<IResult> ClaimAsync(HttpContext context, IDeviceLinking linking, AccountSiteOptions site)
+    {
+        DeviceLinkClaimRequest? body = await AccountEndpoints.ReadAsync<DeviceLinkClaimRequest>(context.Request);
+        if (body is null)
+        {
+            return AccountEndpoints.BadRequest(site);
+        }
+        DeviceLinkClaim claim = linking.Claim(body.LinkId, body.LinkSecret);
+        if (!claim.Success || claim.Options is null)
+        {
+            return Refused(claim.Refusal, site, claim.Interval);
+        }
+        return AccountEndpoints.Json(new DeviceLinkClaimResponse { Options = claim.Options });
+    }
+
+    private static async Task<IResult> FinishAsync(HttpContext context, IDeviceLinking linking, AccountSession session, AccountSiteOptions site)
+    {
+        DeviceLinkFinishRequest? body = await AccountEndpoints.ReadAsync<DeviceLinkFinishRequest>(context.Request);
+        if (body is null || body.Credential is null)
+        {
+            return AccountEndpoints.BadRequest(site);
+        }
+        DeviceLinkFinished finished = linking.Finish(body.LinkId, body.LinkSecret, body.Credential, body.Name);
+        ClaimsPrincipal? principal = AccountPrincipal.From(finished);
+        if (principal is null)
+        {
+            return Refused(finished.Refusal, site, TimeSpan.Zero);
+        }
+        await session.SignInAsync(context, principal);
+        return AccountEndpoints.Json(new SignedInResponse
+        {
+            Handle = AccountPrincipal.Handle(principal)!,
+            DisplayName = AccountPrincipal.DisplayName(principal)!,
+            NextUrl = site.DefaultReturnUrl
+        });
+    }
+
+    private static IResult Refused(DeviceLinkRefusal refusal, AccountSiteOptions site, TimeSpan interval)
+    {
+        AccountStrings strings = site.Strings;
+        if (refusal == DeviceLinkRefusal.Pending)
+        {
+            DeviceLinkPendingError pending = new DeviceLinkPendingError { Message = strings.DeviceLinkPendingMessage, Interval = (int)interval.TotalSeconds };
+            return Results.Content(PasskeyJson.Serialize(pending), "application/json", System.Text.Encoding.UTF8, StatusCodes.Status409Conflict);
+        }
+        return refusal switch
+        {
+            DeviceLinkRefusal.CodeInvalid => AccountEndpoints.Refusal(StatusCodes.Status404NotFound, AccountErrorCodes.DeviceLinkCodeInvalid, strings.DeviceLinkCodeInvalidMessage),
+            DeviceLinkRefusal.Expired => AccountEndpoints.Refusal(StatusCodes.Status410Gone, AccountErrorCodes.DeviceLinkExpired, strings.DeviceLinkExpiredMessage),
+            DeviceLinkRefusal.Denied => AccountEndpoints.Refusal(StatusCodes.Status409Conflict, AccountErrorCodes.DeviceLinkDenied, strings.DeviceLinkDeniedMessage),
+            DeviceLinkRefusal.Locked => AccountEndpoints.Refusal(StatusCodes.Status423Locked, AccountErrorCodes.DeviceLinkLocked, strings.DeviceLinkLockedMessage),
+            DeviceLinkRefusal.Used => AccountEndpoints.Refusal(StatusCodes.Status409Conflict, AccountErrorCodes.DeviceLinkUsed, strings.DeviceLinkUsedMessage),
+            DeviceLinkRefusal.ApprovalRefused => AccountEndpoints.Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.DeviceLinkApprovalRefused, strings.DeviceLinkApprovalFailedMessage),
+            DeviceLinkRefusal.RegistrationFailed => AccountEndpoints.Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.PasskeyNotAdded, strings.DeviceLinkRegistrationFailedMessage),
+            _ => AccountEndpoints.BadRequest(site)
+        };
+    }
+}

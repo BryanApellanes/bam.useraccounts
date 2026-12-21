@@ -216,6 +216,33 @@ public sealed class AccountStrings
     /// <summary>Body of the signed-out page.</summary>
     public string SignedOutMessage { get; set; } = "Come back any time.";
 
+    /// <summary>Shown before approving a device link (threeheadz-tracker#77).</summary>
+    public string DeviceLinkWarning { get; set; } = "Only approve a device you are holding right now. We never send you a code to enter.";
+
+    /// <summary>A device-link code that names no pending link.</summary>
+    public string DeviceLinkCodeInvalidMessage { get; set; } = "That code doesn't match a device waiting to link. Check it and try again.";
+
+    /// <summary>A device link that ran out of time.</summary>
+    public string DeviceLinkExpiredMessage { get; set; } = "That code has expired. Start again on the new device.";
+
+    /// <summary>A device link that was denied.</summary>
+    public string DeviceLinkDeniedMessage { get; set; } = "That device wasn't approved.";
+
+    /// <summary>A locked device link, or a session locked out of linking.</summary>
+    public string DeviceLinkLockedMessage { get; set; } = "Too many wrong tries. Wait 15 minutes, then start again.";
+
+    /// <summary>A device link that was already used.</summary>
+    public string DeviceLinkUsedMessage { get; set; } = "That link was already used. Start again on the new device.";
+
+    /// <summary>A device link that isn't approved yet.</summary>
+    public string DeviceLinkPendingMessage { get; set; } = "Waiting for approval.";
+
+    /// <summary>A device-link approval whose passkey check failed.</summary>
+    public string DeviceLinkApprovalFailedMessage { get; set; } = "The device wasn't approved: your passkey check didn't go through. Try again.";
+
+    /// <summary>A linked device whose passkey didn't register.</summary>
+    public string DeviceLinkRegistrationFailedMessage { get; set; } = "This device's passkey wasn't added. Start again.";
+
     /// <summary>Terms link text.</summary>
     public string TermsLink { get; set; } = "Terms";
 
