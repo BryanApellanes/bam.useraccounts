@@ -51,7 +51,8 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
             because.ItsTrue($"and tells the person where to enter the code ({Around(outcome.SignInOn.Body, "open ")})", outcome.SignInOn.Body.Contains("/account, choose Link a device", StringComparison.Ordinal));
             because.ItsTrue("the manage page has the code entry, approve and deny",
                 outcome.ManageOn.Body.Contains("data-account-action=\"linkpreview\"", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("data-account-action=\"linkapprove\"", StringComparison.Ordinal)
-                && outcome.ManageOn.Body.Contains("data-account-action=\"linkdeny\"", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("data-account-link-preview hidden", StringComparison.Ordinal));
+                && outcome.ManageOn.Body.Contains("data-account-action=\"linkdeny\"", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("data-account-link-preview hidden", StringComparison.Ordinal)
+                && outcome.ManageOn.Body.Contains("data-account-action=\"linktakeback\"", StringComparison.Ordinal));
             because.ItsTrue("and hands the module the host's wording for each refusal code",
                 outcome.ManageOn.Body.Contains("link.DeviceLinkExpired", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("link.DeviceLinkLocked", StringComparison.Ordinal)
                 && outcome.ManageOn.Body.Contains("link.PasskeyNotAdded", StringComparison.Ordinal));
@@ -90,8 +91,11 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
                     });
                     // The phone's session signed in with the phone's passkey.
                     string phoneCredential = host.Get("/account/passkeys", finished.SessionCookie).As<PasskeyListResponse>().Passkeys.First(passkey => passkey.Current).Id;
+                    // Whoever holds the phone renames its passkey to look like one of alice's own (#75 review, C2).
+                    AccountReply renamed = host.Post("/account/passkeys/" + phoneCredential + "/name", new RenameRequest { Name = "Alice's laptop" }, finished.SessionCookie);
                     AccountReply manage = host.Get("/account", session);
-                    return new NoticeOutcome(finished, manage, phoneCredential);
+                    AccountReply phonePage = host.Get("/account", finished.SessionCookie);
+                    return new NoticeOutcome(finished, renamed, manage, phonePage, phoneCredential);
                 }
                 finally
                 {
@@ -104,6 +108,9 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
             because.ItsTrue($"the phone finished linking ({outcome.Finished.Status} {outcome.Finished.ErrorCode})", outcome.Finished.Status == HttpStatusCode.OK);
             because.ItsTrue($"the laptop's manage page names the linked device ({Around(outcome.Manage.Body, "was linked")})",
                 outcome.Manage.Body.Contains("account-linked-notice", StringComparison.Ordinal) && outcome.Manage.Body.Contains("Chrome on Android was linked to your account on", StringComparison.Ordinal));
+            because.ItsTrue($"the phone renamed its passkey ({outcome.Renamed.Status})", outcome.Renamed.Status == HttpStatusCode.OK || outcome.Renamed.Status == HttpStatusCode.NoContent);
+            because.ItsFalse("the notice keeps the name approved, not the new one", outcome.Manage.Body.Contains("Alice&#x27;s laptop was linked", StringComparison.Ordinal) || outcome.Manage.Body.Contains("Alice's laptop was linked", StringComparison.Ordinal));
+            because.ItsFalse($"the phone's own page doesn't warn it about itself ({outcome.PhonePage.Status})", outcome.PhonePage.Body.Contains("account-linked-notice", StringComparison.Ordinal));
             because.ItsTrue("with a button that removes that device's passkey",
                 outcome.Manage.Body.Contains("Not me: remove it", StringComparison.Ordinal)
                 && outcome.Manage.Body.Contains("data-account-credential=\"" + outcome.PhoneCredential + "\"", StringComparison.Ordinal));
@@ -120,5 +127,5 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
 
     private sealed record PagesOutcome(AccountReply SignInOff, AccountReply ManageOff, AccountReply SignInOn, AccountReply ManageOn);
 
-    private sealed record NoticeOutcome(AccountReply Finished, AccountReply Manage, string PhoneCredential);
+    private sealed record NoticeOutcome(AccountReply Finished, AccountReply Renamed, AccountReply Manage, AccountReply PhonePage, string PhoneCredential);
 }

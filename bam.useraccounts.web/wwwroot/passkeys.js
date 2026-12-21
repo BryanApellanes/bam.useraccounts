@@ -348,7 +348,7 @@ async function linkCall(path, body, messages) {
 /** A coarse label for this browser ("Chrome on Windows"), from its user agent. */
 export function deviceLabel(userAgent) {
     const agent = typeof userAgent === "string" ? userAgent : "";
-    const browser = /Edg\//.test(agent) ? "Edge" : /Firefox\//.test(agent) ? "Firefox" : /Chrome\//.test(agent) ? "Chrome" : /Safari\//.test(agent) ? "Safari" : "A browser";
+    const browser = /Edg(iOS|A)?\//.test(agent) ? "Edge" : /(Firefox|FxiOS)\//.test(agent) ? "Firefox" : /(Chrome|CriOS)\//.test(agent) ? "Chrome" : /Safari\//.test(agent) ? "Safari" : "A browser";
     const system = /Android/.test(agent) ? "Android" : /iPhone|iPad|iPod/.test(agent) ? "iOS" : /Windows/.test(agent) ? "Windows" : /Macintosh|Mac OS X/.test(agent) ? "macOS" : /Linux/.test(agent) ? "Linux" : "";
     return system ? browser + " on " + system : browser;
 }
@@ -447,6 +447,18 @@ function fill(template, value) {
 // The code being approved on the manage page: { code, linkId } after a preview.
 let approving = null;
 
+// The link this page approved, which it can still take back until the device finishes: { linkId }.
+let approved = null;
+
+// Device-link refusals that end a link; anything else while waiting (a dropped connection, a 5xx
+// during a deploy) is tried again until the code runs out.
+const finalRefusals = new Set(["DeviceLinkExpired", "DeviceLinkDenied", "DeviceLinkLocked", "DeviceLinkUsed", "DeviceLinkCodeInvalid", "BadRequest"]);
+
+// A server time with no zone is UTC.
+function utc(text) {
+    return typeof text === "string" && !/(Z|[+-]\d\d:?\d\d)$/.test(text) ? Date.parse(text + "Z") : Date.parse(text);
+}
+
 // This device's link on the sign-in page: { shell, linkId, linkSecret, deadline, interval, options, timer, ticker }.
 let link = null;
 
@@ -474,11 +486,6 @@ async function claim(current) {
         return;
     }
     const messages = settingsOf(current.shell).messages;
-    if (Date.now() >= current.deadline) {
-        endLink();
-        status(current.shell, linkWording(messages, "DeviceLinkExpired"), true);
-        return;
-    }
     try {
         const claimed = await claimLink(current.linkId, current.linkSecret, messages);
         if (link !== current) {
@@ -497,13 +504,19 @@ async function claim(current) {
         if (link !== current) {
             return;
         }
-        if (error instanceof AccountError && error.code === "DeviceLinkPending") {
-            claimLater(current, error.interval || current.interval);
-        } else if (error instanceof AccountError && error.code === "RateLimited") {
-            claimLater(current, current.interval * 2);
-        } else {
+        if (error instanceof AccountError && finalRefusals.has(error.code)) {
             endLink();
-            status(current.shell, error instanceof AccountError ? error.message : linkWording(messages, "Failed"), true);
+            status(current.shell, error.message, true);
+        } else if (Date.now() >= current.deadline) {
+            // The server answered "not yet" (or not at all) after the code ran out: it's over.
+            endLink();
+            status(current.shell, linkWording(messages, "DeviceLinkExpired"), true);
+        } else if (error instanceof AccountError && error.code === "DeviceLinkPending") {
+            claimLater(current, error.interval || current.interval);
+        } else {
+            // Rate limited, a dropped connection or a server error: wait longer and ask again.
+            current.misses = (current.misses || 0) + 1;
+            claimLater(current, current.interval * Math.min(2 ** current.misses, 8));
         }
     }
 }
@@ -581,10 +594,12 @@ const actions = {
     async linkpreview(button, shell) {
         approving = null;
         hide(part(shell, "preview"));
+        hide(part(shell, "approved"));
+        approved = null;
         const code = fields(shell, button.dataset.accountForm).code;
         const preview = await previewLink(code);
         const messages = settingsOf(shell).messages;
-        const minutes = Math.floor((Date.now() - Date.parse(preview.requestedUtc)) / 60000);
+        const minutes = Math.floor((Date.now() - utc(preview.requestedUtc)) / 60000);
         const name = preview.deviceName && preview.deviceName !== preview.platform ? preview.deviceName + " (" + preview.platform + ")" : preview.platform || preview.deviceName;
         part(shell, "device").textContent = name;
         part(shell, "asked").textContent = minutes >= 1 ? fill(messages.linkAskedMinutesAgo, minutes) : messages.linkAskedJustNow || "";
@@ -596,10 +611,31 @@ const actions = {
         if (!approving) {
             return;
         }
+        const linkId = approving.linkId;
         await approveLink(approving.code);
         approving = null;
         hide(part(shell, "preview"));
+        // Until the device finishes, the approval can be taken back (#75 review, C1).
+        approved = { linkId };
+        show(part(shell, "approved"));
         status(shell, settingsOf(shell).messages.linkApproved, false);
+    },
+    async linktakeback(button, shell) {
+        if (!approved) {
+            return;
+        }
+        const messages = settingsOf(shell).messages;
+        try {
+            await denyLink(approved.linkId);
+            status(shell, messages.linkTakenBack, false);
+        } catch (error) {
+            if (!(error instanceof AccountError) || error.code !== "DeviceLinkUsed") {
+                throw error;
+            }
+            status(shell, messages.linkTooLate || error.message, true);
+        }
+        approved = null;
+        hide(part(shell, "approved"));
     },
     async linkdeny(button, shell) {
         if (!approving) {
@@ -614,6 +650,7 @@ const actions = {
         endLink();
         hide(part(shell, "joining"));
         hide(part(shell, "finish"));
+        requireSupport();
         const label = deviceLabel(navigator.userAgent);
         const opened = await requestLink(label, label);
         const current = {
@@ -641,7 +678,7 @@ const actions = {
             done = await finishLink(current.linkId, current.linkSecret, current.options, null, settingsOf(shell).messages);
         } catch (error) {
             // A dismissed prompt can be tried again; a refused link is over.
-            if (!(error instanceof AccountError) || (error.code !== "Cancelled" && error.code !== "Unsupported")) {
+            if (!(error instanceof AccountError) || error.code !== "Cancelled") {
                 endLink();
                 hide(part(shell, "finish"));
             }
@@ -655,7 +692,7 @@ const actions = {
 const ceremonies = new Set(["register", "signin", "add", "recover", "linkapprove", "linkfinish"]);
 
 // Actions only the manage page renders: those that change a signed-in account, and pin, which reads one.
-const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery", "pin", "linkpreview", "linkapprove", "linkdeny"]);
+const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery", "pin", "linkpreview", "linkapprove", "linkdeny", "linktakeback"]);
 
 // Actions only the sign-in page renders: a device linking itself.
 const signInActions = new Set(["linkdevice", "linkfinish"]);
@@ -673,7 +710,7 @@ function onManagePage(path) {
 // next to the real one) is refused rather than guessed at.
 function allowed(name) {
     const path = location.pathname || "";
-    if (!onAccountPage(path) || (manageActions.has(name) && !onManagePage(path)) || (signInActions.has(name) && path !== prefix + "/signin")) {
+    if (!onAccountPage(path) || (manageActions.has(name) && !onManagePage(path)) || (signInActions.has(name) && path !== prefix + "/signin" && path !== prefix + "/signin/")) {
         return false;
     }
     return document.querySelectorAll(shellSelector).length === 1;

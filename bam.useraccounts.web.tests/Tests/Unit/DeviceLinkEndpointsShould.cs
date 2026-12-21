@@ -197,6 +197,36 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void PointTheCodeAtTheConfiguredHttpsOrigin()
+    {
+        When.A<AccountHost>("requests links on a plain-http host whose passkey settings name https://accounts.lumberjack.live",
+            () => new AccountHost(site => site.DeviceLinking.Enabled = true, passkeys: options => options.AllowedOrigins.Add("https://accounts.lumberjack.live")),
+            (host) =>
+            {
+                try
+                {
+                    AccountReply proxied = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Phone" }, host: "accounts.lumberjack.live");
+                    AccountReply direct = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Phone" });
+                    return new UriOutcome(proxied.As<DeviceLinkOpenedResponse>().VerificationUri, direct.As<DeviceLinkOpenedResponse>().VerificationUri);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+        .TheTest
+        .ShouldPass<UriOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"behind a proxy that ends TLS, the code points at the configured https origin ({outcome.Proxied})", outcome.Proxied == "https://accounts.lumberjack.live/account");
+            because.ItsTrue($"a host with no configured origin uses the request's own ({outcome.Direct})", outcome.Direct.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && outcome.Direct.EndsWith("/account", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private sealed record UriOutcome(string Proxied, string Direct);
+
     private sealed record FlowOutcome(AccountReply Requested, DeviceLinkOpenedResponse Opened, AccountReply Pending, AccountReply Preview, AccountReply Begun, AccountReply Approved,
         AccountReply Claimed, AccountReply Finished, AccountReply PhoneList, AccountReply Reused);
 

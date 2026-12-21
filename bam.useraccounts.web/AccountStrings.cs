@@ -270,6 +270,15 @@ public sealed class AccountStrings
     /// <summary>Shown after a deny.</summary>
     public string LinkDeviceDeniedMessage { get; set; } = "Denied. That device can't use the code.";
 
+    /// <summary>Takes back an approval before the device finishes.</summary>
+    public string LinkDeviceTakeBack { get; set; } = "Take it back";
+
+    /// <summary>Shown after an approval is taken back.</summary>
+    public string LinkDeviceTakenBackMessage { get; set; } = "Approval taken back. That device can't finish linking.";
+
+    /// <summary>Shown when an approval was taken back too late, after the device finished.</summary>
+    public string LinkDeviceTooLateMessage { get; set; } = "Too late: that device already finished linking. Remove its passkey from your list.";
+
     /// <summary>The manage page's notice for a recently linked device; {0} is its name, {1} the day.</summary>
     public string LinkedDeviceNotice { get; set; } = "{0} was linked to your account on {1}.";
 

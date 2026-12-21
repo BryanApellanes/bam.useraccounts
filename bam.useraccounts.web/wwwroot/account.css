@@ -164,3 +164,7 @@
 [data-account-link-joining][hidden] {
     display: none;
 }
+
+[data-account-link-approved][hidden] {
+    display: none;
+}

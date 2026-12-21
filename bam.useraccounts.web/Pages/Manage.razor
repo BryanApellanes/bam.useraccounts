@@ -122,6 +122,9 @@
                 <PasskeyButton Mode="linkapprove" Label="@Site.Strings.LinkDeviceApprove" />
                 <PasskeyButton Mode="linkdeny" Label="@Site.Strings.LinkDeviceDeny" CssClass="btn-outline-danger" />
             </div>
+            <div class="account-link-approved" data-account-link-approved hidden>
+                <PasskeyButton Mode="linktakeback" Label="@Site.Strings.LinkDeviceTakeBack" CssClass="btn-outline-danger btn-sm" />
+            </div>
         </section>
     }
     <PasskeyButton Mode="signout" Label="@Site.Strings.SignOut" CssClass="btn-link" />
@@ -180,7 +183,9 @@
         _recentlyLinked = RecentlyLinked(handle, DateTime.UtcNow - LinkedNoticeWindow);
     }
 
-    // Devices linked to the account lately whose passkey is still on it, newest first.
+    // Devices linked to the account lately whose passkey is still on it, newest first. The device
+    // this session is on isn't warned about itself, and each is named as it was approved: the
+    // passkey's own name can be changed by whoever holds it (#75 review, C2).
     private IReadOnlyList<LinkedDevice> RecentlyLinked(string handle, DateTime since)
     {
         if (!Site.DeviceLinking.Enabled || Services.GetService(typeof(IDeviceLinking)) is not IDeviceLinking linking)
@@ -191,11 +196,12 @@
         foreach (DeviceLinkRecord record in linking.LinkedBy(handle))
         {
             PasskeyCredentialData? passkey = _passkeys.FirstOrDefault(candidate => string.Equals(candidate.CredentialId, record.LinkedCredentialId, StringComparison.Ordinal));
-            if (passkey is null || record.State != nameof(DeviceLinkState.Consumed) || record.EndedUtc is not DateTime ended || ended < since)
+            if (passkey is null || record.State != nameof(DeviceLinkState.Consumed) || record.EndedUtc is not DateTime ended || ended < since
+                || string.Equals(passkey.CredentialId, _currentCredentialId, StringComparison.Ordinal))
             {
                 continue;
             }
-            linked.Add(new LinkedDevice(passkey.CredentialId, string.IsNullOrWhiteSpace(passkey.Name) ? record.DeviceName : passkey.Name, ended));
+            linked.Add(new LinkedDevice(passkey.CredentialId, record.DeviceName, ended));
         }
         return linked.OrderByDescending(device => device.LinkedUtc).ToList();
     }
