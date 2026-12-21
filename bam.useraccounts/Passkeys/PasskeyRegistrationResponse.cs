@@ -5,7 +5,8 @@ namespace Bam.UserAccounts.Passkeys;
 
 /// <summary>
 /// What the browser returns from <c>navigator.credentials.create()</c>, as
-/// <c>PublicKeyCredential.toJSON()</c> emits it (all binary fields base64url).
+/// <c>PublicKeyCredential.toJSON()</c> emits it (all binary fields base64url), plus the
+/// <see cref="CeremonyId"/> echoed from <see cref="PasskeyCreationOptions"/>.
 /// </summary>
 public sealed record PasskeyRegistrationResponse
 {
@@ -20,6 +21,9 @@ public sealed record PasskeyRegistrationResponse
 
     /// <summary>The authenticator's attestation response.</summary>
     public PasskeyAttestationResponseData Response { get; init; } = null!;
+
+    /// <summary>The ceremony id from the creation options; a registration without it completes nothing.</summary>
+    public string? CeremonyId { get; init; }
 
     /// <summary>Parses the browser JSON.</summary>
     /// <exception cref="WebAuthnFormatException">The JSON is not a registration response.</exception>

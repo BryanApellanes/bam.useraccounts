@@ -182,7 +182,7 @@ export async function register(fields) {
     requireSupport();
     const begun = await call("POST", "/passkey/registration/begin", fields);
     const credential = await prompt(() => navigator.credentials.create({ publicKey: creationOptions(begun.options) }));
-    return call("POST", "/passkey/registration/complete", Object.assign({}, fields, { credential: credentialToJson(credential) }));
+    return call("POST", "/passkey/registration/complete", Object.assign({}, fields, { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential) }));
 }
 
 /**
@@ -202,7 +202,7 @@ export async function addPasskey(name) {
     requireSupport();
     const begun = await call("POST", "/passkey/additional/begin", {});
     const credential = await prompt(() => navigator.credentials.create({ publicKey: creationOptions(begun.options) }));
-    return call("POST", "/passkey/additional/complete", { credential: credentialToJson(credential), name: name || null });
+    return call("POST", "/passkey/additional/complete", { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential), name: name || null });
 }
 
 /** The values that pin one of the signed-in person's passkeys on another site (bam.useraccounts#54). */

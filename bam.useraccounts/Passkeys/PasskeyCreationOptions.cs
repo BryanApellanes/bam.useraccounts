@@ -31,6 +31,12 @@ public sealed record PasskeyCreationOptions
     /// <summary>Credentials already registered for the user, so the authenticator refuses to create a duplicate.</summary>
     public List<PasskeyCredentialDescriptor> ExcludeCredentials { get; init; } = new List<PasskeyCredentialDescriptor>();
 
+    /// <summary>
+    /// Identifies the pending registration; the host must put it on the
+    /// <see cref="PasskeyRegistrationResponse.CeremonyId"/> it posts back (bam.useraccounts#23).
+    /// </summary>
+    public string? CeremonyId { get; init; }
+
     /// <summary>Serializes to the WebAuthn JSON shape.</summary>
     public string ToJson()
     {

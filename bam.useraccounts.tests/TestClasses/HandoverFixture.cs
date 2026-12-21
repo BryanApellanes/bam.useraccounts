@@ -78,7 +78,7 @@ public sealed class HandoverFixture
     public string SignUp(SyntheticAuthenticator authenticator, string handle = Handle)
     {
         PasskeyCreationOptions creation = Ceremony.BeginRegistration(handle, "Jane Doe");
-        PasskeyRegistrationResult result = Ceremony.CompleteRegistration(handle, authenticator.Register(Base64UrlEncoder.Default.Decode(creation.Challenge)));
+        PasskeyRegistrationResult result = Ceremony.CompleteRegistration(handle, authenticator.Register(Base64UrlEncoder.Default.Decode(creation.Challenge)) with { CeremonyId = creation.CeremonyId });
         if (!result.Success || !result.KeySetRegistered)
         {
             throw new InvalidOperationException("sign-up did not register the key set: " + result.Failure);
@@ -90,7 +90,7 @@ public sealed class HandoverFixture
     public string Add(SyntheticAuthenticator authenticator, string handle = Handle)
     {
         PasskeyCreationOptions creation = Ceremony.BeginAdditionalRegistration(handle, "Jane Doe");
-        PasskeyRegistrationResult result = Ceremony.CompleteAdditionalRegistration(handle, authenticator.Register(Base64UrlEncoder.Default.Decode(creation.Challenge)));
+        PasskeyRegistrationResult result = Ceremony.CompleteAdditionalRegistration(handle, authenticator.Register(Base64UrlEncoder.Default.Decode(creation.Challenge)) with { CeremonyId = creation.CeremonyId });
         if (!result.Success)
         {
             throw new InvalidOperationException("adding a passkey failed: " + result.Failure);

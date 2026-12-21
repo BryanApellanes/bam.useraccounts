@@ -29,6 +29,13 @@ namespace Bam.UserAccounts.Passkeys;
 /// adds a passkey to an existing person and must only be reached by a caller the host has already
 /// authenticated as that person.
 /// </para>
+/// <para>
+/// A registration ceremony is keyed by a random ceremony id and the handle, never the handle alone
+/// (bam.useraccounts#23): begin returns the id on <see cref="PasskeyCreationOptions.CeremonyId"/>, and completion
+/// needs it back on <see cref="PasskeyRegistrationResponse.CeremonyId"/>.  A second begin for the same handle
+/// starts a second ceremony and leaves the first one alone, and a completion that names no ceremony, another
+/// ceremony or another handle's ceremony finds no row, so it fails without consuming anyone's ceremony.
+/// </para>
 /// </summary>
 public sealed class PasskeyCeremony : IPasskeyCeremony
 {
@@ -213,13 +220,13 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
             ? Base64UrlEncoder.Default.Decode(existing[0].UserHandle)
             : RandomBytes(32);
         byte[] challenge = RandomBytes(32);
+        string ceremonyId = Base64UrlEncoder.Default.Encode(RandomBytes(16));
         DateTime expiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime);
-        // Sign-up and additional registration keep separate rows: an anonymous sign-up attempt
-        // for a handle can never clobber the pending ceremony of the authenticated person.
-        string challengePrefix = additional ? AdditionalPrefix : RegistrationPrefix;
-        string userHandlePrefix = additional ? AdditionalUserHandlePrefix : UserHandlePrefix;
-        _challenges.Save(new ConfirmationChallenge { PersonHandle = challengePrefix + personHandle, ChallengeBytes = challenge, ExpiresUtc = expiresUtc });
-        _challenges.Save(new ConfirmationChallenge { PersonHandle = userHandlePrefix + personHandle, ChallengeBytes = userHandle, ExpiresUtc = expiresUtc });
+        // Sign-up and additional registration keep separate rows, and every ceremony its own: the key
+        // carries the ceremony id and the handle, so no begin (anonymous or not) for a handle replaces the
+        // pending ceremony of anyone already registering it (bam.useraccounts#23).
+        _challenges.Save(new ConfirmationChallenge { PersonHandle = RegistrationKey(additional ? AdditionalPrefix : RegistrationPrefix, ceremonyId, personHandle), ChallengeBytes = challenge, ExpiresUtc = expiresUtc });
+        _challenges.Save(new ConfirmationChallenge { PersonHandle = RegistrationKey(additional ? AdditionalUserHandlePrefix : UserHandlePrefix, ceremonyId, personHandle), ChallengeBytes = userHandle, ExpiresUtc = expiresUtc });
 
         return new PasskeyCreationOptions
         {
@@ -235,18 +242,31 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
             Timeout = (long)_options.Timeout.TotalMilliseconds,
             Attestation = "none",
             AuthenticatorSelection = new PasskeyAuthenticatorSelection { ResidentKey = _options.ResidentKey, RequireResidentKey = _options.ResidentKey == "required", UserVerification = _options.UserVerification },
-            ExcludeCredentials = existing.Select(Describe).ToList()
+            ExcludeCredentials = existing.Select(Describe).ToList(),
+            CeremonyId = ceremonyId
         };
+    }
+
+    // The ceremony id comes first so the handle (the variable-length part) can't run into it: two different
+    // (ceremony id, handle) pairs never make the same key, since a ceremony id is fixed-length base64url.
+    private static string RegistrationKey(string prefix, string ceremonyId, string personHandle)
+    {
+        return prefix + ceremonyId + ":" + personHandle;
     }
 
     private PasskeyRegistrationResult Complete(string personHandle, PasskeyRegistrationResponse? response, bool additional)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(personHandle);
-        ConfirmationChallenge? challenge = _challenges.Take((additional ? AdditionalPrefix : RegistrationPrefix) + personHandle);
-        ConfirmationChallenge? userHandle = _challenges.Take((additional ? AdditionalUserHandlePrefix : UserHandlePrefix) + personHandle);
+        if (response is null || string.IsNullOrEmpty(response.CeremonyId))
+        {
+            // Nothing is taken: a completion that names no ceremony can't consume anyone's.
+            return RegistrationFailed(personHandle, PasskeyVerificationFailure.NoPendingChallenge, "the registration names no ceremony.");
+        }
+        ConfirmationChallenge? challenge = _challenges.Take(RegistrationKey(additional ? AdditionalPrefix : RegistrationPrefix, response.CeremonyId, personHandle));
+        ConfirmationChallenge? userHandle = _challenges.Take(RegistrationKey(additional ? AdditionalUserHandlePrefix : UserHandlePrefix, response.CeremonyId, personHandle));
         if (challenge is null || userHandle is null)
         {
-            return RegistrationFailed(personHandle, PasskeyVerificationFailure.NoPendingChallenge, "no registration is pending for the handle.");
+            return RegistrationFailed(personHandle, PasskeyVerificationFailure.NoPendingChallenge, "no registration is pending for the ceremony and handle.");
         }
         if (DateTime.UtcNow > challenge.ExpiresUtc)
         {

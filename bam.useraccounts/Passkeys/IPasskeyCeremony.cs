@@ -19,8 +19,9 @@ namespace Bam.UserAccounts.Passkeys;
 public interface IPasskeyCeremony
 {
     /// <summary>
-    /// Sign-up: issues creation options for <paramref name="personHandle"/>, replacing any pending
-    /// registration challenge for that handle.  Safe to expose to anonymous callers: the options
+    /// Sign-up: issues creation options for <paramref name="personHandle"/> and starts a new ceremony,
+    /// named by <see cref="PasskeyCreationOptions.CeremonyId"/>; a ceremony already pending for the handle is left
+    /// alone (bam.useraccounts#23).  Safe to expose to anonymous callers: the options
     /// reveal nothing about whether the handle already exists (a fresh user id, no excluded
     /// credentials); <see cref="CompleteRegistration"/> refuses a handle that is already taken.
     /// </summary>
@@ -30,12 +31,14 @@ public interface IPasskeyCeremony
     PasskeyCreationOptions BeginRegistration(string personHandle, string displayName);
 
     /// <summary>
-    /// Sign-up: verifies a registration response against the pending challenge for the handle,
+    /// Sign-up: verifies a registration response against the ceremony its
+    /// <see cref="PasskeyRegistrationResponse.CeremonyId"/> names, begun for the handle,
     /// stores the credential and registers its public key as the person's key set through
     /// <see cref="Bam.Protocol.Data.IPublicKeySetRegistrar"/>.  Refuses with
     /// <see cref="PasskeyVerificationFailure.HandleAlreadyRegistered"/>, storing nothing, when the
     /// handle already has a passkey or a key set, so an anonymous caller cannot attach a credential
-    /// to an existing person.  The pending challenge is consumed whatever the outcome.
+    /// to an existing person.  The named ceremony is consumed whatever the outcome; a response that names no
+    /// ceremony, or one begun for another handle, consumes nothing.
     /// </summary>
     /// <param name="personHandle">The handle the registration was begun for.</param>
     /// <param name="response">The browser's registration response.</param>
@@ -44,7 +47,8 @@ public interface IPasskeyCeremony
 
     /// <summary>
     /// Adds a passkey to an existing person: issues creation options that reuse the person's user
-    /// id and exclude their registered credentials.  <b>The host must have authenticated the caller
+    /// id and exclude their registered credentials, and starts a new ceremony named by
+    /// <see cref="PasskeyCreationOptions.CeremonyId"/>.  <b>The host must have authenticated the caller
     /// as <paramref name="personHandle"/> before calling this</b>; it is never exposed to anonymous
     /// callers.
     /// </summary>
@@ -54,12 +58,12 @@ public interface IPasskeyCeremony
     PasskeyCreationOptions BeginAdditionalRegistration(string personHandle, string displayName);
 
     /// <summary>
-    /// Adds a passkey to an existing person: verifies the response against the pending challenge
-    /// for the handle and stores the credential.  When the person has no passkey yet (a device-key
+    /// Adds a passkey to an existing person: verifies the response against the ceremony its
+    /// <see cref="PasskeyRegistrationResponse.CeremonyId"/> names, begun for the handle, and stores the credential.  When the person has no passkey yet (a device-key
     /// account) the key is offered to the registrar; an existing key set stands and the passkey is
     /// stored as an additional credential.  <b>The host must have authenticated the caller as
-    /// <paramref name="personHandle"/> before calling this.</b>  The pending challenge is consumed
-    /// whatever the outcome.
+    /// <paramref name="personHandle"/> before calling this.</b>  The named ceremony is consumed whatever the
+    /// outcome; a response that names no ceremony, or one begun for another handle, consumes nothing.
     /// </summary>
     /// <param name="personHandle">The authenticated person's handle.</param>
     /// <param name="response">The browser's registration response.</param>

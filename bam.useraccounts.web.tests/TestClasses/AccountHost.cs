@@ -124,9 +124,11 @@ public sealed class AccountHost : IDisposable
         {
             return begun;
         }
-        byte[] challenge = Base64UrlEncoder.Default.Decode(begun.As<CreationOptionsResponse>().Options.Challenge);
+        CreationOptionsResponse options = begun.As<CreationOptionsResponse>();
+        byte[] challenge = Base64UrlEncoder.Default.Decode(options.Options.Challenge);
         return Post("/account/passkey/registration/complete", new RegistrationCompleteRequest
         {
+            CeremonyId = options.CeremonyId,
             Handle = handle,
             DisplayName = displayName,
             Email = email,

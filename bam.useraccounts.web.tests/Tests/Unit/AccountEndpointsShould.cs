@@ -207,7 +207,7 @@ public class AccountEndpointsShould : UnitTestMenuContainer
 
                     AccountReply begun = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), alice);
                     byte[] challenge = Base64UrlEncoder.Default.Decode(begun.As<CreationOptionsResponse>().Options.Challenge);
-                    AccountReply added = host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { Credential = second.Register(challenge), Name = "  phone  " }, alice);
+                    AccountReply added = host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { CeremonyId = begun.As<CreationOptionsResponse>().CeremonyId, Credential = second.Register(challenge), Name = "  phone  " }, alice);
                     AccountReply renamed = host.Post("/account/passkeys/" + first.CredentialIdBase64Url + "/name", new RenameRequest { Name = "laptop" }, alice);
                     AccountReply bobRenames = host.Post("/account/passkeys/" + first.CredentialIdBase64Url + "/name", new RenameRequest { Name = "mine now" }, bob);
                     AccountReply bobRemoves = host.Delete("/account/passkeys/" + second.CredentialIdBase64Url, bob);
@@ -261,8 +261,9 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                     SyntheticAuthenticator bobs = new SyntheticAuthenticator();
                     string alice = host.SignUp("alice", "Alice Example", first).SessionCookie!;
                     string bob = host.SignUp("bob", "Bob Example", bobs).SessionCookie!;
-                    byte[] challenge = Base64UrlEncoder.Default.Decode(host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), alice).As<CreationOptionsResponse>().Options.Challenge);
-                    host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { Credential = second.Register(challenge), Name = "phone" }, alice);
+                    CreationOptionsResponse adding = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), alice).As<CreationOptionsResponse>();
+                    byte[] challenge = Base64UrlEncoder.Default.Decode(adding.Options.Challenge);
+                    host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { CeremonyId = adding.CeremonyId, Credential = second.Register(challenge), Name = "phone" }, alice);
 
                     AccountReply own = host.Get("/account/passkeys/" + first.CredentialIdBase64Url + "/pin", alice);
                     AccountReply secondPin = host.Get("/account/passkeys/" + second.CredentialIdBase64Url + "/pin", alice);
@@ -337,7 +338,7 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                     string firstSession = host.SignUp("alice", "Alice Example", first).SessionCookie!;
                     AccountReply begun = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), firstSession);
                     byte[] challenge = Base64UrlEncoder.Default.Decode(begun.As<CreationOptionsResponse>().Options.Challenge);
-                    host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { Credential = second.Register(challenge) }, firstSession);
+                    host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { CeremonyId = begun.As<CreationOptionsResponse>().CeremonyId, Credential = second.Register(challenge) }, firstSession);
                     string secondSession = host.SignIn(second, "alice").SessionCookie!;
 
                     // The second session removes the first passkey: the first session's cookie is still held by its browser.
@@ -382,7 +383,7 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                     string session = host.SignUp("alice", "Alice Example", first).SessionCookie!;
                     AccountReply begun = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), session);
                     byte[] challenge = Base64UrlEncoder.Default.Decode(begun.As<CreationOptionsResponse>().Options.Challenge);
-                    host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { Credential = second.Register(challenge) }, session);
+                    host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { CeremonyId = begun.As<CreationOptionsResponse>().CeremonyId, Credential = second.Register(challenge) }, session);
                     AccountReply removed = host.Delete("/account/passkeys/" + first.CredentialIdBase64Url, session);
                     AccountReply after = host.Get("/account/passkeys", session);
                     return new OwnRemovalOutcome(removed, after);
@@ -492,6 +493,47 @@ public class AccountEndpointsShould : UnitTestMenuContainer
         because.ItsTrue($"{what} is refused ({reply.Status} {reply.ErrorCode})", reply.Status == HttpStatusCode.BadRequest && reply.ErrorCode == AccountErrorCodes.SignInFailed);
         because.ItsTrue($"{what} gets the one generic message and no cookie", reply.SessionCookie is null && reply.As<AccountError>().Message == genericMessage);
     }
+
+    [UnitTest]
+    public void KeepASignUpInFlightWhateverElseIsPosted()
+    {
+        When.A<AccountHost>("begins a sign-up, then sees a second begin and a completion with no ceremony id for the same handle before the visitor completes (bam.useraccounts#23)",
+            () => new AccountHost(),
+            (host) =>
+            {
+                try
+                {
+                    SyntheticAuthenticator visitor = new SyntheticAuthenticator();
+                    SyntheticAuthenticator attacker = new SyntheticAuthenticator();
+                    PasskeySignUpRequest carol = new PasskeySignUpRequest { Handle = "carol", DisplayName = "Carol Example" };
+                    CreationOptionsResponse visitors = host.Post("/account/passkey/registration/begin", carol).As<CreationOptionsResponse>();
+                    byte[] challenge = Base64UrlEncoder.Default.Decode(visitors.Options.Challenge);
+                    AccountReply secondBegin = host.Post("/account/passkey/registration/begin", carol);
+                    AccountReply noCeremony = host.Post("/account/passkey/registration/complete",
+                        new RegistrationCompleteRequest { Handle = "carol", DisplayName = "Carol Example", Credential = attacker.Register(challenge) });
+                    AccountReply completed = host.Post("/account/passkey/registration/complete",
+                        new RegistrationCompleteRequest { CeremonyId = visitors.CeremonyId, Handle = "carol", DisplayName = "Carol Example", Credential = visitor.Register(challenge) });
+                    return new InFlightOutcome(visitors.CeremonyId, visitors.Options.CeremonyId, secondBegin.Status == HttpStatusCode.OK ? secondBegin.As<CreationOptionsResponse>().CeremonyId : null,
+                        noCeremony.Status, completed.Status, completed.SessionCookie);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+            .TheTest
+            .ShouldPass<InFlightOutcome>((because, outcome) =>
+            {
+                because.ItsTrue("begin returns a ceremony id, the same one its options carry", !string.IsNullOrEmpty(outcome.CeremonyId) && outcome.CeremonyId == outcome.OptionsCeremonyId);
+                because.ItsTrue("a second begin for the handle gets a different ceremony", !string.IsNullOrEmpty(outcome.SecondCeremonyId) && outcome.SecondCeremonyId != outcome.CeremonyId);
+                because.ItsTrue($"a completion with no ceremony id is refused ({outcome.NoCeremony})", outcome.NoCeremony != HttpStatusCode.OK);
+                because.ItsTrue($"and the visitor's sign-up still completes and signs them in ({outcome.Completed})", outcome.Completed == HttpStatusCode.OK && !string.IsNullOrEmpty(outcome.Cookie));
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    private sealed record InFlightOutcome(string CeremonyId, string? OptionsCeremonyId, string? SecondCeremonyId, HttpStatusCode NoCeremony, HttpStatusCode Completed, string? Cookie);
 
     private sealed record SignUpOutcome(AccountReply Completed, SignedInResponse? SignedIn, AccountReply Listed, PasskeyListResponse? Passkeys, AccountReply Anonymous, AccountReply Again, int RegisteredPersons, string CredentialId);
 
