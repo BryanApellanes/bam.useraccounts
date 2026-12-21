@@ -20,9 +20,10 @@ namespace Bam.UserAccounts.Passkeys;
 /// <para>
 /// State changes run under one lock, so a link finishes once per process.  Across instances the
 /// store's row is the arbiter: <see cref="DeviceLinkRecord.AdvanceFrom"/> only moves a link forward,
-/// and finish registers nothing when its write to Consumed is refused.  (A persisted store reads and
-/// writes without a compare-and-set, so two instances racing in the same instant can still both pass;
-/// only the secret holder could try.)  Links nobody approved are pruned a day after their code expires.  Wrong-code counts per session are kept in memory:
+/// and an ended link takes later writes only from the writer that ended it (its <c>EndToken</c>), so
+/// finish registers nothing and deny reports nothing when another instance ended the link first.
+/// (A persisted store reads and writes without a compare-and-set, so two writes interleaved between
+/// the store's own read and write can still both pass; bam.useraccounts#74 tracks that.)  Links nobody approved are pruned a day after their code expires.  Wrong-code counts per session are kept in memory:
 /// a restart forgets a lockout, which only gives a guesser a fresh five of 2^40.
 /// </para>
 /// </summary>
@@ -243,7 +244,13 @@ public sealed class DeviceLinking : IDeviceLinking
             {
                 return new DeviceLinkDecision { Refusal = state };
             }
-            End(record, DeviceLinkState.Denied);
+            if (!End(record, DeviceLinkState.Denied))
+            {
+                // Another instance ended the link first (consumed or expired it): the deny didn't happen.
+                DeviceLinkRefusal ended = Settle(_links.Find(record.LinkId));
+                Log.Warn("Device link {0}: deny by {1} refused, the link had already ended", record.LinkId, WebAuthnText.Printable(personHandle));
+                return new DeviceLinkDecision { Refusal = ended is DeviceLinkRefusal.None or DeviceLinkRefusal.Pending ? DeviceLinkRefusal.Used : ended };
+            }
             Log.Info("Device link {0} denied by {1}", record.LinkId, WebAuthnText.Printable(personHandle));
             return new DeviceLinkDecision { Refusal = DeviceLinkRefusal.None, LinkId = record.LinkId };
         }
@@ -307,7 +314,10 @@ public sealed class DeviceLinking : IDeviceLinking
         lock (_lock)
         {
             record.LinkedCredentialId = registered.CredentialId;
-            _links.Update(record);
+            if (!_links.Update(record))
+            {
+                Log.Warn("Device link {0}: recording passkey {1} on the link was refused", record.LinkId, WebAuthnText.Printable(registered.CredentialId));
+            }
         }
         // The device names its own passkey, so the name is cleaned like a device name: no control, format or
         // bidi characters to disguise it in the account's list.
@@ -449,6 +459,7 @@ public sealed class DeviceLinking : IDeviceLinking
     {
         record.State = state.ToString();
         record.EndedUtc = Now;
+        record.EndToken = Base64UrlEncoder.Default.Encode(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
         record.ApprovalCeremonyId = null;
         record.ApprovalHandle = null;
         return _links.Update(record);

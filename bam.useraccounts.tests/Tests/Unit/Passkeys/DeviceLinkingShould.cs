@@ -378,13 +378,38 @@ public class DeviceLinkingShould : UnitTestMenuContainer
             DeviceLinkOpened opened = fixture.Linking.Open("Phone", null);
             fixture.Approve(opened.UserCode!, fixture.Approver);
             DeviceLinkClaim claim = fixture.Linking.Claim(opened.LinkId, opened.LinkSecret);
-            RacingRepository racing = new RacingRepository(fixture.Links);
+            RacingRepository racing = new RacingRepository(fixture.Links, DeviceLinkState.Denied);
             DeviceLinking elsewhere = new DeviceLinking(racing, fixture.Passkeys.Ceremony, fixture.Inventory, fixture.Notice, new DeviceLinkCode(), fixture.Options, fixture.Clock);
             int before = fixture.Passkeys.Credentials.FindByHandle(Handle).Count;
             DeviceLinkFinished lost = elsewhere.Finish(opened.LinkId, opened.LinkSecret, new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(claim.Options!.Challenge)), null);
+            // Another instance finished it first: a second Consumed, same state, different end.
+            LinkFixture twice = new LinkFixture();
+            DeviceLinkOpened second = twice.Linking.Open("Phone", null);
+            twice.Approve(second.UserCode!, twice.Approver);
+            DeviceLinkClaim secondClaim = twice.Linking.Claim(second.LinkId, second.LinkSecret);
+            DeviceLinking otherInstance = new DeviceLinking(new RacingRepository(twice.Links, DeviceLinkState.Consumed), twice.Passkeys.Ceremony, twice.Inventory, twice.Notice,
+                new DeviceLinkCode(), twice.Options, twice.Clock);
+            int twiceBefore = twice.Passkeys.Credentials.FindByHandle(Handle).Count;
+            DeviceLinkFinished doubleFinish = otherInstance.Finish(second.LinkId, second.LinkSecret,
+                new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(secondClaim.Options!.Challenge)), null);
+            int doubleAdded = twice.Passkeys.Credentials.FindByHandle(Handle).Count - twiceBefore;
+
+            // A deny whose write loses to a finish elsewhere reports the finish, not success.
+            LinkFixture denyRace = new LinkFixture();
+            DeviceLinkOpened third = denyRace.Linking.Open("Phone", null);
+            denyRace.Approve(third.UserCode!, denyRace.Approver);
+            DeviceLinking denier = new DeviceLinking(new RacingRepository(denyRace.Links, DeviceLinkState.Consumed), denyRace.Passkeys.Ceremony, denyRace.Inventory, denyRace.Notice,
+                new DeviceLinkCode(), denyRace.Options, denyRace.Clock);
+            DeviceLinkDecision lateDeny = denier.Deny(Handle, third.LinkId);
+            DeviceLinkState afterLateDeny = denyRace.StateOf(third);
+
+            DeviceLinkRecord token = new DeviceLinkRecord { LinkId = "t", State = nameof(DeviceLinkState.Consumed), EndToken = "mine" };
+            bool sameEndOtherToken = token.AdvanceFrom(new DeviceLinkRecord { LinkId = "t", State = nameof(DeviceLinkState.Consumed), EndToken = "theirs", LinkedCredentialId = "x" });
+            bool sameEndSameToken = token.AdvanceFrom(new DeviceLinkRecord { LinkId = "t", State = nameof(DeviceLinkState.Consumed), EndToken = "mine", LinkedCredentialId = "x" });
             return new ForwardOutcome(consumedToApproved, secondPasskey, approvedToPending, approvedToConsumed, pendingToDenied, deniedToApproved,
                 links.Find("a")!.CurrentState(), links.Find("a")!.LinkedCredentialId, links.Find("c")!.ApprovedHandle, lost,
-                fixture.Passkeys.Credentials.FindByHandle(Handle).Count - before, fixture.StateOf(opened));
+                fixture.Passkeys.Credentials.FindByHandle(Handle).Count - before, fixture.StateOf(opened), doubleFinish, doubleAdded, lateDeny, afterLateDeny,
+                sameEndOtherToken, sameEndSameToken);
         })
         .TheTest
         .ShouldPass<ForwardOutcome>((because, outcome) =>
@@ -397,6 +422,12 @@ public class DeviceLinkingShould : UnitTestMenuContainer
             because.ItsTrue("refused writes change nothing", outcome.AState == DeviceLinkState.Consumed && outcome.ALinked == "cred-1" && outcome.CApprover is null);
             because.ItsTrue("finish on a link ended elsewhere registers nothing", outcome.Lost.Refusal == DeviceLinkRefusal.Denied && outcome.Added == 0
                 && outcome.LostState == DeviceLinkState.Denied);
+            because.ItsTrue("a second finish of a link finished elsewhere is refused as used and adds no passkey", outcome.DoubleFinish.Refusal == DeviceLinkRefusal.Used
+                && outcome.DoubleAdded == 0);
+            because.ItsTrue("a deny that loses to a finish elsewhere reports it, and the link stays consumed", outcome.LateDeny.Refusal == DeviceLinkRefusal.Used
+                && outcome.AfterLateDeny == DeviceLinkState.Consumed);
+            because.ItsFalse("an ended link refuses a write from another ending", outcome.SameEndOtherToken);
+            because.ItsTrue("and takes one from its own", outcome.SameEndSameToken);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -464,14 +495,18 @@ public class DeviceLinkingShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
-    // Stands in for another instance: it ends the link as Denied just before this instance writes Consumed.
+    // Stands in for another instance: it ends the link itself (with its own end) just before this instance's
+    // first write that ends it.
     private sealed class RacingRepository : IDeviceLinkRepository
     {
         private readonly InMemoryDeviceLinkRepository _inner;
+        private readonly DeviceLinkState _endsAs;
+        private bool _raced;
 
-        public RacingRepository(InMemoryDeviceLinkRepository inner)
+        public RacingRepository(InMemoryDeviceLinkRepository inner, DeviceLinkState endsAs)
         {
             _inner = inner;
+            _endsAs = endsAs;
         }
 
         public void Add(DeviceLinkRecord record) => _inner.Add(record);
@@ -488,10 +523,14 @@ public class DeviceLinkingShould : UnitTestMenuContainer
 
         public bool Update(DeviceLinkRecord record)
         {
-            if (record.CurrentState() == DeviceLinkState.Consumed)
+            if (!_raced && record.CurrentState() is DeviceLinkState.Consumed or DeviceLinkState.Denied)
             {
+                _raced = true;
                 DeviceLinkRecord ended = _inner.Find(record.LinkId)!;
-                ended.State = nameof(DeviceLinkState.Denied);
+                ended.State = _endsAs.ToString();
+                ended.EndedUtc = DateTime.UtcNow;
+                ended.EndToken = "the-other-instance";
+                ended.LinkedCredentialId = _endsAs == DeviceLinkState.Consumed ? "their-passkey" : null;
                 _inner.Update(ended);
             }
             return _inner.Update(record);
@@ -559,7 +598,8 @@ public class DeviceLinkingShould : UnitTestMenuContainer
         DeviceLinkDecision OthersDeny, DeviceLinkState KeptState, DeviceLinkDecision First, DeviceLinkDecision Second, int Notices);
 
     private sealed record ForwardOutcome(bool ConsumedToApproved, bool SecondPasskey, bool ApprovedToPending, bool ApprovedToConsumed, bool PendingToDenied, bool DeniedToApproved,
-        DeviceLinkState AState, string? ALinked, string? CApprover, DeviceLinkFinished Lost, int Added, DeviceLinkState LostState);
+        DeviceLinkState AState, string? ALinked, string? CApprover, DeviceLinkFinished Lost, int Added, DeviceLinkState LostState, DeviceLinkFinished DoubleFinish,
+        int DoubleAdded, DeviceLinkDecision LateDeny, DeviceLinkState AfterLateDeny, bool SameEndOtherToken, bool SameEndSameToken);
 
     private sealed record PruneOutcome(bool KeptWithinADay, bool AbandonedGone, bool DeniedGone, bool LinkedKept, bool LaterKept, int LinkedCount);
 

@@ -78,6 +78,12 @@ public class DeviceLinkRecord : KeyedAuditRepoData
     /// <summary>The passkey the new device made, when it finished.</summary>
     public string? LinkedCredentialId { get; set; }
 
+    /// <summary>
+    /// A random token written with the link's end.  Only the writer that ended the link holds it, so a
+    /// second end from another instance (a second Consumed included) is refused before it registers anything.
+    /// </summary>
+    public string? EndToken { get; set; }
+
     /// <summary>Wrong link secrets presented so far.</summary>
     public int WrongSecrets { get; set; }
 
@@ -107,6 +113,7 @@ public class DeviceLinkRecord : KeyedAuditRepoData
             ClaimExpiresUtc = ClaimExpiresUtc,
             EndedUtc = EndedUtc,
             LinkedCredentialId = LinkedCredentialId,
+            EndToken = EndToken,
             WrongSecrets = WrongSecrets
         };
     }
@@ -138,6 +145,11 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         {
             return false;
         }
+        // An ended link takes later writes only from the writer that ended it: same state is not enough.
+        if (ended && !string.Equals(EndToken, changed.EndToken, StringComparison.Ordinal))
+        {
+            return false;
+        }
         if (!string.IsNullOrEmpty(LinkedCredentialId) && !string.Equals(LinkedCredentialId, changed.LinkedCredentialId, StringComparison.Ordinal))
         {
             return false;
@@ -150,6 +162,7 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         ClaimExpiresUtc = changed.ClaimExpiresUtc;
         EndedUtc = changed.EndedUtc;
         LinkedCredentialId = changed.LinkedCredentialId;
+        EndToken = changed.EndToken;
         WrongSecrets = changed.WrongSecrets;
         return true;
     }
