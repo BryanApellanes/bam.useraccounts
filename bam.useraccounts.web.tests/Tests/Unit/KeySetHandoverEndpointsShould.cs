@@ -193,7 +193,7 @@ public class KeySetHandoverEndpointsShould : UnitTestMenuContainer
     {
         AccountReply begun = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), session);
         byte[] challenge = Base64UrlEncoder.Default.Decode(begun.As<CreationOptionsResponse>().Options.Challenge);
-        AccountReply added = host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { Credential = authenticator.Register(challenge) }, session);
+        AccountReply added = host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { CeremonyId = begun.As<CreationOptionsResponse>().CeremonyId, Credential = authenticator.Register(challenge) }, session);
         if (added.Status != HttpStatusCode.OK)
         {
             throw new InvalidOperationException("adding a passkey failed: " + added.Body);

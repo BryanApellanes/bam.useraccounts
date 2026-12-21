@@ -149,7 +149,7 @@ public static class AccountEndpoints
         {
             return SignUpRefused(begun.Refusal, site);
         }
-        return Json(new CreationOptionsResponse { Options = begun.Options });
+        return Json(new CreationOptionsResponse { Options = begun.Options, CeremonyId = begun.Options.CeremonyId ?? string.Empty });
     }
 
     private static async Task<IResult> CompleteRegistrationAsync(HttpContext context, IPasskeySignUp signUp, AccountSession session, AccountSiteOptions site)
@@ -160,7 +160,7 @@ public static class AccountEndpoints
             return BadRequest(site);
         }
         PasskeySignUpRequest request = new PasskeySignUpRequest { Handle = body.Handle, DisplayName = body.DisplayName, Email = body.Email, InviteCode = body.InviteCode };
-        PasskeySignUpResult result = signUp.Complete(request, body.Credential);
+        PasskeySignUpResult result = signUp.Complete(request, WithCeremony(body.Credential, body.CeremonyId));
         ClaimsPrincipal? principal = AccountPrincipal.From(result);
         if (principal is null)
         {
@@ -241,11 +241,17 @@ public static class AccountEndpoints
         });
     }
 
+    // The body's ceremony id wins; a client that put it on the credential instead (as assertion/complete allows) still works.
+    private static PasskeyRegistrationResponse WithCeremony(PasskeyRegistrationResponse credential, string? ceremonyId)
+    {
+        return credential with { CeremonyId = string.IsNullOrEmpty(ceremonyId) ? credential.CeremonyId : ceremonyId };
+    }
+
     private static IResult BeginAdditional(HttpContext context, IPasskeyCeremony ceremony)
     {
         string handle = AccountPrincipal.Handle(context.User)!;
         PasskeyCreationOptions options = ceremony.BeginAdditionalRegistration(handle, AccountPrincipal.DisplayName(context.User) ?? handle);
-        return Json(new CreationOptionsResponse { Options = options });
+        return Json(new CreationOptionsResponse { Options = options, CeremonyId = options.CeremonyId ?? string.Empty });
     }
 
     private static async Task<IResult> CompleteAdditionalAsync(HttpContext context, IPasskeyCeremony ceremony, IPasskeyInventory inventory, AccountSiteOptions site)
@@ -256,7 +262,7 @@ public static class AccountEndpoints
             return BadRequest(site);
         }
         string handle = AccountPrincipal.Handle(context.User)!;
-        PasskeyRegistrationResult result = ceremony.CompleteAdditionalRegistration(handle, body.Credential);
+        PasskeyRegistrationResult result = ceremony.CompleteAdditionalRegistration(handle, WithCeremony(body.Credential, body.CeremonyId));
         if (!result.Success || string.IsNullOrEmpty(result.CredentialId))
         {
             return Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.PasskeyNotAdded, site.Strings.ActionFailedMessage);

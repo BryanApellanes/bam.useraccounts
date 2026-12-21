@@ -75,6 +75,12 @@ public class DeviceLinkRecord : KeyedAuditRepoData
     /// <summary>When it was consumed, denied, expired or locked.</summary>
     public DateTime? EndedUtc { get; set; }
 
+    /// <summary>
+    /// The registration ceremony the latest claim began for the new device (bam.useraccounts#23).  Finish completes
+    /// exactly this ceremony, whatever the device sends, so another add-a-passkey for the person can't disturb it.
+    /// </summary>
+    public string? RegistrationCeremonyId { get; set; }
+
     /// <summary>The passkey the new device made, when it finished.</summary>
     public string? LinkedCredentialId { get; set; }
 
@@ -112,6 +118,7 @@ public class DeviceLinkRecord : KeyedAuditRepoData
             ApprovedUtc = ApprovedUtc,
             ClaimExpiresUtc = ClaimExpiresUtc,
             EndedUtc = EndedUtc,
+            RegistrationCeremonyId = RegistrationCeremonyId,
             LinkedCredentialId = LinkedCredentialId,
             EndToken = EndToken,
             WrongSecrets = WrongSecrets
@@ -129,8 +136,8 @@ public class DeviceLinkRecord : KeyedAuditRepoData
 
     /// <summary>
     /// Copies the fields a link may change after it is stored onto this row, forward only: an ended link
-    /// (Consumed, Denied, Expired, Locked) keeps its state, an approved one never goes back to pending, and
-    /// the linked passkey is set once.  A stale copy from another instance therefore can't move the row back
+    /// (Consumed, Denied, Expired, Locked) keeps its state, an approved one never goes back to pending,
+    /// the linked passkey is set once, and a recorded registration ceremony is never cleared.  A stale copy from another instance therefore can't move the row back
     /// or link a second passkey.
     /// </summary>
     /// <param name="changed">The changed row.</param>
@@ -161,6 +168,12 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         ApprovedUtc = changed.ApprovedUtc;
         ClaimExpiresUtc = changed.ClaimExpiresUtc;
         EndedUtc = changed.EndedUtc;
+        // Set by a claim, moved on only by a later claim: a stale copy from before the claim (another instance's
+        // wrong-secret count, say) can't clear it and leave finish with no ceremony to complete.
+        if (!string.IsNullOrEmpty(changed.RegistrationCeremonyId))
+        {
+            RegistrationCeremonyId = changed.RegistrationCeremonyId;
+        }
         LinkedCredentialId = changed.LinkedCredentialId;
         EndToken = changed.EndToken;
         WrongSecrets = changed.WrongSecrets;

@@ -29,7 +29,7 @@ public class PasskeySignUpShould : UnitTestMenuContainer
             PasskeySignUpRequest request = Request("  Jane-Doe ", "Jane Q Doe", " jane@example.com ");
             PasskeySignUpBeginResult begun = fixture.SignUp.Begin(request);
             byte[] challenge = Base64UrlEncoder.Default.Decode(begun.Options!.Challenge);
-            PasskeySignUpResult result = fixture.SignUp.Complete(request, authenticator.Register(challenge));
+            PasskeySignUpResult result = fixture.SignUp.Complete(request, authenticator.Register(challenge) with { CeremonyId = begun.Options.CeremonyId });
             authenticator.SignCount = 2;
             PasskeySignInResult signIn = fixture.Passkeys.SignIn(authenticator, "jane-doe");
             return new SignUpOutcome(fixture, begun, result, authenticator.CredentialIdBase64Url, signIn);
@@ -76,7 +76,7 @@ public class PasskeySignUpShould : UnitTestMenuContainer
             PasskeySignUpRequest swapped = Request("john-doe", "John Doe", invite: "second-code");
             PasskeySignUpBeginResult begunInvited = fixture.SignUp.Begin(swapped);
             swapped.InviteCode = "guess";
-            PasskeySignUpResult completeWithoutInvite = fixture.SignUp.Complete(swapped, new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(begunInvited.Options!.Challenge)));
+            PasskeySignUpResult completeWithoutInvite = fixture.SignUp.Complete(swapped, new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(begunInvited.Options!.Challenge)) with { CeremonyId = begunInvited.Options.CeremonyId });
             return new PolicyOutcome(fixture, closed, closedLeftAChallenge, closedComplete, noCode, wrongCode, uninvitedLeftAChallenge, invited, completeWithoutInvite);
         })
         .TheTest
@@ -206,7 +206,7 @@ public class PasskeySignUpShould : UnitTestMenuContainer
             HandleAvailability notChecked = fixture.SignUp.CheckHandle("has-passkey");
             PasskeySignUpRequest again = Request("has-passkey");
             PasskeySignUpBeginResult silentBegin = fixture.SignUp.Begin(again);
-            PasskeySignUpResult silentComplete = fixture.SignUp.Complete(again, new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(silentBegin.Options!.Challenge)));
+            PasskeySignUpResult silentComplete = fixture.SignUp.Complete(again, new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(silentBegin.Options!.Challenge)) with { CeremonyId = silentBegin.Options.CeremonyId });
             PasskeySignUpResult personComplete = fixture.Run(Request("device-person"), new SyntheticAuthenticator());
             return new AvailabilityOutcome(fixture, free, passkey, person, invalid, takenBegin, takenLeftAChallenge, notChecked, silentBegin, silentComplete, personComplete);
         })

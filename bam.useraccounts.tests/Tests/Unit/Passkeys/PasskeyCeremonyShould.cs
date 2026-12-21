@@ -53,9 +53,9 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             authenticator.BackupEligible = true;
             PasskeyCreationOptions creation = fixture.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Jane Doe");
             byte[] challenge = Base64UrlEncoder.Default.Decode(creation.Challenge);
-            PasskeyRegistrationResult result = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(challenge));
+            PasskeyRegistrationResult result = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(challenge) with { CeremonyId = creation.CeremonyId });
             PasskeyCredentialData? stored = fixture.Credentials.FindByCredentialId(authenticator.CredentialIdBase64Url);
-            PasskeyRegistrationResult again = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(challenge));
+            PasskeyRegistrationResult again = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(challenge) with { CeremonyId = creation.CeremonyId });
             return new RegistrationOutcome(fixture, authenticator, creation, result, stored, again);
         })
         .TheTest
@@ -96,13 +96,13 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
 
             // Anonymous sign-up against the existing handle: options reveal nothing, completion refuses.
             PasskeyCreationOptions signUpAgain = fixture.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Jane Doe");
-            PasskeyRegistrationResult intrusion = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, intruder.Register(Base64UrlEncoder.Default.Decode(signUpAgain.Challenge)));
+            PasskeyRegistrationResult intrusion = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, intruder.Register(Base64UrlEncoder.Default.Decode(signUpAgain.Challenge)) with { CeremonyId = signUpAgain.CeremonyId });
             bool intruderStored = fixture.Credentials.FindByCredentialId(intruder.CredentialIdBase64Url) is not null;
             int registrarCallsAfterIntrusion = fixture.Registered.Count;
 
             // The authenticated path adds the passkey.
             PasskeyCreationOptions creation = fixture.Ceremony.BeginAdditionalRegistration(PasskeyFixture.Handle, "Jane Doe");
-            PasskeyRegistrationResult secondResult = fixture.Ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, second.Register(Base64UrlEncoder.Default.Decode(creation.Challenge)));
+            PasskeyRegistrationResult secondResult = fixture.Ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, second.Register(Base64UrlEncoder.Default.Decode(creation.Challenge)) with { CeremonyId = creation.CeremonyId });
             return new SecondOutcome(fixture, first, firstResult, userHandle, signUpAgain, intrusion, intruderStored, registrarCallsAfterIntrusion, creation, secondResult);
         })
         .TheTest
@@ -183,9 +183,9 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             SyntheticAuthenticator authenticator = new SyntheticAuthenticator();
             PasskeyRegistrationResult noPending = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)));
 
-            fixture.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Jane Doe");
-            PasskeyRegistrationResult wrongChallenge = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)));
-            PasskeyRegistrationResult consumed = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)));
+            PasskeyCreationOptions pending = fixture.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Jane Doe");
+            PasskeyRegistrationResult wrongChallenge = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = pending.CeremonyId });
+            PasskeyRegistrationResult consumed = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = pending.CeremonyId });
 
             PasskeyFixture expiring = new PasskeyFixture(new PasskeyOptions
             {
@@ -193,7 +193,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             });
             PasskeyCreationOptions expiringCreation = expiring.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Jane Doe");
             Thread.Sleep(30);
-            PasskeyRegistrationResult expired = expiring.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(Base64UrlEncoder.Default.Decode(expiringCreation.Challenge)));
+            PasskeyRegistrationResult expired = expiring.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(Base64UrlEncoder.Default.Decode(expiringCreation.Challenge)) with { CeremonyId = expiringCreation.CeremonyId });
 
             fixture.RegistrarThrows = new PublicKeySetConflictException(PasskeyFixture.Handle);
             PasskeyRegistrationResult conflict = fixture.Register(authenticator);
@@ -310,8 +310,8 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             PasskeyCreationOptions adding = fixture.Ceremony.BeginAdditionalRegistration(PasskeyFixture.Handle, "Jane Doe");
             SyntheticAuthenticator intruder = new SyntheticAuthenticator();
             PasskeyCreationOptions intruding = fixture.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Mallory");
-            PasskeyRegistrationResult added = fixture.Ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, second.Register(Base64UrlEncoder.Default.Decode(adding.Challenge)));
-            PasskeyRegistrationResult intrusion = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, intruder.Register(Base64UrlEncoder.Default.Decode(intruding.Challenge)));
+            PasskeyRegistrationResult added = fixture.Ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, second.Register(Base64UrlEncoder.Default.Decode(adding.Challenge)) with { CeremonyId = adding.CeremonyId });
+            PasskeyRegistrationResult intrusion = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, intruder.Register(Base64UrlEncoder.Default.Decode(intruding.Challenge)) with { CeremonyId = intruding.CeremonyId });
             return new ApartOutcome(added, intrusion, fixture.Credentials.FindByHandle(PasskeyFixture.Handle).Count);
         })
         .TheTest
@@ -320,6 +320,49 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             because.ItsTrue("the authenticated ceremony completes despite the sign-up attempt", outcome.Added.Success && !outcome.Added.KeySetRegistered, outcome.Added.Message);
             because.ItsTrue("the sign-up attempt is still refused", !outcome.Intrusion.Success && outcome.Intrusion.Failure == PasskeyVerificationFailure.HandleAlreadyRegistered);
             because.ItsTrue("the person has exactly two credentials", outcome.CredentialCount == 2);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepEachRegistrationCeremonyToItself()
+    {
+        After.Setup(reg => reg.Set(new PasskeyFixture()))
+        .When<PasskeyFixture>("sees a second begin, a completion naming no ceremony, one naming the ceremony under another handle and a junk one, all while a sign-up is in flight (bam.useraccounts#23)", (fixture, reg) =>
+        {
+            SyntheticAuthenticator visitor = new SyntheticAuthenticator();
+            SyntheticAuthenticator attacker = new SyntheticAuthenticator();
+            PasskeyCreationOptions visitors = fixture.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Jane Doe");
+            PasskeyCreationOptions second = fixture.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Mallory");
+            byte[] visitorsChallenge = Base64UrlEncoder.Default.Decode(visitors.Challenge);
+            PasskeyRegistrationResult noCeremony = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, attacker.Register(visitorsChallenge));
+            PasskeyRegistrationResult malformed = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, attacker.Register(visitorsChallenge) with { CeremonyId = visitors.CeremonyId + ":x" });
+            fixture.Ceremony.BeginRegistration("mallory", "Mallory");
+            PasskeyRegistrationResult otherHandle = fixture.Ceremony.CompleteRegistration("mallory", attacker.Register(visitorsChallenge) with { CeremonyId = visitors.CeremonyId });
+            PasskeyRegistrationResult junk = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, attacker.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = second.CeremonyId });
+            PasskeyRegistrationResult signedUp = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, visitor.Register(visitorsChallenge) with { CeremonyId = visitors.CeremonyId });
+
+            SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+            SyntheticAuthenticator phone = new SyntheticAuthenticator();
+            PasskeyCreationOptions addLaptop = fixture.Ceremony.BeginAdditionalRegistration(PasskeyFixture.Handle, "Jane Doe");
+            PasskeyCreationOptions addPhone = fixture.Ceremony.BeginAdditionalRegistration(PasskeyFixture.Handle, "Jane Doe");
+            PasskeyRegistrationResult phoneAdded = fixture.Ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, phone.Register(Base64UrlEncoder.Default.Decode(addPhone.Challenge)) with { CeremonyId = addPhone.CeremonyId });
+            PasskeyRegistrationResult laptopAdded = fixture.Ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, laptop.Register(Base64UrlEncoder.Default.Decode(addLaptop.Challenge)) with { CeremonyId = addLaptop.CeremonyId });
+            return new CeremonyOutcome(visitors.CeremonyId, second.CeremonyId, noCeremony, malformed, otherHandle, junk, signedUp, phoneAdded, laptopAdded,
+                fixture.Credentials.FindByHandle(PasskeyFixture.Handle).Count, fixture.Credentials.FindByCredentialId(attacker.CredentialIdBase64Url) is not null);
+        })
+        .TheTest
+        .ShouldPass<CeremonyOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("each begin names its own ceremony", !string.IsNullOrEmpty(outcome.FirstId) && !string.IsNullOrEmpty(outcome.SecondId) && outcome.FirstId != outcome.SecondId);
+            because.ItsTrue("a completion naming no ceremony fails", !outcome.NoCeremony.Success && outcome.NoCeremony.Failure == PasskeyVerificationFailure.NoPendingChallenge);
+            because.ItsTrue("so does one naming an id no begin could issue", !outcome.Malformed.Success && outcome.Malformed.Failure == PasskeyVerificationFailure.NoPendingChallenge);
+            because.ItsTrue("one naming the visitor's ceremony under another handle finds nothing", !outcome.OtherHandle.Success && outcome.OtherHandle.Failure == PasskeyVerificationFailure.NoPendingChallenge);
+            because.ItsTrue("a junk completion of the second ceremony fails", !outcome.Junk.Success);
+            because.ItsTrue("and none of them disturbed the visitor's ceremony: the sign-up completes", outcome.SignedUp.Success, outcome.SignedUp.Message);
+            because.ItsTrue("two add-a-passkey ceremonies for one person both complete, in either order", outcome.PhoneAdded.Success && outcome.LaptopAdded.Success);
+            because.ItsTrue($"the person has three passkeys and the attacker's is stored nowhere ({outcome.CredentialCount})", outcome.CredentialCount == 3 && !outcome.AttackerStored);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -871,6 +914,10 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
         PasskeySignInResult Orphaned, bool OrphanedChallengeConsumed);
     private sealed record RegistrarOutcome(PasskeyRegistrationResult Successor, bool SuccessorStored, Exception? Fault, bool FaultStored, int RegistrarCallsAfterFault,
         Exception? SaveFault, int RegistrarCallsAfterSaveFault, PasskeyRegistrationResult AfterFaults);
+    private sealed record CeremonyOutcome(string? FirstId, string? SecondId, PasskeyRegistrationResult NoCeremony, PasskeyRegistrationResult Malformed, PasskeyRegistrationResult OtherHandle,
+        PasskeyRegistrationResult Junk, PasskeyRegistrationResult SignedUp, PasskeyRegistrationResult PhoneAdded, PasskeyRegistrationResult LaptopAdded,
+        int CredentialCount, bool AttackerStored);
+
     private sealed record ApartOutcome(PasskeyRegistrationResult Added, PasskeyRegistrationResult Intrusion, int CredentialCount);
     private sealed record FailureOutcome(PasskeyRegistrationResult NoPending, PasskeyRegistrationResult WrongChallenge, PasskeyRegistrationResult Consumed, PasskeyRegistrationResult Expired,
         PasskeyRegistrationResult Conflict, bool StoredDespiteConflict, PasskeyRegistrationResult DeviceKeyPersonAddsPasskey, PasskeyCredentialData? StoredBesideKeySet, PasskeyRegistrationResult Duplicate,

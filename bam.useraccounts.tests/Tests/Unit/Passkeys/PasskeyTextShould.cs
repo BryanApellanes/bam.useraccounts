@@ -75,7 +75,7 @@ public class PasskeyTextShould : UnitTestMenuContainer
                 SyntheticAuthenticator authenticator = new SyntheticAuthenticator();
                 PasskeyCreationOptions creation = fixture.Ceremony.BeginRegistration(hostileHandle, "Jane");
                 byte[] challenge = Base64UrlEncoder.Default.Decode(creation.Challenge);
-                PasskeyRegistrationResult registration = fixture.Ceremony.CompleteRegistration(hostileHandle, authenticator.Register(challenge, origin: "https://evil.example\\r\\n" + Forged + "-ORIGIN" + new string('C', 20000)));
+                PasskeyRegistrationResult registration = fixture.Ceremony.CompleteRegistration(hostileHandle, authenticator.Register(challenge, origin: "https://evil.example\\r\\n" + Forged + "-ORIGIN" + new string('C', 20000)) with { CeremonyId = creation.CeremonyId });
 
                 PasskeyRequestOptions request = fixture.Ceremony.BeginAssertion(null);
                 byte[] assertionChallenge = Base64UrlEncoder.Default.Decode(request.Challenge);
@@ -86,7 +86,7 @@ public class PasskeyTextShould : UnitTestMenuContainer
                 byte[] longChallenge = Base64UrlEncoder.Default.Decode(longCreation.Challenge);
                 byte[] longClientData = System.Text.Encoding.UTF8.GetBytes("{\"" + new string('p', 3000) + "\":x}");
                 PasskeyVerification longVerification = new PasskeyRegistrationVerifier(fixture.Options).Verify(authenticator.Register(longChallenge, clientData: longClientData), longChallenge);
-                fixture.Ceremony.CompleteRegistration("long-detail", authenticator.Register(longChallenge, clientData: longClientData));
+                fixture.Ceremony.CompleteRegistration("long-detail", authenticator.Register(longChallenge, clientData: longClientData) with { CeremonyId = longCreation.CeremonyId });
 
                 // The same long parser message through the challenge verifier, which returns it to the host.
                 byte[] longAssertion = System.Text.Encoding.UTF8.GetBytes("{\"" + new string('p', 3000) + "\":x}");

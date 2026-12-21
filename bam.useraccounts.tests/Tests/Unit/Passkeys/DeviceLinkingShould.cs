@@ -67,6 +67,59 @@ public class DeviceLinkingShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void FinishTheClaimsOwnCeremonyWhateverElseRegisters()
+    {
+        When.A<LinkFixture>("claims an approved link, then the person starts adding a passkey of their own, and the device finishes naming that other ceremony (bam.useraccounts#23)", new LinkFixture(), (fixture) =>
+        {
+            DeviceLinkOpened opened = fixture.Linking.Open("Pixel 8", "Android phone");
+            fixture.Approve(opened.UserCode!, fixture.Approver);
+            DeviceLinkClaim claim = fixture.Linking.Claim(opened.LinkId, opened.LinkSecret);
+            string? recorded = fixture.Links.Find(opened.LinkId!)!.RegistrationCeremonyId;
+            PasskeyCreationOptions own = fixture.Passkeys.Ceremony.BeginAdditionalRegistration(Handle, "Jane Doe");
+            SyntheticAuthenticator phone = new SyntheticAuthenticator();
+            DeviceLinkFinished finished = fixture.Linking.Finish(opened.LinkId, opened.LinkSecret,
+                phone.Register(Base64UrlEncoder.Default.Decode(claim.Options!.Challenge)) with { CeremonyId = own.CeremonyId }, null);
+            SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+            PasskeyRegistrationResult ownAdded = fixture.Passkeys.Ceremony.CompleteAdditionalRegistration(Handle,
+                laptop.Register(Base64UrlEncoder.Default.Decode(own.Challenge)) with { CeremonyId = own.CeremonyId });
+            return new OwnCeremonyOutcome(claim.Options.CeremonyId, recorded, own.CeremonyId, finished, ownAdded);
+        })
+        .TheTest
+        .ShouldPass<OwnCeremonyOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the link records the ceremony its claim began", !string.IsNullOrEmpty(outcome.ClaimCeremonyId) && outcome.RecordedCeremonyId == outcome.ClaimCeremonyId);
+            because.ItsTrue("the person's own add-a-passkey is a different ceremony", outcome.OwnCeremonyId != outcome.ClaimCeremonyId);
+            because.ItsTrue($"the device's passkey is added from the claim's ceremony, whatever ceremony it names ({outcome.Finished.Refusal})", outcome.Finished.Success);
+            because.ItsTrue("and the person's own ceremony still completes", outcome.OwnAdded.Success, outcome.OwnAdded.Message);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepAClaimsCeremonyAgainstAStaleCopy()
+    {
+        When.A<string>("writes a copy from before the claim, then one from a later claim, over a claimed link", "record", (_) =>
+        {
+            DeviceLinkRecord stored = new DeviceLinkRecord { LinkId = "r", State = nameof(DeviceLinkState.Approved), RegistrationCeremonyId = "claimed" };
+            bool staleTaken = stored.AdvanceFrom(new DeviceLinkRecord { LinkId = "r", State = nameof(DeviceLinkState.Approved), WrongSecrets = 1 });
+            string? afterStale = stored.RegistrationCeremonyId;
+            int wrongSecrets = stored.WrongSecrets;
+            bool laterTaken = stored.AdvanceFrom(new DeviceLinkRecord { LinkId = "r", State = nameof(DeviceLinkState.Approved), WrongSecrets = 1, RegistrationCeremonyId = "reclaimed" });
+            return new StaleCeremonyOutcome(staleTaken, afterStale, wrongSecrets, laterTaken, stored.RegistrationCeremonyId);
+        })
+        .TheTest
+        .ShouldPass<StaleCeremonyOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("a stale copy's other changes are still taken", outcome.StaleTaken && outcome.WrongSecrets == 1);
+            because.ItsTrue($"but it doesn't clear the claim's ceremony ({outcome.AfterStale})", outcome.AfterStale == "claimed");
+            because.ItsTrue($"a later claim's ceremony replaces it ({outcome.AfterLater})", outcome.LaterTaken && outcome.AfterLater == "reclaimed");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseApprovalsThatDontProveThePerson()
     {
         When.A<LinkFixture>("tries to approve with no user verification, another person's passkey, the wrong ceremony, and no begin", new LinkFixture(), (fixture) =>
@@ -573,6 +626,10 @@ public class DeviceLinkingShould : UnitTestMenuContainer
         .SoBeHappy()
         .UnlessItFailed();
     }
+
+    private sealed record StaleCeremonyOutcome(bool StaleTaken, string? AfterStale, int WrongSecrets, bool LaterTaken, string? AfterLater);
+
+    private sealed record OwnCeremonyOutcome(string? ClaimCeremonyId, string? RecordedCeremonyId, string? OwnCeremonyId, DeviceLinkFinished Finished, PasskeyRegistrationResult OwnAdded);
 
     private sealed record LinkOutcome(DeviceLinkOpened Opened, DeviceLinkPreview Preview, DeviceLinkApprovalStart Start, DeviceLinkDecision Approved, DeviceLinkClaim Claim,
         DeviceLinkFinished Finished, PasskeySignInResult PhoneSignsIn, DeviceLinkFinished Again, DeviceLinkClaim ClaimAfter, DeviceLinkRecord Stored, List<string> Notices,

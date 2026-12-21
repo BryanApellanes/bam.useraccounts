@@ -105,12 +105,12 @@ All under `/account`, JSON in and out, camelCase. The types are in `AccountWire.
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `POST /passkey/registration/begin` | `{ handle, displayName, email?, inviteCode? }` | `{ options }` for `navigator.credentials.create` |
-| `POST /passkey/registration/complete` | the same fields plus `credential` (the `RegistrationResponseJSON`) | `{ handle, displayName, nextUrl, profileCreated }` and the cookie |
+| `POST /passkey/registration/begin` | `{ handle, displayName, email?, inviteCode? }` | `{ options, ceremonyId }` for `navigator.credentials.create`. Each begin is its own ceremony; a second one for the handle leaves the first alone |
+| `POST /passkey/registration/complete` | the same fields plus `ceremonyId` and `credential` (the `RegistrationResponseJSON`). Without the begin's `ceremonyId` nothing completes | `{ handle, displayName, nextUrl, profileCreated }` and the cookie |
 | `POST /passkey/assertion/begin` | `{ handle? }` | `{ options, ceremonyId }` for `navigator.credentials.get` |
 | `POST /passkey/assertion/complete` | `{ ceremonyId, credential, returnUrl? }` | `{ handle, displayName, nextUrl, pendingRecovery }` and the cookie. While a key-set recovery waits, `pendingRecovery` is set and `nextUrl` is the manage page |
-| `POST /passkey/additional/begin` | `{}` | `{ options }`. Session required |
-| `POST /passkey/additional/complete` | `{ credential, name? }` | `{ credentialId }`. Session required |
+| `POST /passkey/additional/begin` | `{}` | `{ options, ceremonyId }`. Session required |
+| `POST /passkey/additional/complete` | `{ ceremonyId, credential, name? }` | `{ credentialId }`. Session required |
 | `GET /passkeys` | | `{ passkeys: [{ id, name, createdUtc, lastUsedUtc, current, registeredKeySet }] }`. Session required |
 | `GET /passkeys/{id}/pin` | | `{ name, credentialId, userHandle, publicKeyPem, algorithm, rpId }`: what another site needs to accept exactly this passkey. It binds into a `PinnedPasskeyCredential` as is; `name` defaults to the person's handle and the pinning site may change it. Only the session's own passkeys, else 404 `NotFound`; `Cache-Control: no-store`. Session required. Like every GET here, not origin-guarded: the SameSite session cookie and the absence of CORS keep it same-site |
 | `POST /passkeys/{id}/name` | `{ name }` | 204. Session required |

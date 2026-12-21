@@ -90,7 +90,7 @@ public sealed class PasskeyFixture
     {
         PasskeyCreationOptions creation = Ceremony.BeginRegistration(handle, "Jane Doe");
         byte[] challenge = Base64UrlEncoder.Default.Decode(creation.Challenge);
-        return Ceremony.CompleteRegistration(handle, authenticator.Register(challenge));
+        return Ceremony.CompleteRegistration(handle, authenticator.Register(challenge) with { CeremonyId = creation.CeremonyId });
     }
 
     /// <summary>Runs the authenticated add-a-passkey path for the handle and returns the result.</summary>
@@ -98,7 +98,7 @@ public sealed class PasskeyFixture
     {
         PasskeyCreationOptions creation = Ceremony.BeginAdditionalRegistration(handle, "Jane Doe");
         byte[] challenge = Base64UrlEncoder.Default.Decode(creation.Challenge);
-        return Ceremony.CompleteAdditionalRegistration(handle, authenticator.Register(challenge));
+        return Ceremony.CompleteAdditionalRegistration(handle, authenticator.Register(challenge) with { CeremonyId = creation.CeremonyId });
     }
 
     /// <summary>Runs a full assertion for the handle with the authenticator and returns the result.</summary>

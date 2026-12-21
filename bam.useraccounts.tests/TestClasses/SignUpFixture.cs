@@ -98,7 +98,7 @@ public sealed class SignUpFixture
             return new PasskeySignUpResult { Success = false, Refusal = begun.Refusal, Message = begun.Message };
         }
         byte[] challenge = Base64UrlEncoder.Default.Decode(begun.Options.Challenge);
-        return SignUp.Complete(request, authenticator.Register(challenge));
+        return SignUp.Complete(request, authenticator.Register(challenge) with { CeremonyId = begun.Options.CeremonyId });
     }
 
     /// <summary>Whether a registration challenge is pending for the handle (consumes it).</summary>

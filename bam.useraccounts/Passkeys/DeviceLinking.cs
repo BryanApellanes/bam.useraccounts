@@ -271,10 +271,16 @@ public sealed class DeviceLinking : IDeviceLinking
                 return new DeviceLinkClaim { Refusal = refusal, Interval = _options.PollInterval };
             }
             string handle = record.ApprovedHandle!;
-            // #23: registration ceremonies get a ceremony id (bam.useraccounts#23); until then the pending challenge is
-            // keyed by handle, so another add-a-passkey for this person during the claim window replaces it and finish
-            // fails closed, using the link up.
+            // The claim's ceremony is recorded on the link and finish completes exactly that one (bam.useraccounts#23),
+            // so another add-a-passkey for this person during the claim window starts its own and disturbs nothing.
+            // A second claim starts a new ceremony and the record follows it; the older one just expires.
             PasskeyCreationOptions options = _ceremony.BeginAdditionalRegistration(handle, handle);
+            record.RegistrationCeremonyId = options.CeremonyId;
+            if (!_links.Update(record))
+            {
+                // Another instance moved the link on (ended it, or claimed it again): finish will settle it.
+                Log.Warn("Device link {0}: recording the claim's registration ceremony was refused", record.LinkId);
+            }
             return new DeviceLinkClaim { Refusal = DeviceLinkRefusal.None, Options = options, Interval = _options.PollInterval };
         }
     }
@@ -304,8 +310,9 @@ public sealed class DeviceLinking : IDeviceLinking
                 return new DeviceLinkFinished { Refusal = ended is DeviceLinkRefusal.None or DeviceLinkRefusal.Pending ? DeviceLinkRefusal.Used : ended };
             }
         }
-        // #23: pass the claim's registration ceremony id here once bam.useraccounts#23 lands.
-        PasskeyRegistrationResult registered = _ceremony.CompleteAdditionalRegistration(handle, response);
+        // The ceremony is the claim's, from the link, never one the device names: a device holding the link secret can
+        // complete only the ceremony begun for it.
+        PasskeyRegistrationResult registered = _ceremony.CompleteAdditionalRegistration(handle, response with { CeremonyId = record.RegistrationCeremonyId });
         if (!registered.Success || string.IsNullOrEmpty(registered.CredentialId))
         {
             Log.Warn("Device link {0} for {1}: the new device's passkey did not register: {2}", record.LinkId, WebAuthnText.Printable(handle), registered.Failure);

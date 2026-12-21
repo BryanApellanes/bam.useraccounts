@@ -20,6 +20,9 @@ public sealed class RegistrationCompleteRequest
     /// <summary>The invite code sent at begin, if any.</summary>
     public string? InviteCode { get; set; }
 
+    /// <summary>The ceremony id <c>registration/begin</c> returned; without it nothing completes (bam.useraccounts#23).</summary>
+    public string? CeremonyId { get; set; }
+
     /// <summary><c>PublicKeyCredential.toJSON()</c> of the created credential.</summary>
     public PasskeyRegistrationResponse? Credential { get; set; }
 }
@@ -84,6 +87,9 @@ public sealed class HandoverCompleteRequest
 /// <summary>Body of <c>additional/complete</c>.</summary>
 public sealed class AdditionalCompleteRequest
 {
+    /// <summary>The ceremony id <c>additional/begin</c> returned; without it nothing completes (bam.useraccounts#23).</summary>
+    public string? CeremonyId { get; set; }
+
     /// <summary><c>PublicKeyCredential.toJSON()</c> of the created credential.</summary>
     public PasskeyRegistrationResponse? Credential { get; set; }
 
@@ -248,6 +254,9 @@ public sealed class CreationOptionsResponse
 {
     /// <summary>The options for <c>navigator.credentials.create</c> (<c>publicKey</c> member).</summary>
     public PasskeyCreationOptions Options { get; set; } = null!;
+
+    /// <summary>The ceremony id to send back at <c>registration/complete</c> or <c>additional/complete</c>.</summary>
+    public string CeremonyId { get; set; } = string.Empty;
 }
 
 /// <summary>Response of <c>assertion/begin</c>.</summary>
