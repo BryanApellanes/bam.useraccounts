@@ -316,6 +316,7 @@ const linkMessages = {
     linkApproved: "Approved.",
     linkDenied: "Denied.",
     linkTakenBack: "Taken back.",
+    linkApprovedDevice: "Approved: {0}",
     linkTooLate: "Too late.",
     linkExpiresIn: "Expires in {0}",
     linkJoining: "Joins @{0}."
@@ -351,6 +352,7 @@ const lookUp = new Element({ dataset: { accountAction: "linkpreview", accountFor
 const approve = new Element({ dataset: { accountAction: "linkapprove" }, parent: preview });
 const deny = new Element({ dataset: { accountAction: "linkdeny" }, parent: preview });
 const approvedArea = linkElement(managePage, "approved");
+const approvedName = new Element({ dataset: { accountLinkApprovedName: "" }, parent: approvedArea });
 const takeBack = new Element({ dataset: { accountAction: "linktakeback" }, parent: approvedArea });
 const previewed = { linkId: "l-1", deviceName: "Chrome on Windows", platform: "Chrome on Windows", requestedUtc: new Date(Date.now() - 185000).toISOString(), warning: "Only approve a device you are holding." };
 
@@ -367,7 +369,7 @@ expect("approve begins with the code and completes with the passkey's assertion"
     && fetched[1].url === "/account/devices/link/approve/complete" && fetched[1].body.linkId === "l-1" && fetched[1].body.credential.id === "cred-1", fetched);
 expect("and says so, hiding the preview", statusOf(managePage) === "Approved." && preview.hidden === true, { status: statusOf(managePage), hidden: preview.hidden });
 
-expect("after approving, the approval can be taken back", approvedArea.hidden === false, approvedArea.hidden);
+expect("after approving, the approval can be taken back, naming the device", approvedArea.hidden === false && approvedName.textContent === "Approved: Chrome on Windows", { hidden: approvedArea.hidden, name: approvedName.textContent });
 await click(takeBack, { linkId: "l-1", outcome: "denied" });
 expect("taking it back denies the approved link", fetched.length === 1 && fetched[0].url === "/account/devices/link/deny" && fetched[0].body.linkId === "l-1"
     && statusOf(managePage) === "Taken back." && approvedArea.hidden === true, { fetched, status: statusOf(managePage) });
@@ -383,6 +385,13 @@ expect("taking it back after the device finished says it's too late", statusOf(m
 await click(lookUp, previewed);
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
 await click(takeBack, {}, [{ status: 410, body: { error: "DeviceLinkExpired", message: "<b>server text</b>" } }]);
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(takeBack, {}, [{ status: 404, body: { error: "DeviceLinkCodeInvalid", message: "<b>server text</b>" } }]);
+expect("a take-back refused as not this account's keeps the button and doesn't claim success",
+    approvedArea.hidden === false && statusOf(managePage) !== "Taken back." && statusOf(managePage) === "Host: no such code.", statusOf(managePage));
+await click(takeBack, { linkId: "l-1", outcome: "denied" });
+
 expect("taking back an approval that already expired counts as taken back", statusOf(managePage) === "Taken back." && approvedArea.hidden === true, statusOf(managePage));
 
 await click(lookUp, previewed);

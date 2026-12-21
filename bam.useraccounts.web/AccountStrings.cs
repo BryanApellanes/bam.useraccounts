@@ -270,6 +270,9 @@ public sealed class AccountStrings
     /// <summary>Shown after a deny.</summary>
     public string LinkDeviceDeniedMessage { get; set; } = "Denied. That device can't use the code.";
 
+    /// <summary>Names the approved device beside its take-back; {0} is the device.</summary>
+    public string LinkDeviceApprovedDevice { get; set; } = "Approved: {0}";
+
     /// <summary>Takes back an approval before the device finishes.</summary>
     public string LinkDeviceTakeBack { get; set; } = "Take it back";
 

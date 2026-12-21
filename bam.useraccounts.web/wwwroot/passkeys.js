@@ -454,6 +454,9 @@ let approved = null;
 // during a deploy) is tried again until the code runs out.
 const finalRefusals = new Set(["DeviceLinkExpired", "DeviceLinkDenied", "DeviceLinkLocked", "DeviceLinkUsed", "DeviceLinkCodeInvalid", "BadRequest"]);
 
+// Refusals of a take-back that still mean the approval is gone.
+const takenBackRefusals = new Set(["DeviceLinkExpired", "DeviceLinkDenied", "DeviceLinkLocked"]);
+
 // A server time with no zone is UTC.
 function utc(text) {
     return typeof text === "string" && !/(Z|[+-]\d\d:?\d\d)$/.test(text) ? Date.parse(text + "Z") : Date.parse(text);
@@ -603,7 +606,7 @@ const actions = {
         part(shell, "device").textContent = name;
         part(shell, "asked").textContent = minutes >= 1 ? fill(messages.linkAskedMinutesAgo, minutes) : messages.linkAskedJustNow || "";
         part(shell, "warning").textContent = preview.warning;
-        approving = { code, linkId: preview.linkId };
+        approving = { code, linkId: preview.linkId, name };
         show(part(shell, "preview"));
     },
     async linkapprove(button, shell) {
@@ -611,11 +614,17 @@ const actions = {
             return;
         }
         const linkId = approving.linkId;
+        const name = approving.name;
         await approveLink(approving.code);
         approving = null;
         hide(part(shell, "preview"));
         // Until the device finishes, the approval can be taken back (#75 review, C1).
         approved = { linkId };
+        // Name the device on the take-back, so it isn't mistaken for a newer preview's deny (#75 review N11).
+        const label = part(shell, "approved-name");
+        if (label) {
+            label.textContent = fill(settingsOf(shell).messages.linkApprovedDevice, name);
+        }
         show(part(shell, "approved"));
         status(shell, settingsOf(shell).messages.linkApproved, false);
     },
@@ -628,10 +637,11 @@ const actions = {
             await denyLink(approved.linkId);
             status(shell, messages.linkTakenBack, false);
         } catch (error) {
-            if (!(error instanceof AccountError) || !finalRefusals.has(error.code)) {
+            // Used: the device got there first. Expired, denied or locked: the approval is gone either way.
+            // Anything else (CodeInvalid from another account's session, a bad request) keeps the button.
+            if (!(error instanceof AccountError) || !takenBackRefusals.has(error.code) && error.code !== "DeviceLinkUsed") {
                 throw error;
             }
-            // Used: the device got there first. Expired or already denied: the approval is gone either way.
             if (error.code === "DeviceLinkUsed") {
                 status(shell, messages.linkTooLate || error.message, true);
             } else {

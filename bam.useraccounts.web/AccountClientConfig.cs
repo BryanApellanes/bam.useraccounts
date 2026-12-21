@@ -63,6 +63,7 @@ public sealed class AccountClientConfig
         config.Messages["linkApproved"] = strings.LinkDeviceApprovedMessage;
         config.Messages["linkDenied"] = strings.LinkDeviceDeniedMessage;
         config.Messages["linkTakenBack"] = strings.LinkDeviceTakenBackMessage;
+        config.Messages["linkApprovedDevice"] = strings.LinkDeviceApprovedDevice;
         config.Messages["linkTooLate"] = strings.LinkDeviceTooLateMessage;
         config.Messages["linkExpiresIn"] = strings.LinkDeviceExpiresIn;
         config.Messages["linkJoining"] = strings.LinkDeviceJoining;
