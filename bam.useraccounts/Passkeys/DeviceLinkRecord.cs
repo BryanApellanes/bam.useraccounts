@@ -136,8 +136,8 @@ public class DeviceLinkRecord : KeyedAuditRepoData
 
     /// <summary>
     /// Copies the fields a link may change after it is stored onto this row, forward only: an ended link
-    /// (Consumed, Denied, Expired, Locked) keeps its state, an approved one never goes back to pending, and
-    /// the linked passkey is set once.  A stale copy from another instance therefore can't move the row back
+    /// (Consumed, Denied, Expired, Locked) keeps its state, an approved one never goes back to pending,
+    /// the linked passkey is set once, and a recorded registration ceremony is never cleared.  A stale copy from another instance therefore can't move the row back
     /// or link a second passkey.
     /// </summary>
     /// <param name="changed">The changed row.</param>
@@ -168,7 +168,12 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         ApprovedUtc = changed.ApprovedUtc;
         ClaimExpiresUtc = changed.ClaimExpiresUtc;
         EndedUtc = changed.EndedUtc;
-        RegistrationCeremonyId = changed.RegistrationCeremonyId;
+        // Set by a claim, moved on only by a later claim: a stale copy from before the claim (another instance's
+        // wrong-secret count, say) can't clear it and leave finish with no ceremony to complete.
+        if (!string.IsNullOrEmpty(changed.RegistrationCeremonyId))
+        {
+            RegistrationCeremonyId = changed.RegistrationCeremonyId;
+        }
         LinkedCredentialId = changed.LinkedCredentialId;
         EndToken = changed.EndToken;
         WrongSecrets = changed.WrongSecrets;

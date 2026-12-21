@@ -495,6 +495,61 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void TakeTheCeremonyIdFromTheBodyOrTheCredential()
+    {
+        When.A<AccountHost>("completes sign-ups with the id only on the credential, with a wrong body id over a right credential id and the reverse, and adds a passkey without and then with its id (bam.useraccounts#23)",
+            () => new AccountHost(),
+            (host) =>
+            {
+                try
+                {
+                    AccountReply onCredential = CompleteSignUp(host, "dave", (begun, credential) => new RegistrationCompleteRequest
+                        { Handle = "dave", DisplayName = "Dave", Credential = credential with { CeremonyId = begun.CeremonyId } });
+                    AccountReply bodyWinsRight = CompleteSignUp(host, "erin", (begun, credential) => new RegistrationCompleteRequest
+                        { CeremonyId = begun.CeremonyId, Handle = "erin", DisplayName = "Erin", Credential = credential with { CeremonyId = OtherId(begun.CeremonyId) } });
+                    AccountReply bodyWinsWrong = CompleteSignUp(host, "frank", (begun, credential) => new RegistrationCompleteRequest
+                        { CeremonyId = OtherId(begun.CeremonyId), Handle = "frank", DisplayName = "Frank", Credential = credential with { CeremonyId = begun.CeremonyId } });
+
+                    string alice = host.SignUp("alice", "Alice Example", new SyntheticAuthenticator()).SessionCookie!;
+                    SyntheticAuthenticator phone = new SyntheticAuthenticator();
+                    CreationOptionsResponse adding = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), alice).As<CreationOptionsResponse>();
+                    byte[] challenge = Base64UrlEncoder.Default.Decode(adding.Options.Challenge);
+                    AccountReply addedWithout = host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { Credential = phone.Register(challenge) }, alice);
+                    AccountReply addedWith = host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { CeremonyId = adding.CeremonyId, Credential = phone.Register(challenge) }, alice);
+                    return new WireOutcome(onCredential.Status, bodyWinsRight.Status, bodyWinsWrong.Status, addedWithout.Status, addedWith.Status);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+            .TheTest
+            .ShouldPass<WireOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"an id only on the credential completes ({outcome.OnCredential})", outcome.OnCredential == HttpStatusCode.OK);
+                because.ItsTrue($"the body's id wins over the credential's: right body, wrong credential completes ({outcome.BodyWinsRight})", outcome.BodyWinsRight == HttpStatusCode.OK);
+                because.ItsTrue($"and wrong body, right credential is refused ({outcome.BodyWinsWrong})", outcome.BodyWinsWrong != HttpStatusCode.OK);
+                because.ItsTrue($"adding a passkey without the id is refused ({outcome.AddedWithout})", outcome.AddedWithout != HttpStatusCode.OK);
+                because.ItsTrue($"and doesn't use the ceremony up: the same ceremony with its id then completes ({outcome.AddedWith})", outcome.AddedWith == HttpStatusCode.OK);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    private static AccountReply CompleteSignUp(AccountHost host, string handle, Func<CreationOptionsResponse, PasskeyRegistrationResponse, RegistrationCompleteRequest> complete)
+    {
+        CreationOptionsResponse begun = host.Post("/account/passkey/registration/begin", new PasskeySignUpRequest { Handle = handle, DisplayName = handle }).As<CreationOptionsResponse>();
+        PasskeyRegistrationResponse credential = new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(begun.Options.Challenge));
+        return host.Post("/account/passkey/registration/complete", complete(begun, credential));
+    }
+
+    // A well-formed ceremony id that no begin issued.
+    private static string OtherId(string ceremonyId)
+    {
+        return (ceremonyId[0] == 'A' ? "B" : "A") + ceremonyId.Substring(1);
+    }
+
+    [UnitTest]
     public void KeepASignUpInFlightWhateverElseIsPosted()
     {
         When.A<AccountHost>("begins a sign-up, then sees a second begin and a completion with no ceremony id for the same handle before the visitor completes (bam.useraccounts#23)",
@@ -511,10 +566,13 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                     AccountReply secondBegin = host.Post("/account/passkey/registration/begin", carol);
                     AccountReply noCeremony = host.Post("/account/passkey/registration/complete",
                         new RegistrationCompleteRequest { Handle = "carol", DisplayName = "Carol Example", Credential = attacker.Register(challenge) });
+                    string secondId = secondBegin.Status == HttpStatusCode.OK ? secondBegin.As<CreationOptionsResponse>().CeremonyId : string.Empty;
+                    AccountReply otherCeremony = host.Post("/account/passkey/registration/complete",
+                        new RegistrationCompleteRequest { CeremonyId = secondId, Handle = "carol", DisplayName = "Carol Example", Credential = attacker.Register(new byte[32]) });
                     AccountReply completed = host.Post("/account/passkey/registration/complete",
                         new RegistrationCompleteRequest { CeremonyId = visitors.CeremonyId, Handle = "carol", DisplayName = "Carol Example", Credential = visitor.Register(challenge) });
                     return new InFlightOutcome(visitors.CeremonyId, visitors.Options.CeremonyId, secondBegin.Status == HttpStatusCode.OK ? secondBegin.As<CreationOptionsResponse>().CeremonyId : null,
-                        noCeremony.Status, completed.Status, completed.SessionCookie);
+                        noCeremony.Status, otherCeremony.Status, completed.Status, completed.SessionCookie);
                 }
                 finally
                 {
@@ -527,13 +585,16 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                 because.ItsTrue("begin returns a ceremony id, the same one its options carry", !string.IsNullOrEmpty(outcome.CeremonyId) && outcome.CeremonyId == outcome.OptionsCeremonyId);
                 because.ItsTrue("a second begin for the handle gets a different ceremony", !string.IsNullOrEmpty(outcome.SecondCeremonyId) && outcome.SecondCeremonyId != outcome.CeremonyId);
                 because.ItsTrue($"a completion with no ceremony id is refused ({outcome.NoCeremony})", outcome.NoCeremony != HttpStatusCode.OK);
+                because.ItsTrue($"so is a junk completion naming the second begin's ceremony ({outcome.OtherCeremony})", outcome.OtherCeremony != HttpStatusCode.OK);
                 because.ItsTrue($"and the visitor's sign-up still completes and signs them in ({outcome.Completed})", outcome.Completed == HttpStatusCode.OK && !string.IsNullOrEmpty(outcome.Cookie));
             })
             .SoBeHappy()
             .UnlessItFailed();
     }
 
-    private sealed record InFlightOutcome(string CeremonyId, string? OptionsCeremonyId, string? SecondCeremonyId, HttpStatusCode NoCeremony, HttpStatusCode Completed, string? Cookie);
+    private sealed record InFlightOutcome(string CeremonyId, string? OptionsCeremonyId, string? SecondCeremonyId, HttpStatusCode NoCeremony, HttpStatusCode OtherCeremony, HttpStatusCode Completed, string? Cookie);
+
+    private sealed record WireOutcome(HttpStatusCode OnCredential, HttpStatusCode BodyWinsRight, HttpStatusCode BodyWinsWrong, HttpStatusCode AddedWithout, HttpStatusCode AddedWith);
 
     private sealed record SignUpOutcome(AccountReply Completed, SignedInResponse? SignedIn, AccountReply Listed, PasskeyListResponse? Passkeys, AccountReply Anonymous, AccountReply Again, int RegisteredPersons, string CredentialId);
 

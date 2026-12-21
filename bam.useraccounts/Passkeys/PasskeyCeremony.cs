@@ -48,6 +48,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     private const string AdditionalUserHandlePrefix = "passkey-additional-user-handle:";
     private const string AssertionPrefix = "passkey-assertion:";
     private const string AssertionHandlePrefix = "passkey-assertion-handle:";
+    private const int CeremonyIdLength = 22;
 
     // The first byte of an assertion's handle binding row.  A marker byte instead of an empty
     // row for the discoverable case, so no backend that stores an empty value as null can turn
@@ -247,8 +248,15 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         };
     }
 
+    // The shape every begin issues: 16 random bytes, base64url, 22 characters.
+    private static bool IsCeremonyId(string? ceremonyId)
+    {
+        return ceremonyId is { Length: CeremonyIdLength } && ceremonyId.All(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_');
+    }
+
     // The ceremony id comes first so the handle (the variable-length part) can't run into it: two different
-    // (ceremony id, handle) pairs never make the same key, since a ceremony id is fixed-length base64url.
+    // (ceremony id, handle) pairs never make the same key, since completion accepts only a fixed-length base64url id
+    // (IsCeremonyId).
     private static string RegistrationKey(string prefix, string ceremonyId, string personHandle)
     {
         return prefix + ceremonyId + ":" + personHandle;
@@ -257,9 +265,10 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     private PasskeyRegistrationResult Complete(string personHandle, PasskeyRegistrationResponse? response, bool additional)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(personHandle);
-        if (response is null || string.IsNullOrEmpty(response.CeremonyId))
+        if (response is null || !IsCeremonyId(response.CeremonyId))
         {
-            // Nothing is taken: a completion that names no ceremony can't consume anyone's.
+            // Nothing is taken: a completion that names no ceremony, or something no begin could have issued, can't
+            // consume anyone's, and an oversized or ':'-bearing id never reaches a store lookup.
             return RegistrationFailed(personHandle, PasskeyVerificationFailure.NoPendingChallenge, "the registration names no ceremony.");
         }
         ConfirmationChallenge? challenge = _challenges.Take(RegistrationKey(additional ? AdditionalPrefix : RegistrationPrefix, response.CeremonyId, personHandle));

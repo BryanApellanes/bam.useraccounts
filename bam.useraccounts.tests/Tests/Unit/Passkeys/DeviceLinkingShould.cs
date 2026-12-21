@@ -97,6 +97,29 @@ public class DeviceLinkingShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void KeepAClaimsCeremonyAgainstAStaleCopy()
+    {
+        When.A<string>("writes a copy from before the claim, then one from a later claim, over a claimed link", "record", (_) =>
+        {
+            DeviceLinkRecord stored = new DeviceLinkRecord { LinkId = "r", State = nameof(DeviceLinkState.Approved), RegistrationCeremonyId = "claimed" };
+            bool staleTaken = stored.AdvanceFrom(new DeviceLinkRecord { LinkId = "r", State = nameof(DeviceLinkState.Approved), WrongSecrets = 1 });
+            string? afterStale = stored.RegistrationCeremonyId;
+            int wrongSecrets = stored.WrongSecrets;
+            bool laterTaken = stored.AdvanceFrom(new DeviceLinkRecord { LinkId = "r", State = nameof(DeviceLinkState.Approved), WrongSecrets = 1, RegistrationCeremonyId = "reclaimed" });
+            return new StaleCeremonyOutcome(staleTaken, afterStale, wrongSecrets, laterTaken, stored.RegistrationCeremonyId);
+        })
+        .TheTest
+        .ShouldPass<StaleCeremonyOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("a stale copy's other changes are still taken", outcome.StaleTaken && outcome.WrongSecrets == 1);
+            because.ItsTrue($"but it doesn't clear the claim's ceremony ({outcome.AfterStale})", outcome.AfterStale == "claimed");
+            because.ItsTrue($"a later claim's ceremony replaces it ({outcome.AfterLater})", outcome.LaterTaken && outcome.AfterLater == "reclaimed");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseApprovalsThatDontProveThePerson()
     {
         When.A<LinkFixture>("tries to approve with no user verification, another person's passkey, the wrong ceremony, and no begin", new LinkFixture(), (fixture) =>
@@ -603,6 +626,8 @@ public class DeviceLinkingShould : UnitTestMenuContainer
         .SoBeHappy()
         .UnlessItFailed();
     }
+
+    private sealed record StaleCeremonyOutcome(bool StaleTaken, string? AfterStale, int WrongSecrets, bool LaterTaken, string? AfterLater);
 
     private sealed record OwnCeremonyOutcome(string? ClaimCeremonyId, string? RecordedCeremonyId, string? OwnCeremonyId, DeviceLinkFinished Finished, PasskeyRegistrationResult OwnAdded);
 

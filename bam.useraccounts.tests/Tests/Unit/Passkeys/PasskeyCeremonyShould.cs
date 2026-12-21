@@ -337,6 +337,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             PasskeyCreationOptions second = fixture.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Mallory");
             byte[] visitorsChallenge = Base64UrlEncoder.Default.Decode(visitors.Challenge);
             PasskeyRegistrationResult noCeremony = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, attacker.Register(visitorsChallenge));
+            PasskeyRegistrationResult malformed = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, attacker.Register(visitorsChallenge) with { CeremonyId = visitors.CeremonyId + ":x" });
             fixture.Ceremony.BeginRegistration("mallory", "Mallory");
             PasskeyRegistrationResult otherHandle = fixture.Ceremony.CompleteRegistration("mallory", attacker.Register(visitorsChallenge) with { CeremonyId = visitors.CeremonyId });
             PasskeyRegistrationResult junk = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, attacker.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = second.CeremonyId });
@@ -348,7 +349,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             PasskeyCreationOptions addPhone = fixture.Ceremony.BeginAdditionalRegistration(PasskeyFixture.Handle, "Jane Doe");
             PasskeyRegistrationResult phoneAdded = fixture.Ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, phone.Register(Base64UrlEncoder.Default.Decode(addPhone.Challenge)) with { CeremonyId = addPhone.CeremonyId });
             PasskeyRegistrationResult laptopAdded = fixture.Ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, laptop.Register(Base64UrlEncoder.Default.Decode(addLaptop.Challenge)) with { CeremonyId = addLaptop.CeremonyId });
-            return new CeremonyOutcome(visitors.CeremonyId, second.CeremonyId, noCeremony, otherHandle, junk, signedUp, phoneAdded, laptopAdded,
+            return new CeremonyOutcome(visitors.CeremonyId, second.CeremonyId, noCeremony, malformed, otherHandle, junk, signedUp, phoneAdded, laptopAdded,
                 fixture.Credentials.FindByHandle(PasskeyFixture.Handle).Count, fixture.Credentials.FindByCredentialId(attacker.CredentialIdBase64Url) is not null);
         })
         .TheTest
@@ -356,6 +357,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
         {
             because.ItsTrue("each begin names its own ceremony", !string.IsNullOrEmpty(outcome.FirstId) && !string.IsNullOrEmpty(outcome.SecondId) && outcome.FirstId != outcome.SecondId);
             because.ItsTrue("a completion naming no ceremony fails", !outcome.NoCeremony.Success && outcome.NoCeremony.Failure == PasskeyVerificationFailure.NoPendingChallenge);
+            because.ItsTrue("so does one naming an id no begin could issue", !outcome.Malformed.Success && outcome.Malformed.Failure == PasskeyVerificationFailure.NoPendingChallenge);
             because.ItsTrue("one naming the visitor's ceremony under another handle finds nothing", !outcome.OtherHandle.Success && outcome.OtherHandle.Failure == PasskeyVerificationFailure.NoPendingChallenge);
             because.ItsTrue("a junk completion of the second ceremony fails", !outcome.Junk.Success);
             because.ItsTrue("and none of them disturbed the visitor's ceremony: the sign-up completes", outcome.SignedUp.Success, outcome.SignedUp.Message);
@@ -912,7 +914,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
         PasskeySignInResult Orphaned, bool OrphanedChallengeConsumed);
     private sealed record RegistrarOutcome(PasskeyRegistrationResult Successor, bool SuccessorStored, Exception? Fault, bool FaultStored, int RegistrarCallsAfterFault,
         Exception? SaveFault, int RegistrarCallsAfterSaveFault, PasskeyRegistrationResult AfterFaults);
-    private sealed record CeremonyOutcome(string? FirstId, string? SecondId, PasskeyRegistrationResult NoCeremony, PasskeyRegistrationResult OtherHandle,
+    private sealed record CeremonyOutcome(string? FirstId, string? SecondId, PasskeyRegistrationResult NoCeremony, PasskeyRegistrationResult Malformed, PasskeyRegistrationResult OtherHandle,
         PasskeyRegistrationResult Junk, PasskeyRegistrationResult SignedUp, PasskeyRegistrationResult PhoneAdded, PasskeyRegistrationResult LaptopAdded,
         int CredentialCount, bool AttackerStored);
 
