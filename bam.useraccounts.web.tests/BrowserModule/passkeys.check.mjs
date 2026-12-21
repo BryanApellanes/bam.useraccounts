@@ -3,6 +3,9 @@
 // Usage: node passkeys.check.mjs <path to passkeys.js>. Exits 0 when every check passes.
 import { readFileSync } from "node:fs";
 
+// West of UTC, so a server time read as local time would be hours off (round-2 S4, N3).
+process.env.TZ = "America/Los_Angeles";
+
 const source = readFileSync(process.argv[2], "utf8");
 
 class Element {
@@ -378,6 +381,21 @@ await click(takeBack, {}, [{ status: 409, body: { error: "DeviceLinkUsed", messa
 expect("taking it back after the device finished says it's too late", statusOf(managePage) === "Too late." && approvedArea.hidden === true, statusOf(managePage));
 
 await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(takeBack, {}, [{ status: 410, body: { error: "DeviceLinkExpired", message: "<b>server text</b>" } }]);
+expect("taking back an approval that already expired counts as taken back", statusOf(managePage) === "Taken back." && approvedArea.hidden === true, statusOf(managePage));
+
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+await click(lookUp, Object.assign({}, previewed, { linkId: "l-9" }));
+await click(takeBack, { linkId: "l-1", outcome: "denied" });
+expect("looking up another code keeps the earlier approval's take-back", fetched.length === 1 && fetched[0].body.linkId === "l-1", fetched);
+
+await click(lookUp, Object.assign({}, previewed, { requestedUtc: new Date(Date.now() - 305000).toISOString().replace("Z", "") }));
+expect("a server time with no zone is read as UTC", linkPart(managePage, "asked").textContent === "Asked 5 min ago", linkPart(managePage, "asked").textContent);
+
+
+await click(lookUp, previewed);
 await click(deny, { linkId: "l-1", outcome: "denied" });
 expect("deny posts the previewed link's id", fetched.length === 1 && fetched[0].url === "/account/devices/link/deny" && fetched[0].body.linkId === "l-1" && statusOf(managePage) === "Denied.", { fetched, status: statusOf(managePage) });
 
@@ -443,6 +461,19 @@ expect("a dismissed passkey prompt keeps the link", fetched.length === 0 && fini
 await click(finish, { handle: "jane", nextUrl: "/account" });
 expect("and finishing again uses the same link", fetched.length === 1 && fetched[0].url === "/account/devices/link/finish" && fetched[0].body.linkId === "l-2" && fetched[0].body.linkSecret === "secret-2" && assigned[0] === "/account", { fetched, assigned });
 
+const support = window.PublicKeyCredential;
+window.PublicKeyCredential = undefined;
+await click(start, opened);
+window.PublicKeyCredential = support;
+expect("a browser without passkeys asks for no code", fetched.length === 0 && statusOf(linkingPage) === "This browser doesn't support passkeys.", { fetched, status: statusOf(linkingPage) });
+
+at("/account/signin/");
+const slashPage = linkShell();
+const slashStart = new Element({ dataset: { accountAction: "linkdevice" }, parent: slashPage });
+await click(slashStart, {}, [{ status: 200, body: Object.assign({}, opened, { expiresIn: 0 }) }, { status: 410, body: { error: "DeviceLinkExpired" } }]);
+await pause(100);
+expect("the sign-in page with a trailing slash counts", fetched.length >= 1 && fetched[0].url === "/account/devices/link/request", fetched);
+
 at("/account");
 await click(gadget("linkdevice"), opened);
 expect("a device links itself only from the sign-in page", fetched.length === 0, fetched);
@@ -455,6 +486,7 @@ for (const [agent, label] of [
     ["Mozilla/5.0 (Macintosh; Intel Mac OS X 14.0; rv:133.0) Gecko/20100101 Firefox/133.0", "Firefox on macOS"],
     ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1", "Chrome on iOS"],
     ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15", "Firefox on iOS"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/131.0 Mobile/15E148 Safari/605.1.15", "Edge on iOS"],
     [undefined, "A browser"]]) {
     expect(`deviceLabel gives ${label}`, module.deviceLabel(agent) === label, module.deviceLabel(agent));
 }

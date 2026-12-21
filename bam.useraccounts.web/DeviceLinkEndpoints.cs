@@ -52,7 +52,8 @@ public static class DeviceLinkEndpoints
     /// <summary>
     /// Where the person enters a code: the manage page at this host's configured https origin. Behind a proxy that
     /// terminates TLS the request's own scheme reads http unless forwarded headers are trusted, so the configured
-    /// origin wins (bam.maui#42 review); with none for this host, the request's scheme and host are used.
+    /// origin wins (bam.maui#42 review), from the allowed or related origins; with none for this host, the
+    /// request's scheme and host are used.
     /// </summary>
     /// <param name="request">The request.</param>
     /// <param name="passkeys">The passkey settings, with the host's allowed origins.</param>
@@ -62,7 +63,7 @@ public static class DeviceLinkEndpoints
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(passkeys);
         string host = request.Host.Value ?? string.Empty;
-        foreach (string origin in passkeys.AllowedOrigins)
+        foreach (string origin in passkeys.AllowedOrigins.Concat(passkeys.RelatedOrigins))
         {
             if (Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps && string.Equals(uri.Authority, host, StringComparison.OrdinalIgnoreCase))
             {

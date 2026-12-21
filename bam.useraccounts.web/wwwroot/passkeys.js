@@ -512,6 +512,7 @@ async function claim(current) {
             endLink();
             status(current.shell, linkWording(messages, "DeviceLinkExpired"), true);
         } else if (error instanceof AccountError && error.code === "DeviceLinkPending") {
+            current.misses = 0;
             claimLater(current, error.interval || current.interval);
         } else {
             // Rate limited, a dropped connection or a server error: wait longer and ask again.
@@ -594,8 +595,6 @@ const actions = {
     async linkpreview(button, shell) {
         approving = null;
         hide(part(shell, "preview"));
-        hide(part(shell, "approved"));
-        approved = null;
         const code = fields(shell, button.dataset.accountForm).code;
         const preview = await previewLink(code);
         const messages = settingsOf(shell).messages;
@@ -629,10 +628,15 @@ const actions = {
             await denyLink(approved.linkId);
             status(shell, messages.linkTakenBack, false);
         } catch (error) {
-            if (!(error instanceof AccountError) || error.code !== "DeviceLinkUsed") {
+            if (!(error instanceof AccountError) || !finalRefusals.has(error.code)) {
                 throw error;
             }
-            status(shell, messages.linkTooLate || error.message, true);
+            // Used: the device got there first. Expired or already denied: the approval is gone either way.
+            if (error.code === "DeviceLinkUsed") {
+                status(shell, messages.linkTooLate || error.message, true);
+            } else {
+                status(shell, messages.linkTakenBack, false);
+            }
         }
         approved = null;
         hide(part(shell, "approved"));
