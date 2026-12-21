@@ -103,6 +103,56 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void NeverStoreAHandleNoSignUpCouldHaveMade()
+    {
+        When.A<AccountHost>("begins a sign-in for a 60,000-character handle, one with a reserved prefix, an unknown acceptable one, and a known one (bam.useraccounts#61)",
+            () => new AccountHost(),
+            (host) =>
+            {
+                try
+                {
+                    host.SignUp("alice", "Alice Example", new SyntheticAuthenticator());
+                    HandleBinding huge = Begin(host, new string('a', 60000));
+                    HandleBinding reserved = Begin(host, host.Site.SignUp.ReservedHandlePrefixes.First() + "xyz");
+                    HandleBinding unknown = Begin(host, "nobody-here");
+                    HandleBinding known = Begin(host, "alice");
+                    return new HandleBindingOutcome(huge, reserved, unknown, known);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+            .TheTest
+            .ShouldPass<HandleBindingOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"an oversized handle gets options ({outcome.Huge.Status})", outcome.Huge.Status == HttpStatusCode.OK);
+                because.ItsTrue($"and only the one-byte discoverable binding is stored ({outcome.Huge.BindingLength})", outcome.Huge.BindingLength == 1);
+                because.ItsTrue($"a reserved-prefix handle gets the same ({outcome.Reserved.BindingLength})", outcome.Reserved.Status == HttpStatusCode.OK && outcome.Reserved.BindingLength == 1);
+                because.ItsTrue($"both list no credentials, like an unknown acceptable handle ({outcome.Huge.Allowed}, {outcome.Reserved.Allowed}, {outcome.Unknown.Allowed})",
+                    outcome.Huge.Allowed == 0 && outcome.Reserved.Allowed == 0 && outcome.Unknown.Allowed == 0);
+                because.ItsTrue($"an acceptable handle is still bound to the ceremony ({outcome.Unknown.BindingLength}, {outcome.Known.BindingLength})",
+                    outcome.Unknown.BindingLength == 1 + "nobody-here".Length && outcome.Known.BindingLength == 1 + "alice".Length);
+                because.ItsTrue($"and a known handle still lists its passkey ({outcome.Known.Allowed})", outcome.Known.Allowed == 1);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    private static HandleBinding Begin(AccountHost host, string handle)
+    {
+        AccountReply reply = host.Post("/account/passkey/assertion/begin", new AssertionBeginRequest { Handle = handle });
+        RequestOptionsResponse? body = reply.Status == HttpStatusCode.OK ? reply.As<RequestOptionsResponse>() : null;
+        string ceremonyId = body?.CeremonyId ?? string.Empty;
+        ConfirmationChallenge? binding = ceremonyId.Length == 0 ? null : host.Fixture.Passkeys.Challenges.Take("passkey-assertion-handle:" + ceremonyId);
+        return new HandleBinding(reply.Status, binding?.ChallengeBytes?.Length ?? -1, body?.Options?.AllowCredentials?.Count ?? -1);
+    }
+
+    private sealed record HandleBinding(HttpStatusCode Status, int BindingLength, int Allowed);
+
+    private sealed record HandleBindingOutcome(HandleBinding Huge, HandleBinding Reserved, HandleBinding Unknown, HandleBinding Known);
+
+    [UnitTest]
     public void RefuseRequestsFromARelatedOrigin()
     {
         When.A<AccountHost>("lists a related origin, then receives requests from it (bam.useraccounts#50 review)",
