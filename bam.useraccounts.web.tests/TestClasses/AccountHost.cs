@@ -192,16 +192,20 @@ public sealed class AccountHost : IDisposable
     private AccountReply Read(HttpRequestMessage request)
     {
         using HttpResponseMessage response = _client.SendAsync(request).GetAwaiter().GetResult();
-        string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        byte[] bytes = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+        string body = Encoding.UTF8.GetString(bytes);
         string? setCookie = response.Headers.TryGetValues("Set-Cookie", out IEnumerable<string>? values) ? string.Join("\n", values) : null;
         MediaTypeHeaderValue? contentType = response.Content.Headers.ContentType;
-        return new AccountReply(response.StatusCode, body, setCookie, response.Headers.Location?.ToString(), contentType?.MediaType, response.Headers.CacheControl?.ToString());
+        return new AccountReply(response.StatusCode, body, setCookie, response.Headers.Location?.ToString(), contentType?.MediaType, response.Headers.CacheControl?.ToString()) { Bytes = bytes };
     }
 }
 
 /// <summary>What one request to the test host came back with.</summary>
 public sealed record AccountReply(HttpStatusCode Status, string Body, string? SetCookie, string? Location, string? MediaType, string? CacheControl = null)
 {
+    /// <summary>The body exactly as sent, for a check on the bytes (bam.useraccounts#82).</summary>
+    public byte[] Bytes { get; init; } = Array.Empty<byte>();
+
     /// <summary>The session cookie as a <c>Cookie</c> header value, or null when none was issued (or it was cleared).</summary>
     public string? SessionCookie
     {

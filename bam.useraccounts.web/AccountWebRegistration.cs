@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
@@ -66,6 +67,8 @@ public static class AccountWebRegistration
         }
 
         services.AddSingleton(site);
+        // The asset URLs carry a version from the files' bytes (bam.useraccounts#82); a host that already binds one keeps it.
+        services.TryAddSingleton(provider => new AccountAssets(provider.GetRequiredService<IWebHostEnvironment>().WebRootFileProvider));
         services.AddSingleton(passkeys);
         services.AddSingleton(new AccountRegistry(registry));
         services.AddTransient<IPasskeySignUp>(_ => registry.Get<IPasskeySignUp>());
