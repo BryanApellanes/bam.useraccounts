@@ -133,6 +133,27 @@ public class PasskeySignUpShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void CapAHandleAtSignUpWhateverThePatternAllows()
+    {
+        After.Setup(reg => reg.Set(new SignUpFixture(new SignUpPolicy { HandlePattern = "^[a-z]+$" })))
+        .When<SignUpFixture>("begins sign-ups under an unbounded pattern for handles one over and exactly at the cap (bam.useraccounts#61)", (fixture, reg) =>
+        {
+            return new SignUpCapOutcome(fixture.SignUp.Begin(Request(new string('a', SignUpPolicy.MaxHandleLength + 1))).Refusal,
+                fixture.SignUp.Begin(Request(new string('a', SignUpPolicy.MaxHandleLength))).Refusal);
+        })
+        .TheTest
+        .ShouldPass<SignUpCapOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a handle one over the cap is refused as invalid ({outcome.OverCap})", outcome.OverCap == SignUpRefusal.InvalidHandle);
+            because.ItsTrue($"a handle at the cap is accepted ({outcome.AtCap})", outcome.AtCap == SignUpRefusal.None);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private sealed record SignUpCapOutcome(SignUpRefusal OverCap, SignUpRefusal AtCap);
+
+    [UnitTest]
     public void ValidateThePolicy()
     {
         When.A<SignUpPolicy>("validates and applies its rules", new SignUpPolicy(), (policy) =>

@@ -186,6 +186,15 @@ public static class AccountEndpoints
         // A handle-scoped ceremony lists the handle's passkeys, which says the handle exists. A
         // host that keeps handles private gets a discoverable ceremony whatever was sent.
         string handle = site.SignUp.AllowHandleAvailabilityCheck ? SignUpPolicy.NormalizeHandle(body.Handle) : string.Empty;
+        // A handle no sign-up could have made never reaches the ceremony, which would store it in the pending
+        // challenge's binding row (bam.useraccounts#61); SignUpPolicy.MaxHandleLength bounds an acceptable one
+        // whatever the host's pattern. It gets a discoverable ceremony instead: the same options an unknown handle
+        // gets (no credentials listed), so nothing says which handles exist, and someone whose handle a later policy
+        // change no longer accepts can still sign in with a discoverable passkey.
+        if (handle.Length > 0 && !site.SignUp.IsHandleAcceptable(handle))
+        {
+            handle = string.Empty;
+        }
         PasskeyRequestOptions options = ceremony.BeginAssertion(handle.Length == 0 ? null : handle);
         return Json(new RequestOptionsResponse { Options = options, CeremonyId = options.CeremonyId ?? string.Empty });
     }
