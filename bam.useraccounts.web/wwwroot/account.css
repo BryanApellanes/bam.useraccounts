@@ -138,3 +138,29 @@
     display: flex;
     gap: 0.75rem;
 }
+
+/* Device linking (bam.useraccounts#71). */
+.account-link,
+.account-link-device {
+    margin-top: 1.5rem;
+}
+
+.account-link-preview,
+.account-link-panel {
+    margin-top: 0.75rem;
+}
+
+.account-link-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 1.75rem;
+    letter-spacing: 0.15em;
+    text-align: center;
+    user-select: all;
+}
+
+[data-account-link-panel][hidden],
+[data-account-link-preview][hidden],
+[data-account-link-finish][hidden],
+[data-account-link-joining][hidden] {
+    display: none;
+}

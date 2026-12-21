@@ -11,6 +11,7 @@
 @inject IKeySetHandover Handover
 @inject IKeySetRecovery Recovery
 @inject Bam.Protocol.Data.IPublicKeySetRegistrar Registrar
+@inject IServiceProvider Services
 
 <AccountLayout Title="@Site.Strings.ManageTitle" RecoveryAvailable="@_recoveryAvailable">
     <p class="account-who">@_displayName <span class="text-muted">@_handle</span></p>
@@ -56,6 +57,13 @@
             <p>@Site.Strings.RecoveryUnrecoverableNote</p>
         </div>
     }
+    @foreach (LinkedDevice linked in _recentlyLinked)
+    {
+        <div class="account-linked-notice alert alert-warning">
+            <p>@string.Format(CultureInfo.InvariantCulture, Site.Strings.LinkedDeviceNotice, linked.Name, Day(linked.LinkedUtc))</p>
+            <PasskeyButton Mode="remove" CredentialId="@linked.CredentialId" Label="@Site.Strings.LinkedDeviceNotMe" CssClass="btn-outline-danger btn-sm" />
+        </div>
+    }
     <ul class="account-passkeys list-group">
         @foreach (PasskeyCredentialData passkey in _passkeys)
         {
@@ -99,6 +107,23 @@
         <input class="form-control" id="account-add-name" name="name" type="text" maxlength="@PasskeyInventory.MaxNameLength" />
         <PasskeyButton Mode="add" FormId="account-add" Label="@Site.Strings.AddPasskey" />
     </form>
+    @if (Site.DeviceLinking.Enabled)
+    {
+        <section class="account-link">
+            <h2 class="account-link-title h6">@Site.Strings.LinkDeviceTitle</h2>
+            <form id="account-link" class="account-form account-link-form" method="post" action="@AccountRoutes.Manage" novalidate>
+                <label class="form-label" for="account-link-code">@Site.Strings.LinkDeviceCodeLabel</label>
+                <input class="form-control" id="account-link-code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" placeholder="XXXX-XXXX" />
+                <PasskeyButton Mode="linkpreview" FormId="account-link" Label="@Site.Strings.LinkDeviceLookUp" CssClass="btn-outline-primary" />
+            </form>
+            <div class="account-link-preview alert alert-info" data-account-link-preview hidden>
+                <p><strong data-account-link-device></strong> <span class="text-muted small" data-account-link-asked></span></p>
+                <p class="account-warning" data-account-link-warning></p>
+                <PasskeyButton Mode="linkapprove" Label="@Site.Strings.LinkDeviceApprove" />
+                <PasskeyButton Mode="linkdeny" Label="@Site.Strings.LinkDeviceDeny" CssClass="btn-outline-danger" />
+            </div>
+        </section>
+    }
     <PasskeyButton Mode="signout" Label="@Site.Strings.SignOut" CssClass="btn-link" />
 </AccountLayout>
 
@@ -114,6 +139,10 @@
     private bool _recoverable;
     private bool _unrecoverable;
     private PendingKeySetRecoveryData? _pending;
+    private IReadOnlyList<LinkedDevice> _recentlyLinked = new List<LinkedDevice>();
+
+    /// <summary>How long the page names a device linked to the account (bam.useraccounts#71); #73 adds email and dismissal.</summary>
+    public static readonly TimeSpan LinkedNoticeWindow = TimeSpan.FromDays(7);
 
     /// <summary>The current request, supplied by static server rendering.</summary>
     [CascadingParameter]
@@ -148,7 +177,30 @@
         // Sign-up writes the profile after the passkey claims the handle. If that write failed,
         // the page asks for the details again rather than writing a profile the person didn't give.
         _profileComplete = SignUp.HasProfile(handle);
+        _recentlyLinked = RecentlyLinked(handle, DateTime.UtcNow - LinkedNoticeWindow);
     }
+
+    // Devices linked to the account lately whose passkey is still on it, newest first.
+    private IReadOnlyList<LinkedDevice> RecentlyLinked(string handle, DateTime since)
+    {
+        if (!Site.DeviceLinking.Enabled || Services.GetService(typeof(IDeviceLinking)) is not IDeviceLinking linking)
+        {
+            return new List<LinkedDevice>();
+        }
+        List<LinkedDevice> linked = new List<LinkedDevice>();
+        foreach (DeviceLinkRecord record in linking.LinkedBy(handle))
+        {
+            PasskeyCredentialData? passkey = _passkeys.FirstOrDefault(candidate => string.Equals(candidate.CredentialId, record.LinkedCredentialId, StringComparison.Ordinal));
+            if (passkey is null || record.State != nameof(DeviceLinkState.Consumed) || record.EndedUtc is not DateTime ended || ended < since)
+            {
+                continue;
+            }
+            linked.Add(new LinkedDevice(passkey.CredentialId, string.IsNullOrWhiteSpace(passkey.Name) ? record.DeviceName : passkey.Name, ended));
+        }
+        return linked.OrderByDescending(device => device.LinkedUtc).ToList();
+    }
+
+    private sealed record LinkedDevice(string CredentialId, string Name, DateTime LinkedUtc);
 
     private bool HoldsKeySet(PasskeyCredentialData passkey)
     {

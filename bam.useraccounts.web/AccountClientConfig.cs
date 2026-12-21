@@ -48,6 +48,22 @@ public sealed class AccountClientConfig
         config.Messages["handleTaken"] = strings.HandleTakenMessage;
         config.Messages["handleInvalid"] = strings.HandleInvalidMessage;
         config.Messages["handleAvailable"] = strings.HandleAvailableMessage;
+        // Device linking (bam.useraccounts#71): every refusal code has its own wording here, so the
+        // module never shows the server's text for one.
+        config.Messages["link.DeviceLinkCodeInvalid"] = strings.DeviceLinkCodeInvalidMessage;
+        config.Messages["link.DeviceLinkExpired"] = strings.DeviceLinkExpiredMessage;
+        config.Messages["link.DeviceLinkDenied"] = strings.DeviceLinkDeniedMessage;
+        config.Messages["link.DeviceLinkLocked"] = strings.DeviceLinkLockedMessage;
+        config.Messages["link.DeviceLinkUsed"] = strings.DeviceLinkUsedMessage;
+        config.Messages["link.DeviceLinkPending"] = strings.DeviceLinkPendingMessage;
+        config.Messages["link.DeviceLinkApprovalRefused"] = strings.DeviceLinkApprovalFailedMessage;
+        config.Messages["link.PasskeyNotAdded"] = strings.DeviceLinkRegistrationFailedMessage;
+        config.Messages["linkAskedJustNow"] = strings.LinkDeviceAskedJustNow;
+        config.Messages["linkAskedMinutesAgo"] = strings.LinkDeviceAskedMinutesAgo;
+        config.Messages["linkApproved"] = strings.LinkDeviceApprovedMessage;
+        config.Messages["linkDenied"] = strings.LinkDeviceDeniedMessage;
+        config.Messages["linkExpiresIn"] = strings.LinkDeviceExpiresIn;
+        config.Messages["linkJoining"] = strings.LinkDeviceJoining;
         return config;
     }
 

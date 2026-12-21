@@ -1,6 +1,8 @@
 @page "/account/signin"
 @* Sign-in: the authenticator offers its passkeys for this site, or the person names a handle. *@
+@using System.Globalization
 @inject AccountSiteOptions Site
+@inject NavigationManager Navigation
 
 <AccountLayout Title="@Site.Strings.SignInTitle">
     @if (Site.Slots.Hero is not null)
@@ -19,6 +21,23 @@
         }
         <PasskeyButton Mode="signin" FormId="account-signin" Label="@Site.Strings.SignInWithPasskey" ReturnUrl="@LocalReturnUrl" />
     </form>
+    @if (Site.DeviceLinking.Enabled)
+    {
+        @* A device with no passkey here yet: show a code, wait for approval on a signed-in device, then
+           make this device's own passkey (bam.useraccounts#71). *@
+        <div class="account-link-device">
+            <PasskeyButton Mode="linkdevice" Label="@Site.Strings.SignInWithAnotherDevice" CssClass="btn-outline-secondary" />
+            <div class="account-link-panel" data-account-link-panel hidden>
+                <p class="account-link-code" data-account-link-code></p>
+                <p class="small">@string.Format(CultureInfo.InvariantCulture, Site.Strings.LinkDeviceEnterCodeNote, ManageAddress)</p>
+                <p class="text-muted small" data-account-link-countdown></p>
+                <p class="account-warning" data-account-link-joining hidden></p>
+                <div data-account-link-finish hidden>
+                    <PasskeyButton Mode="linkfinish" Label="@Site.Strings.LinkDeviceCreatePasskey" />
+                </div>
+            </div>
+        </div>
+    }
     <p class="account-alternate"><a href="@AccountRoutes.SignUp" data-enhance-nav="false">@Site.Strings.NeedAccount</a></p>
 </AccountLayout>
 
@@ -28,4 +47,7 @@
     public string? ReturnUrl { get; set; }
 
     private string? LocalReturnUrl => AccountRoutes.IsLocalPath(ReturnUrl) ? ReturnUrl : null;
+
+    // Where the person enters the code, as they'd type it: this host and the manage page.
+    private string ManageAddress => new Uri(Navigation.BaseUri).Authority + AccountRoutes.Manage;
 }

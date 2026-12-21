@@ -14,7 +14,7 @@
 // the prefix and the header are constants, an element counts only inside the shell the account
 // pages render, and every redirect target must be a local path.
 
-export const version = "2";
+export const version = "3";
 
 const prefix = "/account";
 const header = "X-Bam-Account";
@@ -56,11 +56,13 @@ function go(url, fallback) {
 
 /** An endpoint refusal: a coarse code and the host's message for it. */
 export class AccountError extends Error {
-    constructor(code, message, status) {
+    constructor(code, message, status, interval) {
         super(message);
         this.name = "AccountError";
         this.code = code;
         this.status = status;
+        // Seconds to wait before asking again, when the refusal says (a device link not approved yet).
+        this.interval = typeof interval === "number" && interval > 0 ? interval : 0;
     }
 }
 
@@ -149,7 +151,7 @@ async function call(method, path, body) {
     if (response.status === 429) {
         throw new AccountError("RateLimited", message("rateLimited", "Too many attempts."), 429);
     }
-    throw new AccountError(payload && payload.error || "Failed", payload && payload.message || message("actionFailed", "That didn't work."), response.status);
+    throw new AccountError(payload && payload.error || "Failed", payload && payload.message || message("actionFailed", "That didn't work."), response.status, payload && payload.interval);
 }
 
 function requireSupport() {
@@ -318,6 +320,77 @@ export function checkHandle(handle) {
     return call("GET", "/handle/" + encodeURIComponent(handle) + "/availability");
 }
 
+// ---- device linking (bam.useraccounts#70, #71) -------------------------------------------------
+//
+// A new device asks for a code (requestLink), shows it, and claims until the person approves it on a
+// device where they're signed in (previewLink, approveLink or denyLink); then it creates its own
+// passkey (finishLink). The link's secret lives only in this module's memory.
+
+const linkPath = "/devices/link";
+
+function linkWording(messages, code) {
+    const text = messages["link." + code];
+    return typeof text === "string" && text ? text : typeof messages.actionFailed === "string" && messages.actionFailed ? messages.actionFailed : "That didn't work.";
+}
+
+// Every device-link refusal shows the host's wording for its code, never the server's text.
+async function linkCall(path, body, messages) {
+    try {
+        return await call("POST", linkPath + path, body);
+    } catch (error) {
+        if (error instanceof AccountError && error.code !== "RateLimited") {
+            throw new AccountError(error.code, linkWording(messages || settingsOf(activeShell).messages, error.code), error.status, error.interval);
+        }
+        throw error;
+    }
+}
+
+/** A coarse label for this browser ("Chrome on Windows"), from its user agent. */
+export function deviceLabel(userAgent) {
+    const agent = typeof userAgent === "string" ? userAgent : "";
+    const browser = /Edg\//.test(agent) ? "Edge" : /Firefox\//.test(agent) ? "Firefox" : /Chrome\//.test(agent) ? "Chrome" : /Safari\//.test(agent) ? "Safari" : "A browser";
+    const system = /Android/.test(agent) ? "Android" : /iPhone|iPad|iPod/.test(agent) ? "iOS" : /Windows/.test(agent) ? "Windows" : /Macintosh|Mac OS X/.test(agent) ? "macOS" : /Linux/.test(agent) ? "Linux" : "";
+    return system ? browser + " on " + system : browser;
+}
+
+/** Asks for a link code for this device. Resolves to { linkId, linkSecret, userCode, verificationUri, expiresIn, interval }. */
+export function requestLink(deviceName, platform) {
+    return linkCall("/request", { deviceName: deviceName || null, platform: platform || null });
+}
+
+/** What the device behind a typed code said it is. Resolves to { linkId, deviceName, platform, requestedUtc, warning }. */
+export function previewLink(code) {
+    return linkCall("/preview", { code: code || null });
+}
+
+/** Approves the device behind a typed code with one of the signed-in person's passkeys, user verification required. */
+export async function approveLink(code) {
+    requireSupport();
+    const begun = await linkCall("/approve/begin", { code: code || null });
+    const credential = await prompt(() => navigator.credentials.get({ publicKey: requestOptions(begun.options) }));
+    return linkCall("/approve/complete", { linkId: begun.linkId, credential: credentialToJson(credential) });
+}
+
+/** Denies a previewed link, or takes back an approval this person gave. */
+export function denyLink(linkId) {
+    return linkCall("/deny", { linkId: linkId || null });
+}
+
+/**
+ * Claims an approved link. Resolves to { options } once approved; until then it rejects with code
+ * DeviceLinkPending and the interval to wait.
+ */
+export function claimLink(linkId, linkSecret, messages) {
+    return linkCall("/claim", { linkId, linkSecret }, messages);
+}
+
+/** Creates this device's passkey with a claim's options and signs in. Resolves to { handle, displayName, nextUrl }. */
+export async function finishLink(linkId, linkSecret, options, name, messages) {
+    requireSupport();
+    const credential = await prompt(() => navigator.credentials.create({ publicKey: creationOptions(options) }));
+    return linkCall("/finish", { linkId, linkSecret, credential: credentialToJson(credential), name: name || null }, messages);
+}
+
 // ---- page binding ---------------------------------------------------------------------------
 //
 // Everything below acts only on elements inside an account shell, and reads that shell's
@@ -347,6 +420,93 @@ function fields(shell, formId) {
 }
 
 const signedOutUrl = prefix + "/signedout";
+
+function part(shell, name) {
+    return shell.querySelector("[data-account-link-" + name + "]");
+}
+
+function show(element, text) {
+    if (element) {
+        if (text !== undefined) {
+            element.textContent = text;
+        }
+        element.hidden = false;
+    }
+}
+
+function hide(element) {
+    if (element) {
+        element.hidden = true;
+    }
+}
+
+function fill(template, value) {
+    return typeof template === "string" ? template.replace("{0}", value) : String(value);
+}
+
+// The code being approved on the manage page: { code, linkId } after a preview.
+let approving = null;
+
+// This device's link on the sign-in page: { shell, linkId, linkSecret, deadline, interval, options, timer, ticker }.
+let link = null;
+
+function endLink() {
+    if (link) {
+        clearTimeout(link.timer);
+        clearInterval(link.ticker);
+        hide(part(link.shell, "countdown"));
+    }
+    link = null;
+}
+
+function tick(current) {
+    const left = Math.max(0, Math.ceil((current.deadline - Date.now()) / 1000));
+    const clock = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+    show(part(current.shell, "countdown"), fill(settingsOf(current.shell).messages.linkExpiresIn, clock));
+}
+
+function claimLater(current, seconds) {
+    current.timer = setTimeout(() => claim(current), Math.max(0, seconds) * 1000);
+}
+
+async function claim(current) {
+    if (link !== current) {
+        return;
+    }
+    const messages = settingsOf(current.shell).messages;
+    if (Date.now() >= current.deadline) {
+        endLink();
+        status(current.shell, linkWording(messages, "DeviceLinkExpired"), true);
+        return;
+    }
+    try {
+        const claimed = await claimLink(current.linkId, current.linkSecret, messages);
+        if (link !== current) {
+            return;
+        }
+        current.options = claimed.options;
+        clearInterval(current.ticker);
+        hide(part(current.shell, "countdown"));
+        // Name the account before this device joins it (#72 review, T4): someone who approved
+        // the code with their own passkey can't quietly sign this device into their account.
+        const handle = current.options && current.options.user && typeof current.options.user.name === "string" ? current.options.user.name : "";
+        show(part(current.shell, "joining"), fill(messages.linkJoining, handle));
+        show(part(current.shell, "finish"));
+        status(current.shell, "", false);
+    } catch (error) {
+        if (link !== current) {
+            return;
+        }
+        if (error instanceof AccountError && error.code === "DeviceLinkPending") {
+            claimLater(current, error.interval || current.interval);
+        } else if (error instanceof AccountError && error.code === "RateLimited") {
+            claimLater(current, current.interval * 2);
+        } else {
+            endLink();
+            status(current.shell, error instanceof AccountError ? error.message : linkWording(messages, "Failed"), true);
+        }
+    }
+}
 
 const actions = {
     async register(button, shell) {
@@ -417,13 +577,88 @@ const actions = {
     async signout() {
         const done = await signOut();
         go(done && done.nextUrl, signedOutUrl);
+    },
+    async linkpreview(button, shell) {
+        approving = null;
+        hide(part(shell, "preview"));
+        const code = fields(shell, button.dataset.accountForm).code;
+        const preview = await previewLink(code);
+        const messages = settingsOf(shell).messages;
+        const minutes = Math.floor((Date.now() - Date.parse(preview.requestedUtc)) / 60000);
+        const name = preview.deviceName && preview.deviceName !== preview.platform ? preview.deviceName + " (" + preview.platform + ")" : preview.platform || preview.deviceName;
+        part(shell, "device").textContent = name;
+        part(shell, "asked").textContent = minutes >= 1 ? fill(messages.linkAskedMinutesAgo, minutes) : messages.linkAskedJustNow || "";
+        part(shell, "warning").textContent = preview.warning;
+        approving = { code, linkId: preview.linkId };
+        show(part(shell, "preview"));
+    },
+    async linkapprove(button, shell) {
+        if (!approving) {
+            return;
+        }
+        await approveLink(approving.code);
+        approving = null;
+        hide(part(shell, "preview"));
+        status(shell, settingsOf(shell).messages.linkApproved, false);
+    },
+    async linkdeny(button, shell) {
+        if (!approving) {
+            return;
+        }
+        await denyLink(approving.linkId);
+        approving = null;
+        hide(part(shell, "preview"));
+        status(shell, settingsOf(shell).messages.linkDenied, false);
+    },
+    async linkdevice(button, shell) {
+        endLink();
+        hide(part(shell, "joining"));
+        hide(part(shell, "finish"));
+        const label = deviceLabel(navigator.userAgent);
+        const opened = await requestLink(label, label);
+        const current = {
+            shell,
+            linkId: opened.linkId,
+            linkSecret: opened.linkSecret,
+            deadline: Date.now() + opened.expiresIn * 1000,
+            interval: opened.interval > 0 ? opened.interval : 5,
+            options: null
+        };
+        link = current;
+        show(part(shell, "panel"));
+        part(shell, "code").textContent = opened.userCode;
+        tick(current);
+        current.ticker = setInterval(() => tick(current), 1000);
+        claimLater(current, current.interval);
+    },
+    async linkfinish(button, shell) {
+        const current = link;
+        if (!current || !current.options || current.shell !== shell) {
+            return;
+        }
+        let done;
+        try {
+            done = await finishLink(current.linkId, current.linkSecret, current.options, null, settingsOf(shell).messages);
+        } catch (error) {
+            // A dismissed prompt can be tried again; a refused link is over.
+            if (!(error instanceof AccountError) || (error.code !== "Cancelled" && error.code !== "Unsupported")) {
+                endLink();
+                hide(part(shell, "finish"));
+            }
+            throw error;
+        }
+        endLink();
+        go(done && done.nextUrl, prefix);
     }
 };
 
-const ceremonies = new Set(["register", "signin", "add", "recover"]);
+const ceremonies = new Set(["register", "signin", "add", "recover", "linkapprove", "linkfinish"]);
 
 // Actions only the manage page renders: those that change a signed-in account, and pin, which reads one.
-const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery", "pin"]);
+const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery", "pin", "linkpreview", "linkapprove", "linkdeny"]);
+
+// Actions only the sign-in page renders: a device linking itself.
+const signInActions = new Set(["linkdevice", "linkfinish"]);
 
 function onAccountPage(path) {
     return path === prefix || path.startsWith(prefix + "/");
@@ -438,7 +673,7 @@ function onManagePage(path) {
 // next to the real one) is refused rather than guessed at.
 function allowed(name) {
     const path = location.pathname || "";
-    if (!onAccountPage(path) || (manageActions.has(name) && !onManagePage(path))) {
+    if (!onAccountPage(path) || (manageActions.has(name) && !onManagePage(path)) || (signInActions.has(name) && path !== prefix + "/signin")) {
         return false;
     }
     return document.querySelectorAll(shellSelector).length === 1;
