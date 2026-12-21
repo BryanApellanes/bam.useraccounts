@@ -16,8 +16,8 @@ public sealed class SignUpPolicy
     public const string DefaultHandlePattern = "^[a-z0-9][a-z0-9-]{2,31}$";
 
     /// <summary>
-    /// The longest handle accepted, whatever <see cref="HandlePattern"/> allows.  It bounds what a sign-up or a
-    /// handle-scoped sign-in stores for a handle, so a host's own pattern can't make that unbounded
+    /// The longest handle accepted, in characters (UTF-16 code units), whatever <see cref="HandlePattern"/> allows.  It
+    /// bounds what a sign-up or a handle-scoped sign-in stores for a handle (at most three UTF-8 bytes a character), so a host's own pattern can't make that unbounded
     /// (bam.useraccounts#61).  The default pattern allows 32.
     /// </summary>
     public const int MaxHandleLength = 64;
@@ -90,7 +90,7 @@ public sealed class SignUpPolicy
         return (handle ?? string.Empty).Trim().ToLowerInvariant();
     }
 
-    /// <summary>Whether a normalized handle matches <see cref="HandlePattern"/> in full and starts with no reserved prefix.</summary>
+    /// <summary>Whether a normalized handle is at most <see cref="MaxHandleLength"/> characters, starts with no reserved prefix and matches <see cref="HandlePattern"/> in full.</summary>
     /// <param name="handle">The normalized handle.</param>
     public bool IsHandleAcceptable(string? handle)
     {
