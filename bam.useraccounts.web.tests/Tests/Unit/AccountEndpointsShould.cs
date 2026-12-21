@@ -139,6 +139,35 @@ public class AccountEndpointsShould : UnitTestMenuContainer
             .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void CapAHandleWhateverTheHostsPatternAllows()
+    {
+        When.A<AccountHost>("begins sign-ins under an unbounded handle pattern for handles of 60,000, 65 and 64 characters (bam.useraccounts#61)",
+            () => new AccountHost(site => site.SignUp.HandlePattern = "^[a-z]+$"),
+            (host) =>
+            {
+                try
+                {
+                    return new CapOutcome(Begin(host, new string('a', 60000)), Begin(host, new string('b', SignUpPolicy.MaxHandleLength + 1)),
+                        Begin(host, new string('c', SignUpPolicy.MaxHandleLength)));
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+            .TheTest
+            .ShouldPass<CapOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"a 60,000-character handle stores only the one-byte binding ({outcome.Huge.Status}, {outcome.Huge.BindingLength})",
+                    outcome.Huge.Status == HttpStatusCode.OK && outcome.Huge.BindingLength == 1);
+                because.ItsTrue($"so does one a character over the cap ({outcome.OverCap.BindingLength})", outcome.OverCap.BindingLength == 1);
+                because.ItsTrue($"a handle at the cap is bound ({outcome.AtCap.BindingLength})", outcome.AtCap.BindingLength == 1 + SignUpPolicy.MaxHandleLength);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
     private static HandleBinding Begin(AccountHost host, string handle)
     {
         AccountReply reply = host.Post("/account/passkey/assertion/begin", new AssertionBeginRequest { Handle = handle });
@@ -149,6 +178,8 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     }
 
     private sealed record HandleBinding(HttpStatusCode Status, int BindingLength, int Allowed);
+
+    private sealed record CapOutcome(HandleBinding Huge, HandleBinding OverCap, HandleBinding AtCap);
 
     private sealed record HandleBindingOutcome(HandleBinding Huge, HandleBinding Reserved, HandleBinding Unknown, HandleBinding Known);
 
