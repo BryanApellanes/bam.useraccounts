@@ -111,7 +111,7 @@ All under `/account`, JSON in and out, camelCase. The types are in `AccountWire.
 | `POST /passkey/assertion/complete` | `{ ceremonyId, credential, returnUrl? }` | `{ handle, displayName, nextUrl, pendingRecovery }` and the cookie. While a key-set recovery waits, `pendingRecovery` is set and `nextUrl` is the manage page |
 | `POST /passkey/additional/begin` | `{}` | `{ options, ceremonyId }`. Session required |
 | `POST /passkey/additional/complete` | `{ ceremonyId, credential, name? }` | `{ credentialId }`. Session required |
-| `GET /passkeys` | | `{ passkeys: [{ id, name, createdUtc, lastUsedUtc, current, registeredKeySet }] }`. Session required |
+| `GET /passkeys` | | `{ passkeys: [{ id, name, createdUtc, lastUsedUtc, current, registeredKeySet, backedUp }] }`. `backedUp` is the authenticator's backup-state flag from the passkey's most recent verified ceremony, so it is as current as `lastUsedUtc`. Session required |
 | `GET /passkeys/{id}/pin` | | `{ name, credentialId, userHandle, publicKeyPem, algorithm, rpId }`: what another site needs to accept exactly this passkey. It binds into a `PinnedPasskeyCredential` as is; `name` defaults to the person's handle and the pinning site may change it. Only the session's own passkeys, else 404 `NotFound`; `Cache-Control: no-store`. Session required. Like every GET here, not origin-guarded: the SameSite session cookie and the absence of CORS keep it same-site |
 | `POST /passkeys/{id}/name` | `{ name }` | 204. Session required |
 | `DELETE /passkeys/{id}` | | `{ signedOut, nextUrl }`. 409 `KeySetHandoverRequired` when the passkey holds the key set and it can move; `?keySet=keep` removes it anyway and leaves the key registered. Session required |

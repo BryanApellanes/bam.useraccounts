@@ -426,8 +426,9 @@ public sealed class PasskeySummary
     public bool RegisteredKeySet { get; set; }
 
     /// <summary>
-    /// Whether the authenticator flagged it as backed up when it was registered (the WebAuthn BS flag): a synced passkey,
-    /// such as one a password manager keeps, rather than one saved on a single device.
+    /// Whether the authenticator flagged it as backed up (the WebAuthn BS flag) in its most recent verified ceremony: a
+    /// synced passkey, such as one a password manager keeps, rather than one saved on a single device. It is as current as
+    /// <see cref="LastUsedUtc"/>, or as registration when it hasn't been used since (bam.useraccounts#88).
     /// </summary>
     public bool BackedUp { get; set; }
 
