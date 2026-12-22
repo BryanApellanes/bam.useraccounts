@@ -69,6 +69,18 @@ public sealed class PersistedPasskeyCredentialRepository : IPasskeyCredentialRep
     /// <inheritdoc />
     public void RecordUse(string credentialId, long signCount, DateTime usedUtc)
     {
+        Record(credentialId, signCount, usedUtc, null);
+    }
+
+    /// <inheritdoc />
+    public void RecordUse(string credentialId, long signCount, DateTime usedUtc, bool backedUp)
+    {
+        Record(credentialId, signCount, usedUtc, backedUp);
+    }
+
+    /// <summary>Applies an assertion: the counter, the time of use and, when known, the backup state.</summary>
+    private void Record(string credentialId, long signCount, DateTime usedUtc, bool? backedUp)
+    {
         lock (_lock)
         {
             PasskeyCredentialData? credential = QueryBy(nameof(PasskeyCredentialData.CredentialId), credentialId).FirstOrDefault();
@@ -78,6 +90,7 @@ public sealed class PersistedPasskeyCredentialRepository : IPasskeyCredentialRep
             }
             credential.SignCount = signCount;
             credential.LastUsedUtc = usedUtc;
+            credential.BackedUp = backedUp ?? credential.BackedUp;
             _repository.Update(credential);
         }
     }

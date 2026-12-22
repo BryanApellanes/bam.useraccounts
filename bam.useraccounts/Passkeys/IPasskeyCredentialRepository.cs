@@ -27,6 +27,13 @@ public interface IPasskeyCredentialRepository
     /// <summary>Records a successful assertion: the new sign counter and the time of use.</summary>
     void RecordUse(string credentialId, long signCount, DateTime usedUtc);
 
+    /// <summary>
+    /// Records a successful assertion with the authenticator's current backup state (the WebAuthn BS flag), which can
+    /// change after registration when a password manager starts syncing the passkey (bam.useraccounts#88). A repository
+    /// that doesn't override this keeps the state recorded at registration.
+    /// </summary>
+    void RecordUse(string credentialId, long signCount, DateTime usedUtc, bool backedUp) => RecordUse(credentialId, signCount, usedUtc);
+
     /// <summary>Flags a credential whose sign counter regressed.</summary>
     void FlagSignCountRegression(string credentialId);
 

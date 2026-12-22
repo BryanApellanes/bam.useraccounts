@@ -200,7 +200,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
             }
             return SignInFailed(credential.CredentialId, verification.Failure, verification.Detail);
         }
-        _credentials.RecordUse(credential.CredentialId, verification.AuthenticatorData.SignCount, DateTime.UtcNow);
+        _credentials.RecordUse(credential.CredentialId, verification.AuthenticatorData.SignCount, DateTime.UtcNow, verification.AuthenticatorData.Flags.HasFlag(AuthenticatorFlags.BackedUp));
         return new PasskeySignInResult
         {
             Success = true,

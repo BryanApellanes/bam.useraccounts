@@ -59,12 +59,25 @@ public sealed class InMemoryPasskeyCredentialRepository : IPasskeyCredentialRepo
     /// <inheritdoc />
     public void RecordUse(string credentialId, long signCount, DateTime usedUtc)
     {
+        Record(credentialId, signCount, usedUtc, null);
+    }
+
+    /// <inheritdoc />
+    public void RecordUse(string credentialId, long signCount, DateTime usedUtc, bool backedUp)
+    {
+        Record(credentialId, signCount, usedUtc, backedUp);
+    }
+
+    /// <summary>Applies an assertion: the counter, the time of use and, when known, the backup state.</summary>
+    private void Record(string credentialId, long signCount, DateTime usedUtc, bool? backedUp)
+    {
         lock (_lock)
         {
             if (_byCredentialId.TryGetValue(credentialId, out PasskeyCredentialData? credential))
             {
                 credential.SignCount = signCount;
                 credential.LastUsedUtc = usedUtc;
+                credential.BackedUp = backedUp ?? credential.BackedUp;
             }
         }
     }
