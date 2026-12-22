@@ -42,7 +42,7 @@ public class PasskeyCredentialRepositoriesShould : UnitTestMenuContainer
             CustodyOutcome outcome = Exercise(repository);
             IRepository backing = reg.Get<IRepository>();
             backing.Received().AddType<PasskeyCredentialData>();
-            backing.Received(5).Update(Arg.Any<PasskeyCredentialData>());
+            backing.Received(9).Update(Arg.Any<PasskeyCredentialData>());
             return outcome;
         })
         .TheTest
@@ -72,6 +72,14 @@ public class PasskeyCredentialRepositoriesShould : UnitTestMenuContainer
         repository.FlagSignCountRegression("cred-zz");
         PasskeyCredentialData? used = repository.FindByCredentialId("cred-a1");
         PasskeyCredentialData? flagged = repository.FindByCredentialId("cred-b1");
+
+        repository.RecordUse("cred-b1", 3, start.AddHours(2), true);
+        bool backedUpAfterTrue = repository.FindByCredentialId("cred-b1")?.BackedUp ?? false;
+        repository.RecordUse("cred-b1", 4, start.AddHours(3), false);
+        bool backedUpAfterFalse = repository.FindByCredentialId("cred-b1")?.BackedUp ?? true;
+        repository.RecordUse("cred-b1", 5, start.AddHours(4), true);
+        repository.RecordUse("cred-b1", 6, start.AddHours(5));
+        bool keptByThreeArgumentForm = repository.FindByCredentialId("cred-b1")?.BackedUp ?? false;
 
         PasskeyCredentialData pending = Credential("carol", "cred-c1", "uh-carol", start.AddMinutes(3));
         pending.Pending = true;
@@ -110,7 +118,8 @@ public class PasskeyCredentialRepositoriesShould : UnitTestMenuContainer
         return new CustodyOutcome(found, missing, alices, byUserHandle, used, flagged, removed, removedAgain, remaining,
             new ActivationOutcome(savedPending, activated, pendingAfterActivation, activatedUnknown),
             new OwnershipOutcome(activatedForAnother, pendingAfterForeignActivation, duplicateRefused, ownerAfterDuplicate, removedForAnother, stillThereAfterForeignRemove),
-            new NamingOutcome(named, nameAfterSet, namedForAnother, nameAfterForeignSet, cleared, nameAfterClear, namedUnknown));
+            new NamingOutcome(named, nameAfterSet, namedForAnother, nameAfterForeignSet, cleared, nameAfterClear, namedUnknown),
+            new BackupOutcome(backedUpAfterTrue, backedUpAfterFalse, keptByThreeArgumentForm));
     }
 
     private static void AssertCustody(Because because, CustodyOutcome outcome)
@@ -121,6 +130,8 @@ public class PasskeyCredentialRepositoriesShould : UnitTestMenuContainer
         because.ItsTrue("finds credentials by user handle", outcome.ByUserHandle.Count == 1 && outcome.ByUserHandle[0].CredentialId == "cred-b1");
         because.ItsTrue("records sign count and last use", outcome.Used is not null && outcome.Used.SignCount == 42 && outcome.Used.LastUsedUtc == new DateTime(2026, 11, 3, 1, 0, 0, DateTimeKind.Utc));
         because.ItsTrue("flags a sign count regression", outcome.Flagged is not null && outcome.Flagged.SignCountRegressed);
+        because.ItsTrue("records the backup state an assertion reports, both ways (bam.useraccounts#88)", outcome.Backup.AfterTrue && !outcome.Backup.AfterFalse);
+        because.ItsTrue("the three-argument form leaves the backup state as it was", outcome.Backup.KeptByThreeArgumentForm);
         because.ItsTrue("keeps a credential pending as saved", outcome.Activation.SavedPending);
         because.ItsTrue("activation clears the pending mark", outcome.Activation.Activated && !outcome.Activation.PendingAfterActivation);
         because.ItsTrue("activating an unknown credential reports false", !outcome.Activation.ActivatedUnknown);
@@ -189,7 +200,9 @@ public class PasskeyCredentialRepositoriesShould : UnitTestMenuContainer
 
     private sealed record CustodyOutcome(PasskeyCredentialData? Found, PasskeyCredentialData? Missing, IReadOnlyList<PasskeyCredentialData> Alices,
         IReadOnlyList<PasskeyCredentialData> ByUserHandle, PasskeyCredentialData? Used, PasskeyCredentialData? Flagged, bool Removed, bool RemovedAgain, int Remaining,
-        ActivationOutcome Activation, OwnershipOutcome Ownership, NamingOutcome Naming);
+        ActivationOutcome Activation, OwnershipOutcome Ownership, NamingOutcome Naming, BackupOutcome Backup);
+
+    private sealed record BackupOutcome(bool AfterTrue, bool AfterFalse, bool KeptByThreeArgumentForm);
 
     private sealed record OwnershipOutcome(bool ActivatedForAnother, bool PendingAfterForeignActivation, bool DuplicateRefused, string? OwnerAfterDuplicate, bool RemovedForAnother, bool StillThereAfterForeignRemove);
 

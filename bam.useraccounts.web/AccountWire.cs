@@ -425,6 +425,13 @@ public sealed class PasskeySummary
     /// <summary>Whether it is the person's registered key set (their first passkey).</summary>
     public bool RegisteredKeySet { get; set; }
 
+    /// <summary>
+    /// Whether the authenticator flagged it as backed up (the WebAuthn BS flag) in its most recent verified ceremony: a
+    /// synced passkey, such as one a password manager keeps, rather than one saved on a single device. It is as current as
+    /// <see cref="LastUsedUtc"/>, or as registration when it hasn't been used since (bam.useraccounts#88).
+    /// </summary>
+    public bool BackedUp { get; set; }
+
     /// <summary>Builds the summary of a stored credential.</summary>
     /// <param name="credential">The stored credential.</param>
     /// <param name="currentCredentialId">The session's credential id.</param>
@@ -438,7 +445,8 @@ public sealed class PasskeySummary
             CreatedUtc = credential.CreatedUtc,
             LastUsedUtc = credential.LastUsedUtc,
             Current = string.Equals(credential.CredentialId, currentCredentialId, StringComparison.Ordinal),
-            RegisteredKeySet = credential.IsRegisteredKeySet
+            RegisteredKeySet = credential.IsRegisteredKeySet,
+            BackedUp = credential.BackedUp
         };
     }
 }

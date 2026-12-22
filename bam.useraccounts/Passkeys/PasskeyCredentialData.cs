@@ -39,7 +39,7 @@ public class PasskeyCredentialData : KeyedAuditRepoData
     /// <summary>Whether the authenticator flagged the credential as backup eligible.</summary>
     public bool BackupEligible { get; set; }
 
-    /// <summary>Whether the authenticator flagged the credential as backed up.</summary>
+    /// <summary>Whether the authenticator flagged the credential as backed up in its most recent verified ceremony (registration, or the last assertion).</summary>
     public bool BackedUp { get; set; }
 
     /// <summary>A host-assigned display name for the credential, if any.</summary>

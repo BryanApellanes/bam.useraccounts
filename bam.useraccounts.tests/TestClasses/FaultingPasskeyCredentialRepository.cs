@@ -65,6 +65,8 @@ public sealed class FaultingPasskeyCredentialRepository : IPasskeyCredentialRepo
 
     public void RecordUse(string credentialId, long signCount, DateTime usedUtc) => _inner.RecordUse(credentialId, signCount, usedUtc);
 
+    public void RecordUse(string credentialId, long signCount, DateTime usedUtc, bool backedUp) => _inner.RecordUse(credentialId, signCount, usedUtc, backedUp);
+
     public void FlagSignCountRegression(string credentialId) => _inner.FlagSignCountRegression(credentialId);
 
     public bool Activate(string personHandle, string credentialId)

@@ -403,6 +403,39 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void KeepTheBackupStateCurrentFromEachAssertion()
+    {
+        After.Setup(reg => reg.Set(new PasskeyFixture()))
+        .When<PasskeyFixture>("registers a backup-eligible passkey that isn't backed up, then signs in after it syncs, then after it stops (bam.useraccounts#88)", (fixture, reg) =>
+        {
+            SyntheticAuthenticator alice = new SyntheticAuthenticator { BackupEligible = true, BackedUp = false };
+            fixture.Register(alice);
+            bool atRegistration = Stored(fixture, alice);
+            alice.SignCount = 2;
+            alice.BackedUp = true;
+            PasskeySignInResult synced = fixture.SignIn(alice);
+            bool afterSync = Stored(fixture, alice);
+            alice.SignCount = 3;
+            alice.BackedUp = false;
+            PasskeySignInResult unsynced = fixture.SignIn(alice);
+            bool afterUnsync = Stored(fixture, alice);
+            return new BackupStateOutcome(atRegistration, synced.Success, afterSync, unsynced.Success, afterUnsync);
+        })
+        .TheTest
+        .ShouldPass<BackupStateOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("it is recorded as not backed up at registration", !outcome.AtRegistration);
+            because.ItsTrue("an assertion with the backed-up flag set succeeds and records it as backed up", outcome.SyncedSignedIn && outcome.AfterSync);
+            because.ItsTrue("an assertion with the flag clear records it as not backed up again", outcome.UnsyncedSignedIn && !outcome.AfterUnsync);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static bool Stored(PasskeyFixture fixture, SyntheticAuthenticator authenticator) =>
+        fixture.Credentials.FindByHandle(PasskeyFixture.Handle).Single(credential => credential.CredentialId == authenticator.CredentialIdBase64Url).BackedUp;
+
+    [UnitTest]
     public void SignInDiscoverablyAndFailGenerically()
     {
         After.Setup(reg => reg.Set(new PasskeyFixture()))
@@ -890,6 +923,8 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             Pending = true
         };
     }
+
+    private sealed record BackupStateOutcome(bool AtRegistration, bool SyncedSignedIn, bool AfterSync, bool UnsyncedSignedIn, bool AfterUnsync);
 
     private sealed record PendingOutcome(List<PasskeySignInResult> During, List<int> AllowedDuring, List<bool> PendingDuring, PasskeyRegistrationResult Conflict, bool ConflictStored,
         PasskeyRegistrationResult Successor, bool SuccessorStored, Exception? Fault, bool FaultStored, PasskeyRegistrationResult Accepted, PasskeyCredentialData? AcceptedRow,
