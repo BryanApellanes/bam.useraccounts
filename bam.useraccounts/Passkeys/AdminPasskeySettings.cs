@@ -42,6 +42,7 @@ public sealed class AdminPasskeySettings
     public static AdminPasskeySettings Read(IConfiguration section)
     {
         ArgumentNullException.ThrowIfNull(section);
+        string name = section is IConfigurationSection named ? named.Path : SectionName;
         AdminPasskeySettings settings = new AdminPasskeySettings();
         if (!string.IsNullOrWhiteSpace(section["RpId"]))
         {
@@ -60,7 +61,7 @@ public sealed class AdminPasskeySettings
         {
             settings.RequireUserVerification = bool.TryParse(verification, out bool required)
                 ? required
-                : throw new InvalidOperationException($"{SectionName}:RequireUserVerification '{verification}' is not true or false.");
+                : throw new InvalidOperationException($"{name}:RequireUserVerification '{verification}' is not true or false.");
         }
 
         foreach (IConfigurationSection origin in section.GetSection(nameof(RelatedOrigins)).GetChildren().OrderBy(child => int.TryParse(child.Key, out int index) ? index : int.MaxValue))
@@ -80,7 +81,7 @@ public sealed class AdminPasskeySettings
                 CredentialId = credential["CredentialId"]!,
                 UserHandle = credential["UserHandle"] ?? string.Empty,
                 PublicKeyPem = credential["PublicKeyPem"] ?? string.Empty,
-                Algorithm = ReadAlgorithm(credential["Algorithm"]),
+                Algorithm = ReadAlgorithm(credential["Algorithm"], name),
                 RpId = credential["RpId"] ?? string.Empty,
             };
         }
@@ -88,18 +89,15 @@ public sealed class AdminPasskeySettings
         return settings;
     }
 
-    private static CoseAlgorithm ReadAlgorithm(string? value)
+    private static CoseAlgorithm ReadAlgorithm(string? value, string name)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
             return CoseAlgorithm.ES256;
         }
-        if (long.TryParse(value, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out long number))
-        {
-            return (CoseAlgorithm)number;
-        }
-        return Enum.TryParse(value, ignoreCase: true, out CoseAlgorithm named) && Enum.IsDefined(named)
-            ? named
-            : throw new InvalidOperationException($"{SectionName}:Credential:Algorithm '{value}' is not a COSE algorithm.");
+        // Enum.TryParse reads the number (-7) as well as the name (ES256); IsDefined refuses a number that isn't one.
+        return Enum.TryParse(value.Trim(), ignoreCase: true, out CoseAlgorithm algorithm) && Enum.IsDefined(algorithm)
+            ? algorithm
+            : throw new InvalidOperationException($"{name}:Credential:Algorithm '{value}' is not a COSE algorithm.");
     }
 }

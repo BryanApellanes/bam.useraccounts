@@ -1,13 +1,22 @@
 namespace Bam.UserAccounts.Passkeys;
 
 /// <summary>
-/// Limits admin sign-in failures (moved from airroamer's Server1#215, bam.useraccounts#86).  After
-/// <see cref="MaxFailures"/> failures within <see cref="Window"/>, sign-in is refused for <see cref="Lockout"/>.
-/// Attempts still in flight count against the limit, so a burst of parallel requests can't get past it.
+/// Limits guesses at an admin's guessable secret, such as a break-glass password (moved from airroamer's Server1#215,
+/// bam.useraccounts#86).  After <see cref="MaxFailures"/> failures within <see cref="Window"/>, attempts are refused
+/// for <see cref="Lockout"/>.  Attempts still in flight count against the limit, so a burst of parallel requests
+/// can't get past it.
 /// </summary>
 /// <remarks>
-/// The limit is global, not per caller: behind a proxy every request can arrive from one address.  A guesser can
-/// therefore lock sign-in for everyone, which is the safer failure.
+/// <para>
+/// Don't gate passkey sign-in with it.  A passkey assertion can't be guessed, so there is nothing to slow down, and
+/// because the limit is global, five junk assertions every 15 minutes would keep the owner out for good.  Limit the
+/// passkey begin endpoint per client at the edge instead (<see cref="AdminPasskeySignIn.MaxChallengesPerLifetime"/> is
+/// global too).
+/// </para>
+/// <para>
+/// The limit is global, not per caller: behind a proxy every request can arrive from one address.  On airroamer a
+/// guesser could therefore lock password login for everyone, which was acceptable because passkey login stayed open.
+/// </para>
 /// </remarks>
 public sealed class AdminLoginThrottle
 {

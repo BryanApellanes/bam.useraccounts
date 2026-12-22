@@ -6,6 +6,12 @@ namespace Bam.UserAccounts.Passkeys;
 /// The owner's admin sign-in with one pinned passkey (moved from airroamer, bam.useraccounts#86).  It wraps
 /// <see cref="PinnedPasskeySignIn"/> with the settings, a counter kept in a file, and a cap on challenges, so a flood of
 /// sign-in starts can't push the owner's ceremony out.  Sessions stay with each host.
+/// <para>
+/// Register one instance per host (a singleton): it holds the pending challenges and the cap.  The cap is safe because
+/// <see cref="MaxChallengesPerLifetime"/> is far below <see cref="InMemoryConfirmationChallengeRepository.DefaultCapacity"/>,
+/// which evicts the oldest challenge first (#59), so the owner's pending ceremony can't be evicted by a flood.  The cap
+/// is global: a host should also limit the begin endpoint per client.
+/// </para>
 /// </summary>
 public sealed class AdminPasskeySignIn
 {

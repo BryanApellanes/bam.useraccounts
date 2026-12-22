@@ -191,8 +191,18 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
                 withOptions["AdminPasskey:CounterDirectory"] = "elsewhere";
                 withOptions["AdminPasskey:RpName"] = "owner's";
                 AdminPasskeySettings optioned = AdminPasskeySettings.Read(Section(withOptions));
+                Dictionary<string, string?> blanks = Keys(owner, "ES256");
+                blanks["AdminPasskey:RequireUserVerification"] = "";
+                blanks["AdminPasskey:CounterDirectory"] = " ";
+                blanks["AdminPasskey:RpName"] = "";
+                AdminPasskeySettings blank = AdminPasskeySettings.Read(Section(blanks));
+                Dictionary<string, string?> yes = Keys(owner, "ES256");
+                yes["AdminPasskey:RequireUserVerification"] = "yes";
+                string? yesMessage = Message(() => AdminPasskeySettings.Read(Section(yes)));
+                string? undefinedMessage = Message(() => AdminPasskeySettings.Read(Section(Keys(owner, "99"))));
                 return new BindOutcome(signed.ToArray(), verification.ToArray(), Throws(() => AdminPasskeySettings.Read(Section(Keys(owner, "XYZ")))),
-                    optioned.RequireUserVerification, optioned.CounterDirectory, optioned.RpName);
+                    optioned.RequireUserVerification, optioned.CounterDirectory, optioned.RpName,
+                    new BlankOutcome(blank.RequireUserVerification, blank.CounterDirectory, blank.RpName), yesMessage, undefinedMessage);
             }
             finally
             {
@@ -206,6 +216,9 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
             because.ItsTrue("user verification is required by default", outcome.Verification.All(required => required));
             because.ItsTrue("an algorithm that isn't one refuses to read", outcome.BadAlgorithmThrows);
             because.ItsTrue("the optional keys are read", !outcome.OptionedVerification && outcome.CounterDirectory == "elsewhere" && outcome.RpName == "owner's");
+            because.ItsTrue($"blank optional keys keep their defaults ({outcome.Blank})", outcome.Blank.RequireUserVerification && outcome.Blank.CounterDirectory == "data/admin-passkey-counters" && outcome.Blank.RpName == "whoiam.is");
+            because.ItsTrue($"a user-verification value that isn't true or false refuses, naming the key ({outcome.YesMessage})", outcome.YesMessage is not null && outcome.YesMessage.Contains("AdminPasskey:RequireUserVerification", StringComparison.Ordinal));
+            because.ItsTrue($"a number that isn't a COSE algorithm refuses to read ({outcome.UndefinedMessage})", outcome.UndefinedMessage is not null && outcome.UndefinedMessage.Contains("AdminPasskey:Credential:Algorithm '99'", StringComparison.Ordinal));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -263,6 +276,19 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
         }
     }
 
+    private static string? Message(Action action)
+    {
+        try
+        {
+            action();
+            return null;
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message;
+        }
+    }
+
     private static byte[] Decode(string base64Url) => Base64UrlEncoder.Default.Decode(base64Url);
 
     private sealed record SignInOutcome(bool Configured, bool Signed, string? Message, string? Handle, PasskeyVerificationFailure Other, int CounterFiles);
@@ -273,5 +299,8 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
 
     private sealed record PinOutcome(bool BlankExtraSigns, bool OnlyBlank, bool BadKey, bool WrongRp, bool NoOrigin);
 
-    private sealed record BindOutcome(bool[] Signed, bool[] Verification, bool BadAlgorithmThrows, bool OptionedVerification, string CounterDirectory, string RpName);
+    private sealed record BindOutcome(bool[] Signed, bool[] Verification, bool BadAlgorithmThrows, bool OptionedVerification, string CounterDirectory, string RpName,
+        BlankOutcome Blank, string? YesMessage, string? UndefinedMessage);
+
+    private sealed record BlankOutcome(bool RequireUserVerification, string CounterDirectory, string RpName);
 }
