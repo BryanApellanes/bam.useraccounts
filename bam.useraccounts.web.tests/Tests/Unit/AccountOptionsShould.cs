@@ -86,6 +86,11 @@ public class AccountOptionsShould : UnitTestMenuContainer
                 because.ItsTrue("people land on the manage page", site.DefaultReturnUrl == "/account" && site.SignedOutUrl == "/account/signedout");
                 because.ItsTrue("the browser module is told the host's wording, and not where to send requests", outcome.Client.Availability && outcome.Client.Messages["signInFailed"] == site.Strings.SignInFailedMessage
                     && !outcome.Client.ToJson().Contains("prefix", StringComparison.OrdinalIgnoreCase) && !outcome.Client.ToJson().Contains("header", StringComparison.OrdinalIgnoreCase));
+                because.ItsTrue("a page link keeps only a local return URL, escaped (#85)",
+                    AccountRoutes.WithReturnUrl("/account/signup", "/chat?room=1") == "/account/signup?returnUrl=%2Fchat%3Froom%3D1"
+                    && AccountRoutes.WithReturnUrl("/account/signup", "//evil.example") == "/account/signup"
+                    && AccountRoutes.WithReturnUrl("/account/signup", "https://evil.example/") == "/account/signup"
+                    && AccountRoutes.WithReturnUrl("/account/signup", null) == "/account/signup");
                 because.ItsTrue("local paths are told from other sites' URLs", AccountRoutes.IsLocalPath("/app?x=1") && !AccountRoutes.IsLocalPath("//evil.example") && !AccountRoutes.IsLocalPath("/\\evil.example") && !AccountRoutes.IsLocalPath("https://evil.example") && !AccountRoutes.IsLocalPath("app") && !AccountRoutes.IsLocalPath(null) && !AccountRoutes.IsLocalPath("/a\nb"));
             })
             .SoBeHappy()
