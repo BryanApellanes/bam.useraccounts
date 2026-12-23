@@ -58,15 +58,19 @@ The prefix is fixed. The pages are routable components, so their routes are comp
 
 The pages are static server-rendered and render inside the host's own layout. They don't open a circuit.
 
-The browser module listens on the document rather than binding to page elements, so it keeps working when Blazor's enhanced navigation swaps an account page in. A host that uses `blazor.web.js` should load the module once from `App.razor` as well, so it's there whichever page a visitor arrives on:
+The browser module listens on the document rather than binding to page elements, so it keeps working when Blazor's enhanced navigation swaps an account page in. A host that uses `blazor.web.js` should load the module once from `App.razor` as well, so it's there whichever page a visitor arrives on. Load it by the versioned URL `AccountAssets` gives, the one the account layout uses:
 
-```html
-<script type="module" src="_content/bam.useraccounts.web/passkeys.js"></script>
+```razor
+@inject Bam.UserAccounts.Web.AccountAssets AccountAssetUrls
+
+<script type="module" src="@AccountAssetUrls.Module"></script>
 ```
 
 Loaded that way, the module runs next to content the host didn't write: comments, bios, rendered markdown. So it takes nothing from the page that decides where a request goes or where the browser navigates. The prefix and the request header are constants in the module. It acts only on `data-account-action` elements inside the account shell the pages render, and reads forms only from that shell. It runs nothing off the `/account` pages, runs the account-changing actions (add, rename, remove, profile) only on the manage page, and runs nothing at all on a page that has more than one shell, so markup injected next to the real shell disables the module rather than borrowing it. Don't put account actions in the host's own markup. Before it navigates it checks the target is a local path, by the same rule the server uses, and falls back to `/account` or `/account/signedout` if it isn't. The shell's `data-account-config` carries only the availability flag and the host's wording.
 
-The account layout loads the same URL, and a module only runs once per document, so loading it twice is harmless.
+The account layout loads the same URL, and a module only runs once per URL in a document, so loading it from both places is harmless. Loading it by the plain path `_content/bam.useraccounts.web/passkeys.js` instead would run a second copy next to the layout's, so don't.
+
+The URLs carry a version taken from each file's content (`?v=`, bam.useraccounts#82): a deploy that changes `passkeys.js` or `account.css` gives it a new URL, so no browser or proxy can serve a copy cached before the change. The plain paths are still served, for a page cached before versioning.
 
 ## Branding
 

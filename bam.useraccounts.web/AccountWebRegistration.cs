@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
@@ -68,6 +69,8 @@ public static class AccountWebRegistration
         services.AddSingleton(site);
         services.AddSingleton(passkeys);
         services.AddSingleton(new AccountRegistry(registry));
+        // The pages load the module and stylesheet with a content version, read once from the host's web root (bam.useraccounts#82).
+        services.TryAddSingleton(provider => AccountAssets.From(provider.GetRequiredService<IWebHostEnvironment>().WebRootFileProvider));
         services.AddTransient<IPasskeySignUp>(_ => registry.Get<IPasskeySignUp>());
         services.AddTransient<IPasskeyCeremony>(_ => registry.Get<IPasskeyCeremony>());
         services.AddTransient<IPasskeyInventory>(_ => registry.Get<IPasskeyInventory>());

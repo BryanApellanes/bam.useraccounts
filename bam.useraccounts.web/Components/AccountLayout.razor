@@ -2,9 +2,10 @@
    A plain component rather than a layout, so the host's own layout (navigation, document head)
    still wraps the page. *@
 @inject AccountSiteOptions Site
+@inject AccountAssets AccountAssetUrls
 
 <PageTitle>@Title · @Site.ProductName</PageTitle>
-<link rel="stylesheet" href="@AccountRoutes.Stylesheet" />
+<link rel="stylesheet" href="@AccountAssetUrls.Stylesheet" />
 <div class="account-shell" style="@Site.Theme.ToStyleAttribute()" data-account-config="@AccountClientConfig.For(Site, RecoveryAvailable).ToJson()">
     <main class="account-card card">
         <header class="account-brand">
@@ -24,7 +25,7 @@
     </main>
     <AccountFooter />
 </div>
-<script type="module" src="@AccountRoutes.Module" suppress-error="BL9992"></script>
+<script type="module" src="@AccountAssetUrls.Module" suppress-error="BL9992"></script>
 
 @code {
     /// <summary>The page heading and the first half of the document title.</summary>
