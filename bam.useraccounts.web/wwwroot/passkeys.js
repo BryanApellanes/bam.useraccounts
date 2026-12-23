@@ -394,7 +394,8 @@ export function claimLink(linkId, linkSecret, messages) {
 }
 
 /**
- * Creates this device's passkey with a claim's options and signs in. Resolves to { handle, displayName, nextUrl }.
+ * Creates this device's passkey with a claim's options and signs in. Resolves to { handle, displayName, nextUrl,
+ * pendingRecovery } (pendingRecovery null unless a key-set recovery waits, bam.useraccounts#98).
  * A returnUrl on this site is where nextUrl points (bam.useraccounts#96).
  */
 export async function finishLink(linkId, linkSecret, options, name, messages, returnUrl) {
