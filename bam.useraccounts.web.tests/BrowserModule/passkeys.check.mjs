@@ -231,7 +231,11 @@ await click(new Element({ dataset: { accountAction: "register", accountForm: "ac
 expect("sign-up begins with the form's values",
     fetched.length === 2 && fetched[0].url === "/account/passkey/registration/begin" && fetched[0].body.handle === "jane-doe" && fetched[0].body.displayName === "Jane Doe" && fetched[0].body.email === "jane@example.com", fetched);
 expect("and completes with them and the credential",
-    fetched.length === 2 && fetched[1].url === "/account/passkey/registration/complete" && fetched[1].body.handle === "jane-doe" && fetched[1].body.credential.id === "new-cred", fetched);
+    fetched.length === 2 && fetched[1].url === "/account/passkey/registration/complete" && fetched[1].body.handle === "jane-doe" && fetched[1].body.credential.id === "new-cred"
+    && fetched[1].body.returnUrl === null, fetched);
+await click(new Element({ dataset: { accountAction: "register", accountForm: "account-signup", accountReturn: "/chat" }, parent: signUpPage }), { options: {}, nextUrl: "/chat" });
+expect("sign-up carries the page's return URL to completion (#85)",
+    fetched.length === 2 && fetched[1].url === "/account/passkey/registration/complete" && fetched[1].body.returnUrl === "/chat" && fetched[0].body.returnUrl === undefined, fetched);
 
 at("/account/signin");
 const signInPage = shell();

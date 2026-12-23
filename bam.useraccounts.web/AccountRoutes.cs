@@ -61,6 +61,19 @@ public static class AccountRoutes
         return true;
     }
 
+    /// <summary>
+    /// Adds <paramref name="returnUrl"/> to an account route's query when it is a local path, so it survives a hop between
+    /// the sign-in and sign-up pages (bam.useraccounts#85); otherwise returns the route as it is.
+    /// </summary>
+    /// <param name="route">The account route, such as <see cref="SignUp"/>.</param>
+    /// <param name="returnUrl">Where the visitor was going.</param>
+    /// <returns>The route, with <c>?returnUrl=</c> when it is a local path.</returns>
+    public static string WithReturnUrl(string route, string? returnUrl)
+    {
+        ArgumentNullException.ThrowIfNull(route);
+        return IsLocalPath(returnUrl) ? route + "?returnUrl=" + Uri.EscapeDataString(returnUrl!) : route;
+    }
+
     /// <summary>Returns <paramref name="url"/> when it is a local path, otherwise <paramref name="fallback"/>.</summary>
     /// <param name="url">The requested destination, typically a <c>returnUrl</c> query value.</param>
     /// <param name="fallback">The destination to use instead.</param>

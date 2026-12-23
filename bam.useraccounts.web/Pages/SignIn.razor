@@ -38,7 +38,7 @@
             </div>
         </div>
     }
-    <p class="account-alternate"><a href="@AccountRoutes.SignUp" data-enhance-nav="false">@Site.Strings.NeedAccount</a></p>
+    <p class="account-alternate"><a href="@AccountRoutes.WithReturnUrl(AccountRoutes.SignUp, LocalReturnUrl)" data-enhance-nav="false">@Site.Strings.NeedAccount</a></p>
 </AccountLayout>
 
 @code {

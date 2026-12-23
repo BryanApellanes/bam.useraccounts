@@ -49,7 +49,7 @@ The host project must be a web-SDK project (`Microsoft.NET.Sdk.Web`). That is wh
 
 | Path | Page |
 |---|---|
-| `/account/signup` | Handle, name, optional email, invite code when sign-up is invite-only |
+| `/account/signup` | Handle, name, optional email, invite code when sign-up is invite-only. Honours a local `returnUrl` (carried from the sign-in page's sign-up link, and back on its sign-in link) |
 | `/account/signin` | Sign in with a passkey; honours a local `returnUrl` |
 | `/account` | Manage passkeys: add, rename, remove, sign out. Requires a session |
 | `/account/signedout` | Shown after signing out |
@@ -106,7 +106,7 @@ All under `/account`, JSON in and out, camelCase. The types are in `AccountWire.
 | Method and path | Body | Returns |
 |---|---|---|
 | `POST /passkey/registration/begin` | `{ handle, displayName, email?, inviteCode? }` | `{ options, ceremonyId }` for `navigator.credentials.create`. Each begin is its own ceremony; a second one for the handle leaves the first alone |
-| `POST /passkey/registration/complete` | the same fields plus `ceremonyId` and `credential` (the `RegistrationResponseJSON`). Without the begin's `ceremonyId` nothing completes | `{ handle, displayName, nextUrl, profileCreated }` and the cookie |
+| `POST /passkey/registration/complete` | the same fields plus `ceremonyId`, `credential` (the `RegistrationResponseJSON`) and optional `returnUrl`. Without the begin's `ceremonyId` nothing completes | `{ handle, displayName, nextUrl, profileCreated }` (`nextUrl`: a post-sign-up step's page, else a local `returnUrl`, else `DefaultReturnUrl`) and the cookie |
 | `POST /passkey/assertion/begin` | `{ handle? }` | `{ options, ceremonyId }` for `navigator.credentials.get` |
 | `POST /passkey/assertion/complete` | `{ ceremonyId, credential, returnUrl? }` | `{ handle, displayName, nextUrl, pendingRecovery }` and the cookie. While a key-set recovery waits, `pendingRecovery` is set and `nextUrl` is the manage page |
 | `POST /passkey/additional/begin` | `{}` | `{ options, ceremonyId }`. Session required |
@@ -140,7 +140,7 @@ The endpoints are the whole contract; the pages are optional. An Android app's o
 
 ## Rate limits
 
-The sign-up and sign-in endpoints allow 10 requests a minute per client address, the availability check 30 (`AccountSiteOptions.RateLimits`). Behind a proxy the host must call `UseForwardedHeaders` first, or every visitor shares one bucket. `AddPasskeyAccounts` sets the rate limiter's rejection status to 429 for the whole host.
+The sign-up and sign-in endpoints allow 10 requests a minute per client address, the availability check 30, and a linking device's `claim` polls 30 (`DeviceClaimPermitLimit`, its own count so polling can't starve the approver's sign-in; `AccountSiteOptions.RateLimits`). A device polls at `DeviceLinkOptions.PollInterval` (5 s, 12 a minute); a host that shortens it should raise `DeviceClaimPermitLimit` to match, or the device is answered 429 and backs off. Behind a proxy the host must call `UseForwardedHeaders` first, or every visitor shares one bucket. `AddPasskeyAccounts` sets the rate limiter's rejection status to 429 for the whole host.
 
 A host behind Caddy can also limit at the edge (with the `caddy-ratelimit` module):
 

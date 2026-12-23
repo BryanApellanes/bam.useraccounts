@@ -31,12 +31,18 @@ public class RazorClassLibraryShould : UnitTestMenuContainer
                     AccountReply signIn = host.Get("/account/signin?returnUrl=%2Fapp%2Fstart");
                     AccountReply signInForeign = host.Get("/account/signin?returnUrl=https%3A%2F%2Fevil.example%2F");
                     AccountReply signedOut = host.Get("/account/signedout");
+                    AccountReply signUpReturning = host.Get("/account/signup?returnUrl=%2Fapp%2Fstart");
+                    AccountReply signUpForeign = host.Get("/account/signup?returnUrl=%2F%2Fevil.example%2F");
                     AccountReply manageAnonymous = host.Get("/account");
                     string cookie = host.SignUp("alice", "Alice <b>Example</b>", new SyntheticAuthenticator()).SessionCookie!;
                     AccountReply manage = host.Get("/account", cookie);
                     AccountReply module = host.Get("/_content/bam.useraccounts.web/passkeys.js");
                     AccountReply stylesheet = host.Get("/_content/bam.useraccounts.web/account.css");
-                    return new PagesOutcome(signUp, signIn, signInForeign, signedOut, manageAnonymous, manage, module, stylesheet);
+                    return new PagesOutcome(signUp, signIn, signInForeign, signedOut, manageAnonymous, manage, module, stylesheet)
+                    {
+                        SignUpReturning = signUpReturning,
+                        SignUpForeign = signUpForeign
+                    };
                 }
                 finally
                 {
@@ -52,6 +58,14 @@ public class RazorClassLibraryShould : UnitTestMenuContainer
                 because.ItsTrue("and it loads the module and hands it its settings", outcome.SignUp.Body.Contains("/_content/bam.useraccounts.web/passkeys.js", StringComparison.Ordinal) && outcome.SignUp.Body.Contains("data-account-config=", StringComparison.Ordinal) && outcome.SignUp.Body.Contains("data-account-action=\"register\"", StringComparison.Ordinal));
                 because.ItsTrue($"the sign-in page renders ({outcome.SignIn.Status}) and carries a local return URL", outcome.SignIn.Status == HttpStatusCode.OK && outcome.SignIn.Body.Contains("data-account-return=\"/app/start\"", StringComparison.Ordinal));
                 because.ItsTrue($"the sign-in page drops a return URL on another site ({outcome.SignInForeign.Status}: {Around(outcome.SignInForeign.Body, "evil.example")})", outcome.SignInForeign.Status == HttpStatusCode.OK && !outcome.SignInForeign.Body.Contains("evil.example", StringComparison.Ordinal));
+                because.ItsTrue($"the sign-in page's sign-up link keeps the local return URL (#85) ({Around(outcome.SignIn.Body, "/account/signup")})",
+                    outcome.SignIn.Body.Contains("href=\"/account/signup?returnUrl=%2Fapp%2Fstart\"", StringComparison.Ordinal));
+                because.ItsTrue($"but not one on another site ({Around(outcome.SignInForeign.Body, "/account/signup")})", outcome.SignInForeign.Body.Contains("href=\"/account/signup\"", StringComparison.Ordinal));
+                because.ItsTrue($"the sign-up page hands its local return URL to the button and the sign-in link ({Around(outcome.SignUpReturning!.Body, "data-account-return")})",
+                    outcome.SignUpReturning.Body.Contains("data-account-return=\"/app/start\"", StringComparison.Ordinal)
+                    && outcome.SignUpReturning.Body.Contains("href=\"/account/signin?returnUrl=%2Fapp%2Fstart\"", StringComparison.Ordinal));
+                because.ItsTrue("and drops a protocol-relative one", !outcome.SignUpForeign!.Body.Contains("evil.example", StringComparison.Ordinal)
+                    && outcome.SignUpForeign.Body.Contains("href=\"/account/signin\"", StringComparison.Ordinal));
                 because.ItsTrue($"the signed-out page renders ({outcome.SignedOut.Status})", outcome.SignedOut.Status == HttpStatusCode.OK);
                 because.ItsTrue($"the manage page sends an anonymous visitor to sign-in ({outcome.ManageAnonymous.Status} {outcome.ManageAnonymous.Location})",
                     outcome.ManageAnonymous.Status == HttpStatusCode.Redirect && (outcome.ManageAnonymous.Location ?? string.Empty).Contains("/account/signin?returnUrl=%2Faccount", StringComparison.Ordinal));
@@ -103,7 +117,11 @@ public class RazorClassLibraryShould : UnitTestMenuContainer
         return at < 0 ? "absent" : body.Substring(Math.Max(0, at - 120), Math.Min(body.Length - Math.Max(0, at - 120), 240));
     }
 
-    private sealed record PagesOutcome(AccountReply SignUp, AccountReply SignIn, AccountReply SignInForeign, AccountReply SignedOut, AccountReply ManageAnonymous, AccountReply Manage, AccountReply Module, AccountReply Stylesheet);
+    private sealed record PagesOutcome(AccountReply SignUp, AccountReply SignIn, AccountReply SignInForeign, AccountReply SignedOut, AccountReply ManageAnonymous, AccountReply Manage, AccountReply Module, AccountReply Stylesheet)
+    {
+        public AccountReply? SignUpReturning { get; init; }
+        public AccountReply? SignUpForeign { get; init; }
+    }
 
     private sealed record ClosedOutcome(AccountReply Closed, AccountReply Invited, string ClosedMessage);
 }

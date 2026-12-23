@@ -25,6 +25,12 @@ public sealed class RegistrationCompleteRequest
 
     /// <summary><c>PublicKeyCredential.toJSON()</c> of the created credential.</summary>
     public PasskeyRegistrationResponse? Credential { get; set; }
+
+    /// <summary>
+    /// Where to go after sign-up when no post-sign-up step names a page; used only when it is a path on this site
+    /// (bam.useraccounts#85).  Carried from the sign-in page through the sign-up link.
+    /// </summary>
+    public string? ReturnUrl { get; set; }
 }
 
 /// <summary>Body of <c>assertion/begin</c>.</summary>

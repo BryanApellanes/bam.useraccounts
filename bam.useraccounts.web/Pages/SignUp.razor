@@ -42,13 +42,19 @@
                     <input class="form-control" id="account-invite" name="inviteCode" type="text" autocomplete="off" maxlength="200" required />
                 </div>
             }
-            <PasskeyButton Mode="register" FormId="account-signup" Label="@Site.Strings.CreatePasskey" />
+            <PasskeyButton Mode="register" FormId="account-signup" Label="@Site.Strings.CreatePasskey" ReturnUrl="@LocalReturnUrl" />
         </form>
     }
-    <p class="account-alternate"><a href="@AccountRoutes.SignIn" data-enhance-nav="false">@Site.Strings.HaveAccount</a></p>
+    <p class="account-alternate"><a href="@AccountRoutes.WithReturnUrl(AccountRoutes.SignIn, LocalReturnUrl)" data-enhance-nav="false">@Site.Strings.HaveAccount</a></p>
 </AccountLayout>
 
 @code {
+    /// <summary>Where to go after sign-up (bam.useraccounts#85).  Ignored unless it is a path on this site.</summary>
+    [SupplyParameterFromQuery(Name = "returnUrl")]
+    public string? ReturnUrl { get; set; }
+
+    private string? LocalReturnUrl => AccountRoutes.IsLocalPath(ReturnUrl) ? ReturnUrl : null;
+
     // Closed with no invite codes: nobody can sign up, so no form is shown.
     private bool Closed => !Site.SignUp.OpenSignUp && Site.SignUp.InviteCodes.Count == 0;
 }

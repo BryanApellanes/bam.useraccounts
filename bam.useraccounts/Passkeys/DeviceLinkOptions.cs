@@ -17,7 +17,11 @@ public sealed class DeviceLinkOptions
     /// <summary>How long an approved link waits for its device to claim and finish it.  Five minutes by default.</summary>
     public TimeSpan ClaimWindow { get; set; } = TimeSpan.FromMinutes(5);
 
-    /// <summary>How often the requesting device is told to ask whether the link was approved.  Five seconds by default.</summary>
+    /// <summary>
+    /// How often the requesting device is told to ask whether the link was approved.  Five seconds by default.  The web
+    /// host limits these polls per address (<c>AccountRateLimitOptions.DeviceClaimPermitLimit</c>, 30 a minute); a
+    /// shorter interval needs a higher limit there.
+    /// </summary>
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Wrong link secrets that lock a link for good.  Five by default.</summary>
