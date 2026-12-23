@@ -63,9 +63,18 @@ public sealed class AccountHost : IDisposable
         _app.UsePasskeyAccounts();
         _app.UseAntiforgery();
         _app.MapPasskeyAccounts();
-        routes?.Invoke(_app);
-        _app.MapRazorComponents<AccountTestRoot>().AddAdditionalAssemblies(typeof(AccountEndpoints).Assembly);
-        _app.StartAsync().GetAwaiter().GetResult();
+        try
+        {
+            routes?.Invoke(_app);
+            _app.MapRazorComponents<AccountTestRoot>().AddAdditionalAssemblies(typeof(AccountEndpoints).Assembly);
+            _app.StartAsync().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // A host that refuses to start (a test's routes throw) still releases what it built.
+            _app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            throw;
+        }
         BaseUrl = _app.Urls.First();
         _client = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false }) { BaseAddress = new Uri(BaseUrl) };
     }

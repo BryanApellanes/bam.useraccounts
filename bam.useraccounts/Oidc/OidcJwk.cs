@@ -74,15 +74,36 @@ public sealed record OidcJwk
         return Base64UrlEncoder.Default.Encode(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
+    private static readonly ECCurve P256Explicit = ExplicitP256();
+
+    // A named P-256 curve, or explicit parameters equal to P-256's: bam's own ECC tooling
+    // (EccPublicPrivateKeyPair) writes SEC1 PEMs with explicit parameters.
     private static bool IsP256(ECCurve curve)
     {
-        if (!curve.IsNamed)
+        if (curve.IsNamed)
+        {
+            string? value = curve.Oid.Value;
+            string? name = curve.Oid.FriendlyName;
+            return value == "1.2.840.10045.3.1.7" || name == "nistP256" || name == "ECDSA_P256" || name == "secp256r1";
+        }
+        if (!curve.IsPrime)
         {
             return false;
         }
-        string? value = curve.Oid.Value;
-        string? name = curve.Oid.FriendlyName;
-        return value == "1.2.840.10045.3.1.7" || name == "nistP256" || name == "ECDSA_P256" || name == "secp256r1";
+        return Same(curve.Prime, P256Explicit.Prime) && Same(curve.A, P256Explicit.A) && Same(curve.B, P256Explicit.B)
+            && Same(curve.G.X, P256Explicit.G.X) && Same(curve.G.Y, P256Explicit.G.Y) && Same(curve.Order, P256Explicit.Order)
+            && (curve.Cofactor is null || Same(curve.Cofactor, P256Explicit.Cofactor));
+    }
+
+    private static bool Same(byte[]? left, byte[]? right)
+    {
+        return left is not null && right is not null && left.AsSpan().SequenceEqual(right);
+    }
+
+    private static ECCurve ExplicitP256()
+    {
+        using ECDsa reference = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return reference.ExportExplicitParameters(false).Curve;
     }
 }
 

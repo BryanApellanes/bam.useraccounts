@@ -46,7 +46,10 @@ public static class OidcEndpoints
         catch (InvalidOperationException)
         {
             // The key was removed or damaged after start: say so without caching the failure.
+            // Same CORS as the success path, so a browser client can read the error rather than an opaque CORS failure.
             context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers.AccessControlAllowOrigin = "*";
+            context.Response.Headers.XContentTypeOptions = "nosniff";
             return Results.Content("{\"error\":\"temporarily_unavailable\"}", "application/json", System.Text.Encoding.UTF8, StatusCodes.Status503ServiceUnavailable);
         }
         return Metadata(context, document, options);

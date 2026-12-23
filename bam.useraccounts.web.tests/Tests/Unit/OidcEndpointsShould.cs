@@ -86,6 +86,7 @@ public class OidcEndpointsShould : UnitTestMenuContainer
         {
             because.ItsTrue($"the JWKS answers 503 and isn't cached ({jwks.Status} {jwks.CacheControl} {jwks.Body})",
                 jwks.Status == HttpStatusCode.ServiceUnavailable && jwks.CacheControl == "no-store" && !jwks.Body.Contains("not a key", StringComparison.Ordinal));
+            because.ItsTrue($"and a browser client can read why ({jwks.AllowOrigin})", jwks.AllowOrigin == "*" && jwks.NoSniff);
         })
         .SoBeHappy()
         .UnlessItFailed();
