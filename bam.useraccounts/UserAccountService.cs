@@ -5,6 +5,7 @@ using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Data.Server;
 using Bam.Protocol.Profile;
 using Bam.Protocol.Profile.Registration;
+using Bam.UserAccounts.Passkeys;
 
 namespace Bam.UserAccounts;
 
@@ -17,7 +18,13 @@ public class UserAccountService : IUserAccountService
     private readonly IRegistrationNotifier _notifier;
     private readonly IAccountConfirmation _confirmation;
     private readonly IRoleGroupMapper _roleGroupMapper;
+    private readonly SignUpPolicy _policy;
 
+    /// <summary>
+    /// Initializes the service with the host's sign-up policy. <see cref="SignUpPolicy.AllowHandleAvailabilityCheck"/>
+    /// decides whether a refused registration says the handle is taken (<see cref="RegistrationResult.HandleTaken"/>).
+    /// Declared first so dependency injection prefers it.
+    /// </summary>
     public UserAccountService(
         IAccountManager accountManager,
         IProfileManager profileManager,
@@ -25,7 +32,8 @@ public class UserAccountService : IUserAccountService
         IRegistrationValidator validator,
         IRegistrationNotifier notifier,
         IAccountConfirmation confirmation,
-        IRoleGroupMapper roleGroupMapper)
+        IRoleGroupMapper roleGroupMapper,
+        SignUpPolicy policy)
     {
         _accountManager = accountManager;
         _profileManager = profileManager;
@@ -34,6 +42,22 @@ public class UserAccountService : IUserAccountService
         _notifier = notifier;
         _confirmation = confirmation;
         _roleGroupMapper = roleGroupMapper;
+        _policy = policy ?? new SignUpPolicy();
+    }
+
+    /// <summary>
+    /// Initializes the service with the default sign-up policy, which allows availability checks.
+    /// </summary>
+    public UserAccountService(
+        IAccountManager accountManager,
+        IProfileManager profileManager,
+        IProfileRepository profileRepository,
+        IRegistrationValidator validator,
+        IRegistrationNotifier notifier,
+        IAccountConfirmation confirmation,
+        IRoleGroupMapper roleGroupMapper)
+        : this(accountManager, profileManager, profileRepository, validator, notifier, confirmation, roleGroupMapper, new SignUpPolicy())
+    {
     }
 
     public RegistrationResult RegisterPerson(PersonRegistrationData data)
@@ -136,12 +160,12 @@ public class UserAccountService : IUserAccountService
         return new RegistrationResult { Success = true };
     }
 
-    private static RegistrationResult HandleTakenResult()
+    private RegistrationResult HandleTakenResult()
     {
         return new RegistrationResult
         {
             Success = false,
-            HandleTaken = true,
+            HandleTaken = _policy.AllowHandleAvailabilityCheck,
             Message = RegistrationResult.RegistrationRefusedMessage,
         };
     }
