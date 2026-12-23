@@ -37,6 +37,15 @@ public sealed record OidcIssuerOptions
     /// <summary>How long clients may cache the discovery document and JWKS.</summary>
     public TimeSpan MetadataMaxAge { get; init; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>How long an authorization code may be redeemed (design A7: 60 seconds, single use).</summary>
+    public TimeSpan CodeLifetime { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>The level's configured (static) clients.  Dynamic clients come with bam.useraccounts#113.</summary>
+    public IReadOnlyList<OidcClientRecord> Clients { get; init; } = Array.Empty<OidcClientRecord>();
+
+    /// <summary>The resources the level issues access tokens for (design A5).</summary>
+    public IReadOnlyList<ProtectedResourceRecord> Resources { get; init; } = Array.Empty<ProtectedResourceRecord>();
+
     /// <summary>Throws <see cref="ArgumentException"/> naming every setting that is wrong.</summary>
     public void Validate()
     {
@@ -53,6 +62,12 @@ public sealed record OidcIssuerOptions
         {
             problems.Add($"MetadataMaxAge must be between zero and {LongestMetadataMaxAge}.");
         }
+        if (CodeLifetime <= TimeSpan.Zero || CodeLifetime > TimeSpan.FromMinutes(10))
+        {
+            problems.Add("CodeLifetime must be more than zero and at most 10 minutes.");
+        }
+        ValidateClients(problems);
+        ValidateResources(problems);
         if (problems.Count > 0)
         {
             throw new ArgumentException("The OpenID provider options are not valid. " + string.Join(" ", problems));
@@ -65,6 +80,58 @@ public sealed record OidcIssuerOptions
     public string Url(string route)
     {
         return Issuer + route;
+    }
+
+    private void ValidateClients(List<string> problems)
+    {
+        HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (OidcClientRecord client in Clients ?? Array.Empty<OidcClientRecord>())
+        {
+            if (string.IsNullOrWhiteSpace(client.ClientId) || !ids.Add(client.ClientId))
+            {
+                problems.Add($"Client id '{client.ClientId}' is blank or configured twice.");
+            }
+            if (client.TokenEndpointAuthMethod != OidcClientRecord.PublicClient && client.TokenEndpointAuthMethod != OidcClientRecord.ActorClient)
+            {
+                problems.Add($"Client '{client.ClientId}' uses '{client.TokenEndpointAuthMethod}'; only 'none' and 'private_key_jwt' are allowed (no client secrets).");
+            }
+            if (client.RedirectUris is null || client.RedirectUris.Count == 0)
+            {
+                problems.Add($"Client '{client.ClientId}' has no redirect URI.");
+                continue;
+            }
+            foreach (string uri in client.RedirectUris)
+            {
+                string? problem = OidcClientRecord.RedirectUriProblem(uri);
+                if (problem is not null)
+                {
+                    problems.Add($"Client '{client.ClientId}': {problem}");
+                }
+            }
+        }
+    }
+
+    private void ValidateResources(List<string> problems)
+    {
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ProtectedResourceRecord resource in Resources ?? Array.Empty<ProtectedResourceRecord>())
+        {
+            if (!Uri.TryCreate(resource.Resource, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps || resource.Resource.Contains('#') || uri.UserInfo.Length > 0)
+            {
+                problems.Add($"Resource '{resource.Resource}' must be an absolute https URI with no fragment or user info.");
+            }
+            if (!seen.Add(resource.Resource ?? string.Empty))
+            {
+                problems.Add($"Resource '{resource.Resource}' is configured twice.");
+            }
+            foreach (string scope in resource.Scopes.Keys)
+            {
+                if (OidcScopes.All.Contains(scope) || string.IsNullOrEmpty(scope) || !scope.All(c => c > ' ' && c < 127 && c != '"' && c != '\\'))
+                {
+                    problems.Add($"Resource '{resource.Resource}' scope '{scope}' is blank, not a scope token, or an OpenID scope.");
+                }
+            }
+        }
     }
 
     private static bool IsIssuer(string? issuer)

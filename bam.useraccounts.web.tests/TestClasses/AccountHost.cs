@@ -84,6 +84,9 @@ public sealed class AccountHost : IDisposable
     public ServiceRegistry Registry { get; }
     public string BaseUrl { get; }
 
+    /// <summary>The host's ASP.NET services, for tests that inspect what an endpoint stored.</summary>
+    public IServiceProvider Services => _app.Services;
+
     /// <summary>Binds what a host owns: the registrar, the account service, the profile repository and in-memory custody.</summary>
     public static ServiceRegistry BindHostServices(ServiceRegistry registry, SignUpFixture fixture)
     {
