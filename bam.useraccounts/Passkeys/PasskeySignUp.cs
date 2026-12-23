@@ -7,8 +7,9 @@ namespace Bam.UserAccounts.Passkeys;
 
 /// <summary>
 /// <see cref="IPasskeySignUp"/> over the passkey ceremony and the account service.  The order
-/// is deliberate: the ceremony runs first because it is what enforces handle uniqueness
-/// (<c>ProfileManager.RegisterPersonProfile</c> does not), then the profile is written, then the
+/// is deliberate: the ceremony runs first because it is what claims the handle for a passkey
+/// (<c>ProfileManager.RegisterPersonProfile</c> also refuses a taken handle, but only after the ceremony would
+/// have run), then the profile is written, then the
 /// host's steps run.  A profile fault after the passkey has claimed the handle is logged and
 /// reported, never thrown: the person can sign in and <see cref="CompleteProfile"/> finishes the job.
 /// Every refusal is logged at warning level with its <see cref="SignUpRefusal"/> and the handle;
@@ -22,8 +23,9 @@ public sealed class PasskeySignUp : IPasskeySignUp
     // A handle is at most 64 characters once accepted; a refused one is logged cut to this length.
     private const int PrintableHandleLength = 40;
 
-    // The profile store doesn't enforce one person per handle, so the existence check and the
-    // write happen under one lock. It covers one process; custody across processes is #4.
+    // ProfileManager refuses a taken handle under its own lock (bam.protocol#296), but this check and the write
+    // also happen under one lock here, so two completions in this process write one profile. It covers one
+    // process; custody across processes is #4 and bam.protocol#298.
     private static readonly object ProfileLock = new object();
 
     private readonly IPasskeyCeremony _ceremony;

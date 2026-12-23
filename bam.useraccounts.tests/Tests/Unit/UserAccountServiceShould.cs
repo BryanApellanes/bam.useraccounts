@@ -8,6 +8,7 @@ using Bam.Protocol.Profile;
 using Bam.Protocol.Profile.Registration;
 using Bam.Test;
 using Bam.UserAccounts;
+using Bam.UserAccounts.Passkeys;
 using NSubstitute;
 
 namespace Bam.UserAccounts.Tests.Unit;
@@ -477,6 +478,127 @@ public class UserAccountServiceShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ReturnAFailedResultForATakenPersonHandle()
+    {
+        After.Setup(reg =>
+        {
+            SetupDefaults(reg);
+            reg.Get<IAccountManager>().RegisterAccount(Arg.Any<PersonRegistrationData>())
+                .Returns<AccountData>(_ => throw new PersonHandleTakenException("janedoe"));
+        })
+        .When<IUserAccountService>("registers a person whose handle is taken (bam.useraccounts#99)", (svc, reg) =>
+        {
+            RegistrationResult result = svc.RegisterPerson(new PersonRegistrationData { FirstName = "Jane", LastName = "Doe", Email = "jane@example.com", Handle = "janedoe" });
+            int notified = reg.Get<IRegistrationNotifier>().ReceivedCalls().Count();
+            return new TakenResultOutcome(result.Success, result.HandleTaken, result.Message, result.AccountData == null && result.Profile == null, notified);
+        })
+        .TheTest
+        .ShouldPass<TakenResultOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the registration failed", !outcome.Success);
+            because.ItsTrue("it says the handle is taken", outcome.HandleTaken);
+            because.ItsTrue($"with the generic message ({outcome.Message})", outcome.Message == RegistrationResult.RegistrationRefusedMessage);
+            because.ItsTrue("and no account or profile", outcome.NothingReturned);
+            because.ItsTrue($"nobody was notified ({outcome.Notified})", outcome.Notified == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReturnAFailedResultForATakenAgentHandle()
+    {
+        After.Setup(reg =>
+        {
+            SetupDefaults(reg);
+            reg.Get<IProfileManager>().RegisterAgent(Arg.Any<AgentRegistrationData>())
+                .Returns<AgentData>(_ => throw new AgentHandleTakenException("laptop"));
+        })
+        .When<IUserAccountService>("registers an agent whose handle is taken (bam.useraccounts#101)", (svc, reg) =>
+        {
+            RegistrationResult result = svc.RegisterAgent(new AgentRegistrationData { Handle = "laptop", Name = "jane@laptop", PersonHandle = "person-abc", DeviceHandle = "device-xyz" });
+            return new TakenResultOutcome(result.Success, result.HandleTaken, result.Message, result.AccountData == null && result.Profile == null, 0);
+        })
+        .TheTest
+        .ShouldPass<TakenResultOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the registration failed", !outcome.Success);
+            because.ItsTrue("it says the handle is taken", outcome.HandleTaken);
+            because.ItsTrue($"with the generic message ({outcome.Message})", outcome.Message == RegistrationResult.RegistrationRefusedMessage);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void HideATakenHandleWhenThePolicyHidesAvailability()
+    {
+        After.Setup(SetupDefaults)
+        .When<IUserAccountService>("registers a taken person and agent handle with availability checks off, through dependency injection (bam.useraccounts#107 review)", (svc, reg) =>
+        {
+            ServiceRegistry hidden = new ServiceRegistry();
+            IAccountManager accounts = Substitute.For<IAccountManager>();
+            accounts.RegisterAccount(Arg.Any<PersonRegistrationData>()).Returns<AccountData>(_ => throw new PersonHandleTakenException("janedoe"));
+            IProfileManager profiles = Substitute.For<IProfileManager>();
+            profiles.RegisterAgent(Arg.Any<AgentRegistrationData>()).Returns<AgentData>(_ => throw new AgentHandleTakenException("laptop"));
+            hidden.For<IAccountManager>().Use(accounts);
+            hidden.For<IProfileManager>().Use(profiles);
+            hidden.For<IProfileRepository>().Use(Substitute.For<IProfileRepository>());
+            hidden.For<IRegistrationValidator>().Use(new DefaultRegistrationValidator());
+            hidden.For<IRegistrationNotifier>().Use(Substitute.For<IRegistrationNotifier>());
+            hidden.For<IAccountConfirmation>().Use(Substitute.For<IAccountConfirmation>());
+            hidden.For<IRoleGroupMapper>().Use(Substitute.For<IRoleGroupMapper>());
+            hidden.For<SignUpPolicy>().UseSingleton(new SignUpPolicy { AllowHandleAvailabilityCheck = false });
+            hidden.For<IUserAccountService>().Use<UserAccountService>();
+
+            IUserAccountService service = hidden.Get<IUserAccountService>();
+            RegistrationResult person = service.RegisterPerson(new PersonRegistrationData { FirstName = "Jane", LastName = "Doe", Email = "jane@example.com", Handle = "janedoe" });
+            RegistrationResult agent = service.RegisterAgent(new AgentRegistrationData { Handle = "laptop", Name = "jane@laptop", PersonHandle = "person-abc", DeviceHandle = "device-xyz" });
+            return new HiddenTakenOutcome(person.Success, person.HandleTaken, person.Message, agent.Success, agent.HandleTaken, agent.Message);
+        })
+        .TheTest
+        .ShouldPass<HiddenTakenOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("both registrations failed", !outcome.PersonSuccess && !outcome.AgentSuccess);
+            because.ItsTrue("neither says the handle is taken", !outcome.PersonHandleTaken && !outcome.AgentHandleTaken);
+            because.ItsTrue("both carry the generic message", outcome.PersonMessage == RegistrationResult.RegistrationRefusedMessage && outcome.AgentMessage == RegistrationResult.RegistrationRefusedMessage);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ResolveWithTheDefaultPolicyWhenNoneIsRegistered()
+    {
+        After.Setup(SetupDefaults)
+        .When<IUserAccountService>("resolves the service from a registry with no SignUpPolicy registered", (svc, reg) =>
+        {
+            ServiceRegistry plain = new ServiceRegistry();
+            IAccountManager accounts = Substitute.For<IAccountManager>();
+            accounts.RegisterAccount(Arg.Any<PersonRegistrationData>()).Returns<AccountData>(_ => throw new PersonHandleTakenException("janedoe"));
+            plain.For<IAccountManager>().Use(accounts);
+            plain.For<IProfileManager>().Use(Substitute.For<IProfileManager>());
+            plain.For<IProfileRepository>().Use(Substitute.For<IProfileRepository>());
+            plain.For<IRegistrationValidator>().Use(new DefaultRegistrationValidator());
+            plain.For<IRegistrationNotifier>().Use(Substitute.For<IRegistrationNotifier>());
+            plain.For<IAccountConfirmation>().Use(Substitute.For<IAccountConfirmation>());
+            plain.For<IRoleGroupMapper>().Use(Substitute.For<IRoleGroupMapper>());
+            plain.For<IUserAccountService>().Use<UserAccountService>();
+
+            RegistrationResult person = plain.Get<IUserAccountService>().RegisterPerson(new PersonRegistrationData { FirstName = "Jane", LastName = "Doe", Email = "jane@example.com", Handle = "janedoe" });
+            return new TakenResultOutcome(person.Success, person.HandleTaken, person.Message, person.AccountData == null, 0);
+        })
+        .TheTest
+        .ShouldPass<TakenResultOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the registration failed", !outcome.Success);
+            because.ItsTrue("the default policy allows saying the handle is taken", outcome.HandleTaken);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void DelegateRoleRemovalToRoleGroupMapper()
     {
         After.Setup(SetupDefaults)
@@ -494,4 +616,8 @@ public class UserAccountServiceShould : UnitTestMenuContainer
         .SoBeHappy()
         .UnlessItFailed();
     }
+
+    private sealed record HiddenTakenOutcome(bool PersonSuccess, bool PersonHandleTaken, string PersonMessage, bool AgentSuccess, bool AgentHandleTaken, string AgentMessage);
+
+    private sealed record TakenResultOutcome(bool Success, bool HandleTaken, string Message, bool NothingReturned, int Notified);
 }
