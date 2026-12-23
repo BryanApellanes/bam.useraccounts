@@ -72,8 +72,18 @@ public class PasskeyInventoryShould : UnitTestMenuContainer
             bool blankHandle = inventory.Rename("", "cred-a1", "anonymous") || inventory.Rename("bob", "cred-b-pending", "not yet mine");
             bool longName = inventory.Rename("alice", "cred-a1", new string('n', 200));
             int longLength = custody.FindByCredentialId("cred-a1")?.Name?.Length ?? 0;
+            bool spoofed = inventory.Rename("alice", "cred-a1", "iPhone\u202Eenohp\u200B");
+            string? spoofedName = custody.FindByCredentialId("cred-a1")?.Name;
+            bool hidden = inventory.Rename("alice", "cred-a1", "\u202E\u200B");
+            string? hiddenName = custody.FindByCredentialId("cred-a1")?.Name;
             bool cleared = inventory.Rename("alice", "cred-a2", " ");
-            return new RenameOutcome(own, ownName, others, custody.FindByCredentialId("cred-b1")?.Name, unknown, blankHandle, longName, longLength, cleared, custody.FindByCredentialId("cred-a2")?.Name);
+            return new RenameOutcome(own, ownName, others, custody.FindByCredentialId("cred-b1")?.Name, unknown, blankHandle, longName, longLength, cleared, custody.FindByCredentialId("cred-a2")?.Name)
+            {
+                Spoofed = spoofed,
+                SpoofedName = spoofedName,
+                Hidden = hidden,
+                HiddenName = hiddenName
+            };
         })
         .TheTest
         .ShouldPass<RenameOutcome>((because, outcome) =>
@@ -83,6 +93,8 @@ public class PasskeyInventoryShould : UnitTestMenuContainer
             because.ItsTrue("nor an unknown credential, nor without a handle, nor a pending one", !outcome.Unknown && !outcome.BlankHandle);
             because.ItsTrue("a long name is cut to the limit", outcome.LongName && outcome.LongLength == PasskeyInventory.MaxNameLength);
             because.ItsTrue("a blank name clears it", outcome.Cleared && outcome.ClearedName is null);
+            because.ItsTrue($"bidi and zero-width characters are dropped (#77) ({outcome.SpoofedName})", outcome.Spoofed && outcome.SpoofedName == "iPhoneenohp");
+            because.ItsTrue("a name of hidden characters only clears it", outcome.Hidden && outcome.HiddenName is null);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -147,7 +159,13 @@ public class PasskeyInventoryShould : UnitTestMenuContainer
 
     private sealed record ListOutcome(IReadOnlyList<PasskeyCredentialData> Alices, IReadOnlyList<PasskeyCredentialData> Bobs, IReadOnlyList<PasskeyCredentialData> Nobodys, IReadOnlyList<PasskeyCredentialData> Blank);
 
-    private sealed record RenameOutcome(bool Own, string? OwnName, bool Others, string? OthersName, bool Unknown, bool BlankHandle, bool LongName, int LongLength, bool Cleared, string? ClearedName);
+    private sealed record RenameOutcome(bool Own, string? OwnName, bool Others, string? OthersName, bool Unknown, bool BlankHandle, bool LongName, int LongLength, bool Cleared, string? ClearedName)
+    {
+        public bool Spoofed { get; init; }
+        public string? SpoofedName { get; init; }
+        public bool Hidden { get; init; }
+        public string? HiddenName { get; init; }
+    }
 
     private sealed record RemoveOutcome(PasskeyRemoval Others, PasskeyRemoval Unknown, PasskeyRemoval BobsLast, PasskeyRemoval KeySet, PasskeyRemoval Again, PasskeyRemoval AlicesLast,
         List<string> AlicesRemaining, int BobsRemaining);

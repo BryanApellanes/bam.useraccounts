@@ -76,12 +76,9 @@ public sealed class PasskeyInventory : IPasskeyInventory
         {
             return false;
         }
-        string? trimmed = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
-        if (trimmed is not null && trimmed.Length > MaxNameLength)
-        {
-            trimmed = trimmed.Substring(0, MaxNameLength).TrimEnd();
-        }
-        bool renamed = _credentials.SetName(personHandle, credential.CredentialId, trimmed);
+        // Cleaned like a linking device's name: the owner reads it to tell their passkeys apart (bam.useraccounts#77).
+        string? cleaned = PasskeyName.Clean(name, MaxNameLength);
+        bool renamed = _credentials.SetName(personHandle, credential.CredentialId, cleaned);
         if (renamed)
         {
             Log.Info("Passkey {0} of {1} renamed", credential.CredentialId, personHandle);
