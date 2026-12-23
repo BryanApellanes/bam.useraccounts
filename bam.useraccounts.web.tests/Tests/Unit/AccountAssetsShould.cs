@@ -58,7 +58,7 @@ public class AccountAssetsShould : UnitTestMenuContainer
                 string folder = Path.Combine(root, "_content", "bam.useraccounts.web");
                 Directory.CreateDirectory(folder);
                 string module = Path.Combine(folder, "passkeys.js");
-                File.WriteAllText(module, "export const wire = 1;", Encoding.UTF8);
+                File.WriteAllBytes(module, Encoding.UTF8.GetBytes("export const wire = 1;"));
                 string first;
                 string again;
                 string changed;
@@ -68,7 +68,7 @@ public class AccountAssetsShould : UnitTestMenuContainer
                     first = AccountAssets.VersionOf(provider, AccountRoutes.Module);
                     again = AccountAssets.VersionOf(provider, AccountRoutes.Module);
                 }
-                File.WriteAllText(module, "export const wire = 2;", Encoding.UTF8);
+                File.WriteAllBytes(module, Encoding.UTF8.GetBytes("export const wire = 2;"));
                 using (PhysicalFileProvider provider = new PhysicalFileProvider(root))
                 {
                     changed = AccountAssets.VersionOf(provider, AccountRoutes.Module);
