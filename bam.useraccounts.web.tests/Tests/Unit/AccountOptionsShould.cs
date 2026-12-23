@@ -35,8 +35,8 @@ public class AccountOptionsShould : UnitTestMenuContainer
                 problems.Add(Problem(site => site.Cookie.SessionLifetime = TimeSpan.Zero));
                 problems.Add(Problem(site => site.Cookie.SameSite = SameSiteMode.None));
                 problems.Add(Problem(site => site.RateLimits.PermitLimit = 0));
-                problems.Add(Problem(site => site.RateLimits.DeviceClaimPermitLimit = 0));
                 problems.Add(Problem(site => site.SignUp.HandlePattern = "("));
+                problems.Add(Problem(site => site.RateLimits.DeviceClaimPermitLimit = 0));
                 return problems;
             })
             .TheTest
@@ -57,6 +57,7 @@ public class AccountOptionsShould : UnitTestMenuContainer
                 because.ItsTrue("SameSite=None is refused", problems[12].Contains("SameSite", StringComparison.Ordinal));
                 because.ItsTrue("a zero permit limit is refused", problems[13].Contains("PermitLimit", StringComparison.Ordinal));
                 because.ItsTrue("an invalid handle pattern is refused", problems[14].Contains("HandlePattern", StringComparison.Ordinal));
+                because.ItsTrue("a zero claim-poll limit is refused", problems[15].Contains("DeviceClaimPermitLimit", StringComparison.Ordinal));
             })
             .SoBeHappy()
             .UnlessItFailed();
