@@ -377,6 +377,20 @@ expect("taking it back denies the approved link", fetched.length === 1 && fetche
 await click(approve, {});
 expect("approve does nothing without a fresh preview", fetched.length === 0, fetched);
 
+let gets = 0;
+const realGet = navigator.credentials.get;
+navigator.credentials.get = async (options) => { gets++; return realGet(options); };
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-2", options: {} } }]);
+expect("approve asks for no passkey when the code now names another link than the one previewed (#77)",
+    fetched.length === 1 && fetched[0].url === "/account/devices/link/approve/begin" && gets === 0 && approvedArea.hidden === true
+    && statusOf(managePage) === "That didn't work.", { fetched, gets, status: statusOf(managePage) });
+navigator.credentials.get = realGet;
+await click(lookUp, previewed);
+await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
+expect("the same code, still naming the previewed link, approves", statusOf(managePage) === "Approved." && approvedArea.hidden === false, statusOf(managePage));
+await click(takeBack, { linkId: "l-1", outcome: "denied" });
+
 await click(lookUp, previewed);
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
 await click(takeBack, {}, [{ status: 409, body: { error: "DeviceLinkUsed", message: "<b>server text</b>" } }]);
@@ -395,10 +409,11 @@ expect("a take-back refused as not this account's keeps the button and doesn't c
 await click(takeBack, { linkId: "l-1", outcome: "denied" });
 
 
-for (const code of ["DeviceLinkDenied", "DeviceLinkLocked"]) {
+// The server answers Denied with 409 and Locked with 423 (bam.useraccounts#75 review).
+for (const [code, status] of [["DeviceLinkDenied", 409], ["DeviceLinkLocked", 423]]) {
     await click(lookUp, previewed);
     await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
-    await click(takeBack, {}, [{ status: 409, body: { error: code } }]);
+    await click(takeBack, {}, [{ status, body: { error: code } }]);
     expect(`a take-back answered ${code} counts as taken back`, statusOf(managePage) === "Taken back." && approvedArea.hidden === true, statusOf(managePage));
 }
 
