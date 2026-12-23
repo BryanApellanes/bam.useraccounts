@@ -59,7 +59,7 @@ public static class OidcEndpoints
 
     // GET /oauth/authorize (bam.useraccounts#110): validate, make sure the person is signed in
     // with a passkey, ask the consent decision, then send a single-use code back to the client.
-    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options)
+    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options, FreshSignInTickets fresh, TimeProvider clock)
     {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -81,7 +81,9 @@ public static class OidcEndpoints
         AuthorizationRequest request = check.Request!;
         string? handle = AccountPrincipal.Handle(context.User);
         string? credentialId = AccountPrincipal.CredentialId(context.User);
-        bool signedIn = context.User.Identity?.IsAuthenticated == true && handle is not null && credentialId is not null;
+        DateTimeOffset? signedInAt = AuthTime(context.User);
+        // A session without a readable auth_time can't show how old it is, so it doesn't count (bam.useraccounts#124).
+        bool signedIn = context.User.Identity?.IsAuthenticated == true && handle is not null && credentialId is not null && signedInAt is not null;
         if (signedIn && !session.StillHeld(handle!, credentialId!))
         {
             // The cookie is only rechecked every RevalidateEvery; a code is a new grant, so check
@@ -90,14 +92,25 @@ public static class OidcEndpoints
             await session.SignOutAsync(context);
             signedIn = false;
         }
+        bool asksForFresh = request.PromptLogin || request.MaxAge is not null;
         if (!signedIn)
         {
             if (request.PromptNone)
             {
                 return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.LoginRequired), ("error_description", "The person is not signed in."));
             }
-            // Sign in with a passkey, then come back to this same request.
-            return Results.Redirect(AccountRoutes.WithReturnUrl(AccountRoutes.SignIn, context.Request.Path + context.Request.QueryString));
+            // Sign in with a passkey, then come back to this same request.  When the client asked
+            // for a fresh sign-in, the ticket lets that sign-in count when the person returns.
+            return SignInAgain(context, query, fresh, asksForFresh);
+        }
+        DateTimeOffset authTime = signedInAt!.Value;
+        if (request.NeedsFreshSignIn(authTime, clock.GetUtcNow()) && !fresh.SignedInFreshFor(query, authTime))
+        {
+            if (request.PromptNone)
+            {
+                return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.LoginRequired), ("error_description", "The person's sign-in is older than max_age."));
+            }
+            return SignInAgain(context, query, fresh, ticket: true);
         }
         if (await consent.DecideAsync(handle!, request) != ConsentAnswer.Approved)
         {
@@ -114,7 +127,7 @@ public static class OidcEndpoints
             Resource = request.Resource.Resource,
             Handle = handle!,
             CredentialId = credentialId!,
-            AuthTime = AuthTime(context.User)
+            AuthTime = authTime
         });
         if (code is null)
         {
@@ -122,6 +135,19 @@ public static class OidcEndpoints
             return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.TemporarilyUnavailable), ("error_description", "Too many sign-ins are in progress for this person; finish or wait a minute."));
         }
         return Back(request.RedirectUri, options, request.State, ("code", code));
+    }
+
+    // Sends the person to the passkey sign-in page with this request as the way back, carrying a
+    // fresh-sign-in ticket when the client asked for one (bam.useraccounts#124).  The page always
+    // asks for a passkey, even when a session cookie exists, and replaces the cookie.
+    private static IResult SignInAgain(HttpContext context, IReadOnlyDictionary<string, IReadOnlyList<string>> query, FreshSignInTickets fresh, bool ticket)
+    {
+        string back = context.Request.Path + FreshSignInTickets.WithoutTicket(query);
+        if (ticket)
+        {
+            back += (back.Contains('?') ? "&" : "?") + FreshSignInTickets.Parameter + "=" + Uri.EscapeDataString(fresh.Issue(query));
+        }
+        return Results.Redirect(AccountRoutes.WithReturnUrl(AccountRoutes.SignIn, back));
     }
 
     // Redirects to the client's (already trusted) redirect URI with the response parameters,
@@ -137,12 +163,12 @@ public static class OidcEndpoints
         return Results.Redirect(Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(redirectUri, query));
     }
 
-    private static DateTimeOffset AuthTime(System.Security.Claims.ClaimsPrincipal principal)
+    private static DateTimeOffset? AuthTime(System.Security.Claims.ClaimsPrincipal principal)
     {
         string? value = principal.FindFirst(AccountClaims.AuthenticationTime)?.Value;
-        return long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long seconds)
+        return value is not null && value.Length <= 12 && long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long seconds)
             ? DateTimeOffset.FromUnixTimeSeconds(seconds)
-            : DateTimeOffset.UtcNow;
+            : null;
     }
 
     private static IResult Metadata<TDocument>(HttpContext context, TDocument document, OidcIssuerOptions options) where TDocument : class

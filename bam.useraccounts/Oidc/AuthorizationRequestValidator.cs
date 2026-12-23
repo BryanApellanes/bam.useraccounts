@@ -7,9 +7,10 @@ namespace Bam.UserAccounts.Oidc;
 /// everything else, with errors sent back to the trusted redirect URI.
 /// <para>
 /// Organization sign-in (<c>tenant</c>, design A13) is refused until bam.protocol#301 lands; so
-/// are <c>max_age</c> and the <c>prompt</c> values other than <c>none</c>, which need a forced
-/// fresh sign-in the account pages don't offer yet.  A client that asks for them is told so
-/// rather than silently given less than it asked for.
+/// are the <c>prompt</c> values other than <c>none</c> and <c>login</c> (<c>consent</c> waits for
+/// the consent screen, bam.sites#193).  A client that asks for them is told so rather than
+/// silently given less than it asked for.  <c>max_age</c> and <c>prompt=login</c> ask the person
+/// to sign in again (bam.useraccounts#124).
 /// </para>
 /// </summary>
 public sealed class AuthorizationRequestValidator
@@ -98,9 +99,24 @@ public sealed class AuthorizationRequestValidator
             return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "Organization sign-in is not available yet.");
         }
         string? prompt = One(query, "prompt");
-        if (Has(query, "max_age") || (prompt is not null && prompt != "none"))
+        List<string> prompts = prompt is null ? new List<string>() : prompt.Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal).ToList();
+        if (prompts.Any(value => value != "none" && value != "login"))
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "max_age and prompt values other than none are not supported yet.");
+            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "Only the prompt values none and login are supported.");
+        }
+        if (prompts.Contains("none") && prompts.Count > 1)
+        {
+            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "prompt=none can't be combined with other prompt values.");
+        }
+        int? maxAge = null;
+        if (Has(query, "max_age"))
+        {
+            string? maxAgeText = One(query, "max_age");
+            if (maxAgeText is null || maxAgeText.Length > 9 || !int.TryParse(maxAgeText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int parsed))
+            {
+                return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "max_age must be a whole number of seconds.");
+            }
+            maxAge = parsed;
         }
         string? dpopJkt = One(query, "dpop_jkt");
         if (dpopJkt is not null && (dpopJkt.Length != 43 || !dpopJkt.All(PkceVerifier.IsBase64Url)))
@@ -145,7 +161,9 @@ public sealed class AuthorizationRequestValidator
                 State = state,
                 Nonce = One(query, "nonce"),
                 DpopJkt = dpopJkt,
-                PromptNone = prompt == "none"
+                PromptNone = prompts.Contains("none"),
+                PromptLogin = prompts.Contains("login"),
+                MaxAge = maxAge
             }
         };
     }

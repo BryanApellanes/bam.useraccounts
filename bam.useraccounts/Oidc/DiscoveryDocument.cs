@@ -23,6 +23,7 @@ public sealed record DiscoveryDocument
     [JsonProperty("id_token_signing_alg_values_supported")] public required IReadOnlyList<string> IdTokenSigningAlgValuesSupported { get; init; }
     [JsonProperty("token_endpoint_auth_methods_supported")] public required IReadOnlyList<string> TokenEndpointAuthMethodsSupported { get; init; }
     [JsonProperty("token_endpoint_auth_signing_alg_values_supported")] public required IReadOnlyList<string> TokenEndpointAuthSigningAlgValuesSupported { get; init; }
+    [JsonProperty("prompt_values_supported")] public required IReadOnlyList<string> PromptValuesSupported { get; init; }
     [JsonProperty("code_challenge_methods_supported")] public required IReadOnlyList<string> CodeChallengeMethodsSupported { get; init; }
     [JsonProperty("dpop_signing_alg_values_supported")] public required IReadOnlyList<string> DpopSigningAlgValuesSupported { get; init; }
     [JsonProperty("claims_supported")] public required IReadOnlyList<string> ClaimsSupported { get; init; }
@@ -50,6 +51,7 @@ public sealed record DiscoveryDocument
             TokenEndpointAuthMethodsSupported = new[] { "none", "private_key_jwt" },
             TokenEndpointAuthSigningAlgValuesSupported = new[] { "ES256" },
             CodeChallengeMethodsSupported = new[] { "S256" },
+            PromptValuesSupported = new[] { "none", "login" },
             DpopSigningAlgValuesSupported = new[] { "ES256" },
             ClaimsSupported = new[] { "sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "name", "email" }
         };
