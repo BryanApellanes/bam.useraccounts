@@ -1,0 +1,210 @@
+using System.Net;
+using Bam.DependencyInjection;
+using Bam.Encryption;
+using Bam.Protocol.Profile;
+using Bam.Test;
+using Bam.UserAccounts.Oidc;
+using Bam.UserAccounts.Passkeys;
+using Bam.UserAccounts.Tests.TestClasses;
+using Bam.UserAccounts.Web.Oidc;
+using Bam.UserAccounts.Web.Tests.TestClasses;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Primitives;
+
+namespace Bam.UserAccounts.Web.Tests.Unit;
+
+[UnitTestMenu("OIDC authorize Should", Selector = "oidcz")]
+public class OidcAuthorizeShould : UnitTestMenuContainer
+{
+    private const string Issuer = "https://test.whoiam.is";
+    private const string Redirect = "https://test.bamapps.net/samples/oidc/callback";
+    private const string Resource = "https://test.whoiam.is/oauth/userinfo";
+    private const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    private const string Jkt = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
+
+    public OidcAuthorizeShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
+
+    [UnitTest]
+    public void SendAPersonWhoIsNotSignedInToSignInAndBack()
+    {
+        When.A<string>("starts an authorization without a session, with and without prompt=none", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: true);
+            AccountReply first = host.Get(path);
+            AccountReply silent = host.Get(path + "&prompt=none");
+            return new SignInOutcome(path, first, silent);
+        })
+        .TheTest
+        .ShouldPass<SignInOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"it goes to the passkey sign-in page with this request as the return URL ({outcome.First.Status} {outcome.First.Location})",
+                outcome.First.Status == HttpStatusCode.Redirect && outcome.First.Location == AccountRoutes.WithReturnUrl(AccountRoutes.SignIn, outcome.Path));
+            because.ItsTrue($"and isn't cached ({outcome.First.CacheControl})", outcome.First.CacheControl == "no-store");
+            Dictionary<string, StringValues> silent = Params(outcome.Silent.Location);
+            because.ItsTrue($"with prompt=none it goes back to the client: login_required, state and iss ({outcome.Silent.Location})",
+                outcome.Silent.Location!.StartsWith(Redirect + "?", StringComparison.Ordinal) && silent["error"] == "login_required" && silent["state"] == "s-1" && silent["iss"] == Issuer && !silent.ContainsKey("code"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void SendASignedInPersonBackWithASingleUseCode()
+    {
+        When.A<string>("signs up, then authorizes with a consent decision that approves and a dpop_jkt", () => Authorize() + "&dpop_jkt=" + Jkt, (path) =>
+        {
+            using AccountHost host = OidcHost(approve: true);
+            string cookie = host.SignUp("alice", "Alice", new SyntheticAuthenticator()).SessionCookie!;
+            AccountReply reply = host.Get(path, cookie);
+            Dictionary<string, StringValues> parameters = Params(reply.Location);
+            AuthorizationCodes codes = host.Services.GetRequiredService<AuthorizationCodes>();
+            CodeTake take = codes.TakeAsync(parameters.TryGetValue("code", out StringValues code) ? code.ToString() : null).GetAwaiter().GetResult();
+            CodeTake again = codes.TakeAsync(code.ToString()).GetAwaiter().GetResult();
+            return new CodeOutcome(reply, parameters, take, again);
+        })
+        .TheTest
+        .ShouldPass<CodeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"it redirects to the client with code, state and iss ({outcome.Reply.Location})",
+                outcome.Reply.Status == HttpStatusCode.Redirect && outcome.Reply.Location!.StartsWith(Redirect + "?", StringComparison.Ordinal)
+                && outcome.Parameters.ContainsKey("code") && outcome.Parameters["state"] == "s-1" && outcome.Parameters["iss"] == Issuer && !outcome.Parameters.ContainsKey("error"));
+            AuthorizationCodeContext? context = outcome.Take.Context;
+            because.ItsTrue("the code is bound to the person, client, redirect, challenge, nonce, scopes and resource",
+                outcome.Take.Outcome == CodeTakeOutcome.Taken && context is not null && context.Handle == "alice" && context.CredentialId.Length > 0
+                && context.ClientId == "sample" && context.RedirectUri == Redirect && context.CodeChallenge == Challenge && context.Nonce == "n-1"
+                && string.Join(" ", context.Scopes) == "openid profile" && context.Resource == Resource && context.Tenant is null);
+            because.ItsTrue($"and to the DPoP key the client named ({context!.DpopJkt})", context.DpopJkt == Jkt);
+            because.ItsTrue("and it's the person's real sign-in time", context!.AuthTime > DateTimeOffset.UtcNow.AddMinutes(-5));
+            because.ItsTrue("it can be taken only once", outcome.Again.Outcome == CodeTakeOutcome.Reused);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void IssueNoCodeToTheSessionOfARemovedPasskey()
+    {
+        When.A<string>("removes the passkey a session was opened with, then authorizes from that session inside the recheck interval", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: true, configure: site => site.Cookie.RevalidateEvery = TimeSpan.FromMinutes(5));
+            SyntheticAuthenticator first = new SyntheticAuthenticator();
+            SyntheticAuthenticator second = new SyntheticAuthenticator();
+            string firstSession = host.SignUp("carol", "Carol", first).SessionCookie!;
+            AccountReply begun = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), firstSession);
+            byte[] challenge = Base64UrlEncoder.Default.Decode(begun.As<CreationOptionsResponse>().Options.Challenge);
+            host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { CeremonyId = begun.As<CreationOptionsResponse>().CeremonyId, Credential = second.Register(challenge) }, firstSession);
+            string secondSession = host.SignIn(second, "carol").SessionCookie!;
+            AccountReply before = host.Get(path + "&prompt=none", firstSession);
+            AccountReply removed = host.Delete("/account/passkeys/" + first.CredentialIdBase64Url, secondSession);
+            AccountReply silent = host.Get(path + "&prompt=none", firstSession);
+            AccountReply interactive = host.Get(path, firstSession);
+            AccountReply survivor = host.Get(path + "&prompt=none", secondSession);
+            return new RemovedOutcome(path, before, removed, silent, interactive, survivor);
+        })
+        .TheTest
+        .ShouldPass<RemovedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"before the removal the session gets a code ({outcome.Before.Location})", Params(outcome.Before.Location).ContainsKey("code"));
+            because.ItsTrue($"the passkey is removed from the other session ({outcome.Removed.Status})", outcome.Removed.Status == HttpStatusCode.OK);
+            Dictionary<string, StringValues> silent = Params(outcome.Silent.Location);
+            because.ItsTrue($"afterwards prompt=none gets login_required and no code ({outcome.Silent.Location})",
+                silent.TryGetValue("error", out StringValues error) && error == "login_required" && !silent.ContainsKey("code"));
+            because.ItsTrue("and the session's cookie is cleared", outcome.Silent.ClearsSession);
+            because.ItsTrue($"an interactive request goes to sign-in ({outcome.Interactive.Location})",
+                outcome.Interactive.Status == HttpStatusCode.Redirect && outcome.Interactive.Location == AccountRoutes.WithReturnUrl(AccountRoutes.SignIn, outcome.Path));
+            because.ItsTrue($"the session that removed it still gets a code ({outcome.Survivor.Location})", Params(outcome.Survivor.Location).ContainsKey("code"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void IssueNoCodeUntilThePersonHasApproved()
+    {
+        When.A<string>("signs up, then authorizes with the default consent decision", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("bob", "Bob", new SyntheticAuthenticator()).SessionCookie!;
+            return host.Get(path, cookie);
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, reply) =>
+        {
+            Dictionary<string, StringValues> parameters = Params(reply.Location);
+            because.ItsTrue($"it goes back to the client with consent_required and no code ({reply.Location})",
+                reply.Status == HttpStatusCode.Redirect && parameters["error"] == "consent_required" && !parameters.ContainsKey("code") && parameters["state"] == "s-1");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ShowAnUntrustedRedirectErrorWithoutRedirecting()
+    {
+        When.A<string>("authorizes with a redirect URI the client didn't register", () => Authorize().Replace(Uri.EscapeDataString(Redirect), Uri.EscapeDataString("https://evil.example/cb"), StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: true);
+            string cookie = host.SignUp("carol", "Carol", new SyntheticAuthenticator()).SessionCookie!;
+            return host.Get(path, cookie);
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, reply) =>
+        {
+            because.ItsTrue($"it answers 400 on the provider and doesn't redirect ({reply.Status} {reply.Location} {reply.Body})",
+                reply.Status == HttpStatusCode.BadRequest && reply.Location is null && reply.Body.StartsWith("invalid_request", StringComparison.Ordinal) && !reply.Body.Contains("evil.example", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static string Authorize()
+    {
+        return OidcRoutes.Authorize + "?client_id=sample&redirect_uri=" + Uri.EscapeDataString(Redirect) + "&response_type=code&scope=openid%20profile&state=s-1&nonce=n-1"
+            + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(Resource);
+    }
+
+    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null)
+    {
+        INamedKeyStorage storage = new MemoryNamedKeyStorage();
+        OidcIssuerOptions options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            CreateSigningKeyIfMissing = true,
+            Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } },
+            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } }
+        };
+        return new AccountHost(
+            configure: configure,
+            bind: registry => registry.For<INamedKeyStorage>().UseSingleton(storage),
+            services: (services, registry) =>
+            {
+                services.AddOidcProvider(registry, options);
+                if (approve)
+                {
+                    services.AddSingleton<IConsentDecision>(new ApproveAll());
+                }
+            },
+            routes: app => app.MapOidc());
+    }
+
+    private static Dictionary<string, StringValues> Params(string? location)
+    {
+        if (location is null || !location.Contains('?'))
+        {
+            return new Dictionary<string, StringValues>();
+        }
+        return QueryHelpers.ParseQuery(location.Substring(location.IndexOf('?'))).ToDictionary(pair => pair.Key, pair => pair.Value);
+    }
+
+    private sealed class ApproveAll : IConsentDecision
+    {
+        public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
+    }
+
+    private sealed record SignInOutcome(string Path, AccountReply First, AccountReply Silent);
+
+    private sealed record RemovedOutcome(string Path, AccountReply Before, AccountReply Removed, AccountReply Silent, AccountReply Interactive, AccountReply Survivor);
+
+    private sealed record CodeOutcome(AccountReply Reply, Dictionary<string, StringValues> Parameters, CodeTake Take, CodeTake Again);
+}

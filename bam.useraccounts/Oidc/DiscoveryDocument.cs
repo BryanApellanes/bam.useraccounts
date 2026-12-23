@@ -41,7 +41,7 @@ public sealed record DiscoveryDocument
             AuthorizationEndpoint = options.Url(OidcRoutes.Authorize),
             TokenEndpoint = options.Url(OidcRoutes.Token),
             JwksUri = options.Url(OidcRoutes.Jwks),
-            ScopesSupported = new[] { "openid", "profile", "email", "offline_access" },
+            ScopesSupported = new[] { OidcScopes.OpenId, OidcScopes.Profile, OidcScopes.Email, OidcScopes.OfflineAccess },
             ResponseTypesSupported = new[] { "code" },
             ResponseModesSupported = new[] { "query" },
             GrantTypesSupported = new[] { "authorization_code", "refresh_token" },

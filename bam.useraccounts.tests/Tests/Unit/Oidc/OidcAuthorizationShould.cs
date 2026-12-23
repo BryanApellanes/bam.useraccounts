@@ -1,0 +1,320 @@
+using Bam.DependencyInjection;
+using Bam.Protocol;
+using Bam.Test;
+using Bam.UserAccounts.Oidc;
+
+namespace Bam.UserAccounts.Tests.Unit.Oidc;
+
+[UnitTestMenu("OIDC authorization Should", Selector = "oidca")]
+public class OidcAuthorizationShould : UnitTestMenuContainer
+{
+    internal const string Redirect = "https://test.bamapps.net/samples/oidc/callback";
+    internal const string Resource = "https://test.whoiam.is/oauth/userinfo";
+    internal const string McpResource = "https://test.bambot.net/mcp";
+    internal const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+    public OidcAuthorizationShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
+
+    [UnitTest]
+    public void MatchAVerifierTheWayRfc7636Does()
+    {
+        // RFC 7636 Appendix B.
+        When.A<string>("checks the RFC 7636 verifier and some that must fail", () => "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", (verifier) =>
+            new PkceOutcome(
+                PkceVerifier.Challenge(verifier),
+                PkceVerifier.Matches(verifier, Challenge),
+                PkceVerifier.Matches(verifier + "x", Challenge),
+                PkceVerifier.Matches(verifier.Substring(0, 42), PkceVerifier.Challenge(verifier.Substring(0, 42))),
+                PkceVerifier.Matches(verifier + "!", PkceVerifier.Challenge(verifier + "!")),
+                PkceVerifier.Matches(verifier, verifier)))
+        .TheTest
+        .ShouldPass<PkceOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the challenge is the RFC's ({outcome.Challenge})", outcome.Challenge == Challenge);
+            because.ItsTrue("the verifier matches it", outcome.Matches);
+            because.ItsTrue("a different verifier doesn't", !outcome.OtherMatches);
+            because.ItsTrue("a 42-character verifier is refused even with its own challenge", !outcome.ShortMatches);
+            because.ItsTrue("so is one with a reserved character", !outcome.ReservedMatches);
+            because.ItsTrue("and a plain challenge (the verifier itself) never matches", !outcome.PlainMatches);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void AcceptAGoodRequest()
+    {
+        When.A<AuthorizationRequestValidator>("validates a complete request", Validator, (validator) =>
+            validator.ValidateAsync(Query()).GetAwaiter().GetResult())
+        .TheTest
+        .ShouldPass<AuthorizationRequestCheck>((because, check) =>
+        {
+            AuthorizationRequest? request = check.Request;
+            because.ItsTrue($"it's valid ({check.Kind} {check.Error} {check.ErrorDescription})", check.Kind == AuthorizationCheckKind.Valid && request is not null);
+            because.ItsTrue("with the client, redirect URI, challenge, resource, state and nonce carried",
+                request!.Client.ClientId == "sample" && request.RedirectUri == Redirect && request.CodeChallenge == Challenge
+                && request.Resource.Resource == Resource && request.State == "s-1" && request.Nonce == "n-1" && !request.PromptNone);
+            because.ItsTrue($"and the scopes in order, once each ({string.Join(" ", request.Scopes)})", string.Join(" ", request.Scopes) == "openid profile");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ShowRatherThanRedirectWhenTheClientOrRedirectIsNotTrusted()
+    {
+        When.A<AuthorizationRequestValidator>("validates unknown, blocked and lookalike requests", Validator, (validator) =>
+        {
+            Dictionary<string, AuthorizationRequestCheck> checks = new Dictionary<string, AuthorizationRequestCheck>
+            {
+                ["no client"] = Check(validator, Query(without: "client_id")),
+                ["unknown client"] = Check(validator, QueryWith(("client_id", "nobody"))),
+                ["blocked client"] = Check(validator, QueryWith(("client_id", "blocked"))),
+                ["two client ids"] = Check(validator, Query(extra: ("client_id", "sample"))),
+                ["no redirect"] = Check(validator, Query(without: "redirect_uri")),
+                ["two redirects"] = Check(validator, Query(extra: ("redirect_uri", Redirect)))
+            };
+            string[] lookalikes =
+            {
+                Redirect + "/", "https://TEST.bamapps.net/samples/oidc/callback", Redirect + "/more", "https://test.bamapps.net@evil.example/samples/oidc/callback",
+                "https://test.bamapps.net%2eevil.example/samples/oidc/callback", "https://test.bamapps.net:444/samples/oidc/callback", Redirect + "?x=1",
+                "http://test.bamapps.net/samples/oidc/callback", "https://evil.example/samples/oidc/callback", Redirect + "#f"
+            };
+            foreach (string lookalike in lookalikes)
+            {
+                checks["lookalike " + lookalike] = Check(validator, QueryWith(("redirect_uri", lookalike)));
+            }
+            return checks;
+        })
+        .TheTest
+        .ShouldPass<Dictionary<string, AuthorizationRequestCheck>>((because, checks) =>
+        {
+            List<string> redirected = checks.Where(pair => pair.Value.Kind != AuthorizationCheckKind.ShowError || pair.Value.RedirectUri is not null).Select(pair => pair.Key).ToList();
+            because.ItsTrue($"every one is shown on the provider and none is redirected ({string.Join(", ", redirected)})", redirected.Count == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void SendOtherErrorsBackWithTheState()
+    {
+        When.A<AuthorizationRequestValidator>("validates requests with each kind of trusted-stage error", Validator, (validator) =>
+            new Dictionary<string, AuthorizationRequestCheck>
+            {
+                ["plain pkce"] = Check(validator, QueryWith(("code_challenge_method", "plain"))),
+                ["no method"] = Check(validator, Query(without: "code_challenge_method")),
+                ["no challenge"] = Check(validator, Query(without: "code_challenge")),
+                ["short challenge"] = Check(validator, QueryWith(("code_challenge", Challenge.Substring(1)))),
+                ["token response"] = Check(validator, QueryWith(("response_type", "token"))),
+                ["hybrid response"] = Check(validator, QueryWith(("response_type", "code id_token"))),
+                ["fragment mode"] = Check(validator, QueryWith(("response_mode", "fragment"))),
+                ["unknown scope"] = Check(validator, QueryWith(("scope", "openid admin"))),
+                ["another resource's scope"] = Check(validator, QueryWith(("scope", "openid mcp:execute"))),
+                ["no scope"] = Check(validator, Query(without: "scope")),
+                ["no resource"] = Check(validator, Query(without: "resource")),
+                ["unknown resource"] = Check(validator, QueryWith(("resource", "https://evil.example/"))),
+                ["tenant"] = Check(validator, Query(extra: ("tenant", "threeheadz"))),
+                ["max_age"] = Check(validator, Query(extra: ("max_age", "0"))),
+                ["prompt login"] = Check(validator, Query(extra: ("prompt", "login"))),
+                ["request object"] = Check(validator, Query(extra: ("request", "eyJ"))),
+                ["request uri"] = Check(validator, Query(extra: ("request_uri", "urn:x"))),
+                ["bad dpop_jkt"] = Check(validator, Query(extra: ("dpop_jkt", "short"))),
+                ["two scopes"] = Check(validator, Query(extra: ("scope", "openid"))),
+                ["two nonces"] = Check(validator, Query(extra: ("nonce", "n-2"))),
+                ["long nonce"] = Check(validator, QueryWith(("nonce", new string('n', AuthorizationRequestValidator.MaxParameterLength + 1))))
+            })
+        .TheTest
+        .ShouldPass<Dictionary<string, AuthorizationRequestCheck>>((because, checks) =>
+        {
+            List<string> wrong = checks.Where(pair => pair.Value.Kind != AuthorizationCheckKind.RedirectError || pair.Value.RedirectUri != Redirect || pair.Value.State != "s-1")
+                .Select(pair => $"{pair.Key}={pair.Value.Kind}").ToList();
+            because.ItsTrue($"each goes back to the registered redirect URI with the state ({string.Join(", ", wrong)})", wrong.Count == 0);
+            because.ItsTrue("PKCE downgrades are invalid_request",
+                new[] { "plain pkce", "no method", "no challenge", "short challenge" }.All(key => checks[key].Error == AuthorizationErrors.InvalidRequest));
+            because.ItsTrue("other response types are unsupported_response_type", checks["token response"].Error == AuthorizationErrors.UnsupportedResponseType && checks["hybrid response"].Error == AuthorizationErrors.UnsupportedResponseType);
+            because.ItsTrue("unknown scopes, another resource's scope and no scope are invalid_scope",
+                checks["unknown scope"].Error == AuthorizationErrors.InvalidScope && checks["another resource's scope"].Error == AuthorizationErrors.InvalidScope && checks["no scope"].Error == AuthorizationErrors.InvalidScope);
+            because.ItsTrue("a missing or unknown resource is invalid_target", checks["no resource"].Error == AuthorizationErrors.InvalidTarget && checks["unknown resource"].Error == AuthorizationErrors.InvalidTarget);
+            because.ItsTrue("request objects are refused by name", checks["request object"].Error == AuthorizationErrors.RequestNotSupported && checks["request uri"].Error == AuthorizationErrors.RequestUriNotSupported);
+            because.ItsTrue("tenant, max_age and prompt=login are refused, not ignored",
+                new[] { "tenant", "max_age", "prompt login" }.All(key => checks[key].Error == AuthorizationErrors.InvalidRequest));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void IssueCodesThatCanBeTakenOnlyOnce()
+    {
+        When.A<ManualClock>("issues a code, races eight takers, takes it again, and lets another expire", () => new ManualClock(), (clock) =>
+        {
+            InMemoryAuthorizationCodeStore store = new InMemoryAuthorizationCodeStore();
+            AuthorizationCodes codes = new AuthorizationCodes(store, Options(), clock);
+            string code = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            bool storesPlainCode = store.HoldsKey(code);
+            Task<CodeTake>[] takers = Enumerable.Range(0, 8).Select(_ => Task.Run(() => codes.TakeAsync(code))).ToArray();
+            Task.WaitAll(takers);
+            CodeTake again = codes.TakeAsync(code).GetAwaiter().GetResult();
+            string late = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            clock.Advance(TimeSpan.FromSeconds(59));
+            string onTime = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            clock.Advance(TimeSpan.FromSeconds(1));
+            CodeTake expired = codes.TakeAsync(late).GetAwaiter().GetResult();
+            CodeTake expiredAgain = codes.TakeAsync(late).GetAwaiter().GetResult();
+            CodeTake replayedLate = codes.TakeAsync(code).GetAwaiter().GetResult();
+            CodeTake fresh = codes.TakeAsync(onTime).GetAwaiter().GetResult();
+            CodeTake unknown = codes.TakeAsync("never-issued").GetAwaiter().GetResult();
+            return new CodeOutcome(code, storesPlainCode, takers.Select(t => t.Result.Outcome).ToList(), again, expired, expiredAgain, replayedLate, fresh, unknown);
+        })
+        .TheTest
+        .ShouldPass<CodeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a code is 32 random bytes, base64url ({outcome.Code.Length})", outcome.Code.Length == 43);
+            because.ItsTrue("and only its hash is stored", !outcome.StoresPlainCode);
+            because.ItsTrue($"of eight concurrent takers exactly one takes it ({string.Join(",", outcome.Racers)})",
+                outcome.Racers.Count(r => r == CodeTakeOutcome.Taken) == 1 && outcome.Racers.Count(r => r == CodeTakeOutcome.Reused) == 7);
+            because.ItsTrue("taking it again is a reuse that names the context to revoke", outcome.Again.Outcome == CodeTakeOutcome.Reused && outcome.Again.Context?.Handle == "alice");
+            because.ItsTrue("at 60 seconds a code has expired and gives no context", outcome.Expired.Outcome == CodeTakeOutcome.Expired && outcome.Expired.Context is null);
+            because.ItsTrue($"a late code tried again is still expired, not a reuse ({outcome.ExpiredAgain.Outcome})", outcome.ExpiredAgain.Outcome == CodeTakeOutcome.Expired && outcome.ExpiredAgain.Context is null);
+            because.ItsTrue($"a redeemed code replayed after its lifetime is still a reuse ({outcome.ReplayedLate.Outcome})", outcome.ReplayedLate.Outcome == CodeTakeOutcome.Reused && outcome.ReplayedLate.Context?.Handle == "alice");
+            because.ItsTrue("a younger code is still good", outcome.Fresh.Outcome == CodeTakeOutcome.Taken);
+            because.ItsTrue("an unknown code is unknown", outcome.Unknown.Outcome == CodeTakeOutcome.Unknown);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseClientsAndResourcesThatCannotBeTrusted()
+    {
+        When.A<string[]>("validates options with bad clients and resources", () => new[] { "" }, (_) =>
+        {
+            Dictionary<string, bool> accepted = new Dictionary<string, bool>
+            {
+                ["good"] = Valid(Options()),
+                ["secret client"] = Valid(Options(Client() with { TokenEndpointAuthMethod = "client_secret_basic" })),
+                ["wildcard redirect"] = Valid(Options(Client() with { RedirectUris = new[] { "https://*.bamapps.net/cb" } })),
+                ["http redirect"] = Valid(Options(Client() with { RedirectUris = new[] { "http://test.bamapps.net/cb" } })),
+                ["loopback without port"] = Valid(Options(Client() with { RedirectUris = new[] { "http://127.0.0.1/cb" } })),
+                ["fragment redirect"] = Valid(Options(Client() with { RedirectUris = new[] { Redirect + "#x" } })),
+                ["no redirect"] = Valid(Options(Client() with { RedirectUris = Array.Empty<string>() })),
+                ["duplicate client"] = Valid(Options(Client(), Client())),
+                ["http resource"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "http://x.example/", Name = "x" } } }),
+                ["openid as resource scope"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "https://x.example/", Name = "x", Scopes = new Dictionary<string, BamAccess> { ["openid"] = BamAccess.Read } } } })
+            };
+            bool loopbackWithPort = Valid(Options(Client() with { RedirectUris = new[] { "http://127.0.0.1:8123/cb", "http://[::1]:8123/cb" } }));
+            return new OptionsOutcome(accepted, loopbackWithPort);
+        })
+        .TheTest
+        .ShouldPass<OptionsOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("good options are accepted", outcome.Accepted["good"] && outcome.LoopbackWithPort);
+            List<string> wrong = outcome.Accepted.Where(pair => pair.Key != "good" && pair.Value).Select(pair => pair.Key).ToList();
+            because.ItsTrue($"every bad one is refused ({string.Join(", ", wrong)})", wrong.Count == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    internal static OidcClientRecord Client()
+    {
+        return new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true };
+    }
+
+    internal static OidcIssuerOptions Options(params OidcClientRecord[] clients)
+    {
+        return new OidcIssuerOptions
+        {
+            Issuer = "https://test.whoiam.is",
+            Clients = clients.Length == 0 ? new[] { Client(), Client() with { ClientId = "blocked", Blocked = true } } : clients,
+            Resources = new[]
+            {
+                new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" },
+                new ProtectedResourceRecord { Resource = McpResource, Name = "bambot MCP", Scopes = new Dictionary<string, BamAccess> { ["mcp:read"] = BamAccess.Read, ["mcp:execute"] = BamAccess.Execute } }
+            }
+        };
+    }
+
+    internal static Dictionary<string, IReadOnlyList<string>> QueryWith(params (string Name, string Value)[] replace)
+    {
+        return Query(null, null, replace);
+    }
+
+    internal static Dictionary<string, IReadOnlyList<string>> Query(string? without = null, (string Name, string Value)? extra = null, params (string Name, string Value)[] replace)
+    {
+        Dictionary<string, IReadOnlyList<string>> query = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["client_id"] = new[] { "sample" },
+            ["redirect_uri"] = new[] { Redirect },
+            ["response_type"] = new[] { "code" },
+            ["scope"] = new[] { "openid profile openid" },
+            ["state"] = new[] { "s-1" },
+            ["nonce"] = new[] { "n-1" },
+            ["code_challenge"] = new[] { Challenge },
+            ["code_challenge_method"] = new[] { "S256" },
+            ["resource"] = new[] { Resource }
+        };
+        foreach ((string name, string value) in replace)
+        {
+            query[name] = new[] { value };
+        }
+        if (without is not null)
+        {
+            query.Remove(without);
+        }
+        if (extra is (string extraName, string extraValue))
+        {
+            query[extraName] = query.TryGetValue(extraName, out IReadOnlyList<string>? existing) ? existing.Append(extraValue).ToList() : new[] { extraValue };
+        }
+        return query;
+    }
+
+    private static AuthorizationRequestValidator Validator()
+    {
+        OidcIssuerOptions options = Options();
+        return new AuthorizationRequestValidator(new ConfiguredOidcClients(options.Clients), new ConfiguredProtectedResources(options.Resources));
+    }
+
+    private static AuthorizationRequestCheck Check(AuthorizationRequestValidator validator, Dictionary<string, IReadOnlyList<string>> query)
+    {
+        return validator.ValidateAsync(query).GetAwaiter().GetResult();
+    }
+
+    private static AuthorizationCodeContext Context()
+    {
+        return new AuthorizationCodeContext
+        {
+            ClientId = "sample", RedirectUri = Redirect, CodeChallenge = Challenge, Scopes = new[] { "openid" }, Resource = Resource,
+            Handle = "alice", CredentialId = "cred-1", AuthTime = DateTimeOffset.UnixEpoch
+        };
+    }
+
+    private static bool Valid(OidcIssuerOptions options)
+    {
+        try
+        {
+            options.Validate();
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal sealed class ManualClock : TimeProvider
+    {
+        private DateTimeOffset _now = new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
+    }
+
+    private sealed record PkceOutcome(string Challenge, bool Matches, bool OtherMatches, bool ShortMatches, bool ReservedMatches, bool PlainMatches);
+
+    private sealed record CodeOutcome(string Code, bool StoresPlainCode, List<CodeTakeOutcome> Racers, CodeTake Again, CodeTake Expired, CodeTake ExpiredAgain, CodeTake ReplayedLate, CodeTake Fresh, CodeTake Unknown);
+
+    private sealed record OptionsOutcome(Dictionary<string, bool> Accepted, bool LoopbackWithPort);
+}

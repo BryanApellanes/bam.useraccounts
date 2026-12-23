@@ -1,3 +1,4 @@
+using Bam.Logging;
 using Bam.Protocol;
 using Bam.UserAccounts.Oidc;
 using Microsoft.AspNetCore.Builder;
@@ -28,6 +29,7 @@ public static class OidcEndpoints
         routes.MapGet(OidcRoutes.OpenIdConfiguration, Discovery).WithMetadata(new AnonymousAccessAttribute());
         routes.MapGet(OidcRoutes.AuthorizationServerMetadata, Discovery).WithMetadata(new AnonymousAccessAttribute());
         routes.MapGet(OidcRoutes.Jwks, Jwks).WithMetadata(new AnonymousAccessAttribute());
+        routes.MapGet(OidcRoutes.Authorize, AuthorizeAsync).WithMetadata(new AnonymousAccessAttribute());
         return routes;
     }
 
@@ -53,6 +55,89 @@ public static class OidcEndpoints
             return Results.Content("{\"error\":\"temporarily_unavailable\"}", "application/json", System.Text.Encoding.UTF8, StatusCodes.Status503ServiceUnavailable);
         }
         return Metadata(context, document, options);
+    }
+
+    // GET /oauth/authorize (bam.useraccounts#110): validate, make sure the person is signed in
+    // with a passkey, ask the consent decision, then send a single-use code back to the client.
+    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        Dictionary<string, IReadOnlyList<string>> query = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues> pair in context.Request.Query)
+        {
+            query[pair.Key] = pair.Value.Select(value => value ?? string.Empty).ToList();
+        }
+        AuthorizationRequestCheck check = await validator.ValidateAsync(query);
+        if (check.Kind == AuthorizationCheckKind.ShowError)
+        {
+            // The redirect URI isn't trusted: never redirect, say what's wrong here.
+            return Results.Content($"{check.Error}: {check.ErrorDescription}", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
+        }
+        if (check.Kind == AuthorizationCheckKind.RedirectError)
+        {
+            return Back(check.RedirectUri!, options, check.State, ("error", check.Error!), ("error_description", check.ErrorDescription!));
+        }
+        AuthorizationRequest request = check.Request!;
+        string? handle = AccountPrincipal.Handle(context.User);
+        string? credentialId = AccountPrincipal.CredentialId(context.User);
+        bool signedIn = context.User.Identity?.IsAuthenticated == true && handle is not null && credentialId is not null;
+        if (signedIn && !session.StillHeld(handle!, credentialId!))
+        {
+            // The cookie is only rechecked every RevalidateEvery; a code is a new grant, so check
+            // now that the session's passkey is still registered, and end the session if not.
+            Log.Info("OpenID authorization for {0} refused: the session's passkey is no longer registered", handle!);
+            await session.SignOutAsync(context);
+            signedIn = false;
+        }
+        if (!signedIn)
+        {
+            if (request.PromptNone)
+            {
+                return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.LoginRequired), ("error_description", "The person is not signed in."));
+            }
+            // Sign in with a passkey, then come back to this same request.
+            return Results.Redirect(AccountRoutes.WithReturnUrl(AccountRoutes.SignIn, context.Request.Path + context.Request.QueryString));
+        }
+        if (await consent.DecideAsync(handle!, request) != ConsentAnswer.Approved)
+        {
+            return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.ConsentRequired), ("error_description", "The person has not approved this client yet."));
+        }
+        string code = await codes.IssueAsync(new AuthorizationCodeContext
+        {
+            ClientId = request.Client.ClientId,
+            RedirectUri = request.RedirectUri,
+            CodeChallenge = request.CodeChallenge,
+            DpopJkt = request.DpopJkt,
+            Nonce = request.Nonce,
+            Scopes = request.Scopes,
+            Resource = request.Resource.Resource,
+            Handle = handle!,
+            CredentialId = credentialId!,
+            AuthTime = AuthTime(context.User)
+        });
+        return Back(request.RedirectUri, options, request.State, ("code", code));
+    }
+
+    // Redirects to the client's (already trusted) redirect URI with the response parameters,
+    // state when the client sent one, and iss (RFC 9207, a mix-up defence).
+    private static IResult Back(string redirectUri, OidcIssuerOptions options, string? state, params (string Name, string Value)[] parameters)
+    {
+        List<KeyValuePair<string, string?>> query = parameters.Select(parameter => new KeyValuePair<string, string?>(parameter.Name, parameter.Value)).ToList();
+        if (state is not null)
+        {
+            query.Add(new KeyValuePair<string, string?>("state", state));
+        }
+        query.Add(new KeyValuePair<string, string?>("iss", options.Issuer));
+        return Results.Redirect(Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(redirectUri, query));
+    }
+
+    private static DateTimeOffset AuthTime(System.Security.Claims.ClaimsPrincipal principal)
+    {
+        string? value = principal.FindFirst(AccountClaims.AuthenticationTime)?.Value;
+        return long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long seconds)
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+            : DateTimeOffset.UtcNow;
     }
 
     private static IResult Metadata<TDocument>(HttpContext context, TDocument document, OidcIssuerOptions options) where TDocument : class

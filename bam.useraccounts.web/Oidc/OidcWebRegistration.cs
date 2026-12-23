@@ -2,6 +2,7 @@ using Bam.DependencyInjection;
 using Bam.Encryption;
 using Bam.UserAccounts.Oidc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Bam.UserAccounts.Web.Oidc;
 
@@ -27,7 +28,15 @@ public static class OidcWebRegistration
         services.AddSingleton(options);
         services.AddSingleton(DiscoveryDocument.Compose(options));
         services.AddSingleton(new OidcRegistry(registry));
-        services.AddSingleton(provider => new OidcSigningKeys(provider.GetRequiredService<OidcRegistry>().Registry.Get<INamedKeyStorage>(), options));
+        services.AddSingleton(provider => new OidcSigningKeys(provider.GetRequiredService<OidcRegistry>().Registry.Get<INamedKeyStorage>(), options, provider.GetRequiredService<TimeProvider>()));
+        // A host may bind its own client store, resource registry, code store or consent decision first.
+        services.TryAddSingleton<IOidcClientStore>(new ConfiguredOidcClients(options.Clients));
+        services.TryAddSingleton<IProtectedResourceRegistry>(new ConfiguredProtectedResources(options.Resources));
+        services.TryAddSingleton<IAuthorizationCodeStore>(new InMemoryAuthorizationCodeStore());
+        services.TryAddSingleton<IConsentDecision>(new ConsentNotAvailable());
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(provider => new AuthorizationRequestValidator(provider.GetRequiredService<IOidcClientStore>(), provider.GetRequiredService<IProtectedResourceRegistry>()));
+        services.AddSingleton(provider => new AuthorizationCodes(provider.GetRequiredService<IAuthorizationCodeStore>(), options, provider.GetRequiredService<TimeProvider>()));
         return services;
     }
 
