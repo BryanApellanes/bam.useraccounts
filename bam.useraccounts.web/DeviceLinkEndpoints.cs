@@ -197,7 +197,8 @@ public static class DeviceLinkEndpoints
         {
             Handle = AccountPrincipal.Handle(principal)!,
             DisplayName = AccountPrincipal.DisplayName(principal)!,
-            NextUrl = site.DefaultReturnUrl
+            // Where the visitor was going when sent to sign in, else the host's default (bam.useraccounts#96).
+            NextUrl = AccountRoutes.LocalOr(body.ReturnUrl, site.DefaultReturnUrl)
         });
     }
 

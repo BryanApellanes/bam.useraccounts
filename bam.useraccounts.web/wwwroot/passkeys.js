@@ -393,11 +393,14 @@ export function claimLink(linkId, linkSecret, messages) {
     return linkCall("/claim", { linkId, linkSecret }, messages);
 }
 
-/** Creates this device's passkey with a claim's options and signs in. Resolves to { handle, displayName, nextUrl }. */
-export async function finishLink(linkId, linkSecret, options, name, messages) {
+/**
+ * Creates this device's passkey with a claim's options and signs in. Resolves to { handle, displayName, nextUrl }.
+ * A returnUrl on this site is where nextUrl points (bam.useraccounts#96).
+ */
+export async function finishLink(linkId, linkSecret, options, name, messages, returnUrl) {
     requireSupport();
     const credential = await prompt(() => navigator.credentials.create({ publicKey: creationOptions(options) }));
-    return linkCall("/finish", { linkId, linkSecret, credential: credentialToJson(credential), name: name || null }, messages);
+    return linkCall("/finish", { linkId, linkSecret, credential: credentialToJson(credential), name: name || null, returnUrl: returnUrl || null }, messages);
 }
 
 // ---- page binding ---------------------------------------------------------------------------
@@ -698,7 +701,7 @@ const actions = {
         }
         let done;
         try {
-            done = await finishLink(current.linkId, current.linkSecret, current.options, null, settingsOf(shell).messages);
+            done = await finishLink(current.linkId, current.linkSecret, current.options, null, settingsOf(shell).messages, button.dataset.accountReturn);
         } catch (error) {
             // A dismissed prompt can be tried again; a refused link is over.
             if (!(error instanceof AccountError) || error.code !== "Cancelled") {
