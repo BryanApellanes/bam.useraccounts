@@ -48,7 +48,18 @@ public class UserAccountService : IUserAccountService
             };
         }
 
-        var account = _accountManager.RegisterAccount(data);
+        AccountData account;
+        try
+        {
+            account = _accountManager.RegisterAccount(data);
+        }
+        catch (PersonHandleTakenException)
+        {
+            // ProfileManager refuses a handle a person or an agent holds (bam.protocol#296, #297). The refusal happens
+            // before the server account is written, so nothing is left behind (bam.useraccounts#99).
+            return HandleTakenResult();
+        }
+
         var profile = _profileManager.FindProfileByHandle(account.PersonHandle);
         _notifier.OnPersonRegistered(profile, account);
 
@@ -111,8 +122,28 @@ public class UserAccountService : IUserAccountService
             };
         }
 
-        _profileManager.RegisterAgent(data);
+        try
+        {
+            _profileManager.RegisterAgent(data);
+        }
+        catch (AgentHandleTakenException)
+        {
+            // ProfileManager refuses an agent handle another agent or a person holds (bam.protocol#297,
+            // bam.useraccounts#101).
+            return HandleTakenResult();
+        }
+
         return new RegistrationResult { Success = true };
+    }
+
+    private static RegistrationResult HandleTakenResult()
+    {
+        return new RegistrationResult
+        {
+            Success = false,
+            HandleTaken = true,
+            Message = RegistrationResult.RegistrationRefusedMessage,
+        };
     }
 
     public IProfile? GetProfile(string handle)

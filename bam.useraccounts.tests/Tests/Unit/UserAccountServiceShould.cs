@@ -477,6 +477,59 @@ public class UserAccountServiceShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ReturnAFailedResultForATakenPersonHandle()
+    {
+        After.Setup(reg =>
+        {
+            SetupDefaults(reg);
+            reg.Get<IAccountManager>().RegisterAccount(Arg.Any<PersonRegistrationData>())
+                .Returns<AccountData>(_ => throw new PersonHandleTakenException("janedoe"));
+        })
+        .When<IUserAccountService>("registers a person whose handle is taken (bam.useraccounts#99)", (svc, reg) =>
+        {
+            RegistrationResult result = svc.RegisterPerson(new PersonRegistrationData { FirstName = "Jane", LastName = "Doe", Email = "jane@example.com", Handle = "janedoe" });
+            int notified = reg.Get<IRegistrationNotifier>().ReceivedCalls().Count();
+            return new TakenResultOutcome(result.Success, result.HandleTaken, result.Message, result.AccountData == null && result.Profile == null, notified);
+        })
+        .TheTest
+        .ShouldPass<TakenResultOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the registration failed", !outcome.Success);
+            because.ItsTrue("it says the handle is taken", outcome.HandleTaken);
+            because.ItsTrue($"with the generic message ({outcome.Message})", outcome.Message == RegistrationResult.RegistrationRefusedMessage);
+            because.ItsTrue("and no account or profile", outcome.NothingReturned);
+            because.ItsTrue($"nobody was notified ({outcome.Notified})", outcome.Notified == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReturnAFailedResultForATakenAgentHandle()
+    {
+        After.Setup(reg =>
+        {
+            SetupDefaults(reg);
+            reg.Get<IProfileManager>().RegisterAgent(Arg.Any<AgentRegistrationData>())
+                .Returns<AgentData>(_ => throw new AgentHandleTakenException("laptop"));
+        })
+        .When<IUserAccountService>("registers an agent whose handle is taken (bam.useraccounts#101)", (svc, reg) =>
+        {
+            RegistrationResult result = svc.RegisterAgent(new AgentRegistrationData { Handle = "laptop", Name = "jane@laptop", PersonHandle = "person-abc" });
+            return new TakenResultOutcome(result.Success, result.HandleTaken, result.Message, result.AccountData == null && result.Profile == null, 0);
+        })
+        .TheTest
+        .ShouldPass<TakenResultOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the registration failed", !outcome.Success);
+            because.ItsTrue("it says the handle is taken", outcome.HandleTaken);
+            because.ItsTrue($"with the generic message ({outcome.Message})", outcome.Message == RegistrationResult.RegistrationRefusedMessage);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void DelegateRoleRemovalToRoleGroupMapper()
     {
         After.Setup(SetupDefaults)
@@ -494,4 +547,6 @@ public class UserAccountServiceShould : UnitTestMenuContainer
         .SoBeHappy()
         .UnlessItFailed();
     }
+
+    private sealed record TakenResultOutcome(bool Success, bool HandleTaken, string Message, bool NothingReturned, int Notified);
 }
