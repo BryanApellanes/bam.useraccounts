@@ -351,9 +351,75 @@ public class KeySetRecoveryEndpointsShould : UnitTestMenuContainer
             .UnlessItFailed();
     }
 
-    private static AccountHost HostWithRecovery(string testName, ManualClock clock)
+    [UnitTest]
+    public void SendALinkedBrowserToTheWaitingRecoveryAndSettleItWhenDue()
     {
-        return new AccountHost(bind: registry =>
+        ManualClock clock = new ManualClock();
+        When.A<AccountHost>("starts a recovery, links a browser while it waits, then links another once it's due",
+            () => HostWithRecovery(nameof(SendALinkedBrowserToTheWaitingRecoveryAndSettleItWhenDue), clock, linking: true),
+            (host) =>
+            {
+                try
+                {
+                    SyntheticAuthenticator first = new SyntheticAuthenticator();
+                    SyntheticAuthenticator second = new SyntheticAuthenticator();
+                    string firstId = first.CredentialIdBase64Url;
+                    string firstSession = host.SignUp("alice", "Alice Example", first).SessionCookie!;
+                    Add(host, second, firstSession);
+                    string secondSession = host.SignIn(second, "alice").SessionCookie!;
+                    string handle = host.Fixture.Passkeys.Credentials.FindByCredentialId(firstId)!.PersonHandle;
+                    clock.Advance(TimeSpan.FromDays(8));
+                    RecoveryBeginResponse start = host.Post(Begin, new RecoveryBeginRequest { Removes = firstId }, secondSession).As<RecoveryBeginResponse>();
+                    host.Post(Complete, Proof(second, start), secondSession);
+                    AccountReply whileWaiting = LinkBrowser(host, second, secondSession, "/chat");
+                    bool keySetStillFirst = KeySetIs(host, handle, first);
+                    clock.Advance(TimeSpan.FromHours(73));
+                    AccountReply whenDue = LinkBrowser(host, second, secondSession, "/chat");
+                    return new LinkedOutcome(whileWaiting, keySetStillFirst, whenDue, KeySetIs(host, handle, second), start.RecoveryId);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+            .TheTest
+            .ShouldPass<LinkedOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"while a recovery waits, a linked browser lands on the manage page, ahead of where it was going ({outcome.WhileWaiting.Status} {outcome.WhileWaiting.Body})",
+                    outcome.WhileWaiting.Status == HttpStatusCode.OK && outcome.WhileWaiting.As<SignedInResponse>().NextUrl == "/account"
+                    && outcome.WhileWaiting.As<SignedInResponse>().PendingRecovery?.Id == outcome.RecoveryId && outcome.KeySetStillFirst);
+                because.ItsTrue($"once it's due, linking settles it and the browser goes where it was going ({outcome.WhenDue.Body})",
+                    outcome.WhenDue.As<SignedInResponse>().NextUrl == "/chat" && outcome.WhenDue.As<SignedInResponse>().PendingRecovery is null && outcome.KeySetIsSecond);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    // A new browser asks for a code, the signed-in one approves it with its passkey, and the new browser finishes.
+    private static AccountReply LinkBrowser(AccountHost host, SyntheticAuthenticator approver, string session, string? returnUrl)
+    {
+        const string link = "/account/devices/link/";
+        DeviceLinkOpenedResponse opened = host.Post(link + "request", new DeviceLinkRequestBody { DeviceName = "Pixel 8", Platform = "Android phone", DeviceKeySpki = "reserved" }).As<DeviceLinkOpenedResponse>();
+        DeviceLinkApprovalBeginResponse begun = host.Post(link + "approve/begin", new DeviceLinkCodeRequest { Code = opened.UserCode }, session).As<DeviceLinkApprovalBeginResponse>();
+        approver.SignCount++;
+        host.Post(link + "approve/complete", new DeviceLinkApprovalCompleteRequest
+        {
+            LinkId = begun.LinkId,
+            Credential = approver.Assert(Base64UrlEncoder.Default.Decode(begun.Options.Challenge), begun.Options.CeremonyId)
+        }, session);
+        DeviceLinkClaimResponse claimed = host.Post(link + "claim", new DeviceLinkClaimRequest { LinkId = opened.LinkId, LinkSecret = opened.LinkSecret }).As<DeviceLinkClaimResponse>();
+        return host.Post(link + "finish", new DeviceLinkFinishRequest
+        {
+            LinkId = opened.LinkId,
+            LinkSecret = opened.LinkSecret,
+            Credential = new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(claimed.Options.Challenge)),
+            ReturnUrl = returnUrl
+        });
+    }
+
+    private static AccountHost HostWithRecovery(string testName, ManualClock clock, bool linking = false)
+    {
+        return new AccountHost(site => site.DeviceLinking.Enabled = linking, bind: registry =>
         {
             KeySetRotationProofs proofs = KeySetRotationProofChain.DefaultProofs();
             PublicKeySetRegistrar registrar = new PublicKeySetRegistrar(HandoverFixture.CreateObjectDataRepository("web-" + testName), new KeySetRotationProofChain(proofs));
@@ -415,4 +481,6 @@ public class KeySetRecoveryEndpointsShould : UnitTestMenuContainer
     private sealed record UnrecoverableOutcome(bool HealthyHasMember, PasskeyListResponse Recoverable, bool RecoverableHasMember, PasskeyListResponse Rebound, bool PageShowsNote);
 
     private sealed record BadgeOutcome(bool FirstBadged, bool SecondBadged);
+
+    private sealed record LinkedOutcome(AccountReply WhileWaiting, bool KeySetStillFirst, AccountReply WhenDue, bool KeySetIsSecond, string RecoveryId);
 }

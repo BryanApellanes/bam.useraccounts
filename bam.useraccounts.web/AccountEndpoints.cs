@@ -216,6 +216,22 @@ public static class AccountEndpoints
             return Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.SignInFailed, site.Strings.SignInFailedMessage);
         }
         await session.SignInAsync(context, principal);
+        return Json(SignedIn(principal, recovery, site, body.ReturnUrl));
+    }
+
+    /// <summary>
+    /// What every way of signing in answers once the cookie is issued: passkey sign-in, and a browser linked from
+    /// another device (bam.useraccounts#98).  A due recovery is settled; a recovery still waiting sends the person to
+    /// the manage page, ahead of any return URL; otherwise they go to a local <paramref name="returnUrl"/>, else the
+    /// host's default.
+    /// </summary>
+    /// <param name="principal">The signed-in person.</param>
+    /// <param name="recovery">The key-set recovery.</param>
+    /// <param name="site">The host's account options.</param>
+    /// <param name="returnUrl">Where the person was going, from the page; used only when it is a path on this site.</param>
+    /// <returns>The response.</returns>
+    internal static SignedInResponse SignedIn(ClaimsPrincipal principal, IKeySetRecovery recovery, AccountSiteOptions site, string? returnUrl)
+    {
         string handle = AccountPrincipal.Handle(principal)!;
         // A due recovery moves the key set on the person's next sign-in; it never fails the sign-in.
         recovery.Settle(handle);
@@ -233,13 +249,13 @@ public static class AccountEndpoints
             Log.Warn("Sign-in for {0} could not read its waiting recovery: {1}", WebAuthnText.Printable(handle), WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
             pending = null;
         }
-        return Json(new SignedInResponse
+        return new SignedInResponse
         {
             Handle = handle,
             DisplayName = AccountPrincipal.DisplayName(principal)!,
-            NextUrl = pending is null ? AccountRoutes.LocalOr(body.ReturnUrl, site.DefaultReturnUrl) : AccountRoutes.Manage,
+            NextUrl = pending is null ? AccountRoutes.LocalOr(returnUrl, site.DefaultReturnUrl) : AccountRoutes.Manage,
             PendingRecovery = pending is null ? null : PendingRecoverySummary.Of(pending)
-        });
+        };
     }
 
     // The body's ceremony id wins; a client that put it on the credential instead (as assertion/complete allows) still works.
