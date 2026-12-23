@@ -363,10 +363,16 @@ export function previewLink(code) {
     return linkCall("/preview", { code: code || null });
 }
 
-/** Approves the device behind a typed code with one of the signed-in person's passkeys, user verification required. */
-export async function approveLink(code) {
+/**
+ * Approves the device behind a typed code with one of the signed-in person's passkeys, user verification required.
+ * Given the previewed link's id, it asks for no passkey unless the code still names that link (bam.useraccounts#77).
+ */
+export async function approveLink(code, previewedLinkId) {
     requireSupport();
     const begun = await linkCall("/approve/begin", { code: code || null });
+    if (previewedLinkId && begun.linkId !== previewedLinkId) {
+        throw new AccountError("DeviceLinkChanged", linkWording(settingsOf(activeShell).messages, "DeviceLinkChanged"), 409);
+    }
     const credential = await prompt(() => navigator.credentials.get({ publicKey: requestOptions(begun.options) }));
     return linkCall("/approve/complete", { linkId: begun.linkId, credential: credentialToJson(credential) });
 }
@@ -615,7 +621,7 @@ const actions = {
         }
         const linkId = approving.linkId;
         const name = approving.name;
-        await approveLink(approving.code);
+        await approveLink(approving.code, linkId);
         approving = null;
         hide(part(shell, "preview"));
         // Until the device finishes, the approval can be taken back (#75 review, C1).

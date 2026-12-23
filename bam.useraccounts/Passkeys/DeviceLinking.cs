@@ -1,4 +1,3 @@
-using System.Text;
 using Bam.Encryption.WebAuthn;
 using Bam.Logging;
 
@@ -103,8 +102,8 @@ public sealed class DeviceLinking : IDeviceLinking
             LinkId = Base64UrlEncoder.Default.Encode(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
             CodeHash = DeviceLinkCode.Hash(code),
             SecretHash = DeviceLinkCode.Hash(secret),
-            DeviceName = Clean(deviceName, MaxDeviceNameLength) ?? UnnamedDevice,
-            Platform = Clean(platform, MaxPlatformLength) ?? string.Empty,
+            DeviceName = PasskeyName.Clean(deviceName, MaxDeviceNameLength) ?? UnnamedDevice,
+            Platform = PasskeyName.Clean(platform, MaxPlatformLength) ?? string.Empty,
             State = nameof(DeviceLinkState.Pending),
             RequestedUtc = now,
             ExpiresUtc = now.Add(_options.Lifetime)
@@ -328,7 +327,7 @@ public sealed class DeviceLinking : IDeviceLinking
         }
         // The device names its own passkey, so the name is cleaned like a device name: no control, format or
         // bidi characters to disguise it in the account's list.
-        _inventory.Rename(handle, registered.CredentialId, Clean(passkeyName, MaxDeviceNameLength) ?? record.DeviceName);
+        _inventory.Rename(handle, registered.CredentialId, PasskeyName.Clean(passkeyName, MaxDeviceNameLength) ?? record.DeviceName);
         try
         {
             _notice.Linked(handle, record.DeviceName, registered.CredentialId);
@@ -498,39 +497,5 @@ public sealed class DeviceLinking : IDeviceLinking
     {
         Log.Warn("Device link {0}: approval by {1} refused: {2}", record.LinkId, WebAuthnText.Printable(personHandle), WebAuthnText.Printable(why, PasskeyVerification.MaxDetailLength));
         return new DeviceLinkDecision { Refusal = DeviceLinkRefusal.ApprovalRefused, LinkId = record.LinkId };
-    }
-
-    // Printable characters only, whitespace collapsed, cut to the limit; null when nothing is left.
-    private static string? Clean(string? text, int max)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return null;
-        }
-        StringBuilder kept = new StringBuilder();
-        bool space = false;
-        foreach (char c in text.Trim())
-        {
-            if (char.IsWhiteSpace(c))
-            {
-                space = kept.Length > 0;
-                continue;
-            }
-            if (char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format)
-            {
-                continue;
-            }
-            if (space)
-            {
-                kept.Append(' ');
-                space = false;
-            }
-            kept.Append(c);
-            if (kept.Length >= max)
-            {
-                break;
-            }
-        }
-        return kept.Length == 0 ? null : kept.ToString();
     }
 }
