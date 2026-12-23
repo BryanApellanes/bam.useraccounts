@@ -515,7 +515,7 @@ public class UserAccountServiceShould : UnitTestMenuContainer
         })
         .When<IUserAccountService>("registers an agent whose handle is taken (bam.useraccounts#101)", (svc, reg) =>
         {
-            RegistrationResult result = svc.RegisterAgent(new AgentRegistrationData { Handle = "laptop", Name = "jane@laptop", PersonHandle = "person-abc" });
+            RegistrationResult result = svc.RegisterAgent(new AgentRegistrationData { Handle = "laptop", Name = "jane@laptop", PersonHandle = "person-abc", DeviceHandle = "device-xyz" });
             return new TakenResultOutcome(result.Success, result.HandleTaken, result.Message, result.AccountData == null && result.Profile == null, 0);
         })
         .TheTest
