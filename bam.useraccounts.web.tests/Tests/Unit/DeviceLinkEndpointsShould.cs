@@ -145,6 +145,55 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void SendALinkedBrowserWhereItWasGoing()
+    {
+        When.A<AccountHost>("links three browsers to alice: with a local return URL, a foreign one and none",
+            () => new AccountHost(site => site.DeviceLinking.Enabled = true),
+            (host) =>
+            {
+                try
+                {
+                    SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+                    string session = host.SignUp("alice", "Alice Example", laptop).SessionCookie!;
+                    List<string?> nextUrls = new List<string?>();
+                    foreach (string? returnUrl in new[] { "/chat?room=1", "https://evil.example/", null, "/\\evil.example/" })
+                    {
+                        DeviceLinkOpenedResponse opened = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Pixel 8", Platform = "Android phone", DeviceKeySpki = "reserved" }).As<DeviceLinkOpenedResponse>();
+                        DeviceLinkApprovalBeginResponse start = host.Post(Link + "approve/begin", new DeviceLinkCodeRequest { Code = opened.UserCode }, session).As<DeviceLinkApprovalBeginResponse>();
+                        laptop.SignCount++;
+                        host.Post(Link + "approve/complete", new DeviceLinkApprovalCompleteRequest
+                        {
+                            LinkId = start.LinkId,
+                            Credential = laptop.Assert(Base64UrlEncoder.Default.Decode(start.Options.Challenge), start.Options.CeremonyId)
+                        }, session);
+                        DeviceLinkClaimResponse claimed = host.Post(Link + "claim", new DeviceLinkClaimRequest { LinkId = opened.LinkId, LinkSecret = opened.LinkSecret }).As<DeviceLinkClaimResponse>();
+                        AccountReply finished = host.Post(Link + "finish", new DeviceLinkFinishRequest
+                        {
+                            LinkId = opened.LinkId,
+                            LinkSecret = opened.LinkSecret,
+                            Credential = new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(claimed.Options.Challenge)),
+                            ReturnUrl = returnUrl
+                        });
+                        nextUrls.Add(finished.Status == HttpStatusCode.OK ? finished.As<SignedInResponse>().NextUrl : finished.Status + " " + finished.Body);
+                    }
+                    return nextUrls;
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+        .TheTest
+        .ShouldPass<List<string?>>((because, nextUrls) =>
+        {
+            because.ItsTrue($"a linked browser goes where it was going ({string.Join(" | ", nextUrls)})", nextUrls[0] == "/chat?room=1");
+            because.ItsTrue("a foreign, missing or backslash return URL falls back to the default", nextUrls[1] == "/account" && nextUrls[2] == "/account" && nextUrls[3] == "/account");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void GuardTheLinkRoutes()
     {
         When.A<AccountHost>("calls the link routes without a session, without the header, from another origin, and with a body naming another handle",

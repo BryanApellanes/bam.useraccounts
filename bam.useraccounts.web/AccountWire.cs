@@ -650,4 +650,10 @@ public sealed class DeviceLinkFinishRequest
 
     /// <summary>A name for the new passkey; the device's name when blank.</summary>
     public string? Name { get; set; }
+
+    /// <summary>
+    /// Where to go once linked, from the sign-in page's <c>returnUrl</c>; used only when it is a path on this site
+    /// (bam.useraccounts#96).
+    /// </summary>
+    public string? ReturnUrl { get; set; }
 }

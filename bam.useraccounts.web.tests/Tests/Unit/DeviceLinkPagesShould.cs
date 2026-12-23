@@ -32,7 +32,10 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
                 {
                     string offSession = off.SignUp("alice", "Alice", new SyntheticAuthenticator()).SessionCookie!;
                     string onSession = on.SignUp("alice", "Alice", new SyntheticAuthenticator()).SessionCookie!;
-                    return new PagesOutcome(off.Get("/account/signin"), off.Get("/account", offSession), on.Get("/account/signin"), on.Get("/account", onSession));
+                    return new PagesOutcome(off.Get("/account/signin"), off.Get("/account", offSession), on.Get("/account/signin"), on.Get("/account", onSession))
+                    {
+                        SignInReturning = on.Get("/account/signin?returnUrl=%2Fchat")
+                    };
                 }
                 finally
                 {
@@ -48,6 +51,8 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
             because.ItsTrue("with linking on, sign-in offers it, its panel hidden until used",
                 outcome.SignInOn.Body.Contains("data-account-action=\"linkdevice\"", StringComparison.Ordinal) && outcome.SignInOn.Body.Contains("data-account-link-panel hidden", StringComparison.Ordinal)
                 && outcome.SignInOn.Body.Contains("data-account-action=\"linkfinish\"", StringComparison.Ordinal));
+            because.ItsTrue("the link-finish button carries the page's return URL, as the sign-in button does (#96)",
+                System.Text.RegularExpressions.Regex.Matches(outcome.SignInReturning!.Body, "data-account-return=\"/chat\"").Count == 2);
             because.ItsTrue($"and tells the person where to enter the code ({Around(outcome.SignInOn.Body, "open ")})", outcome.SignInOn.Body.Contains("/account, choose Link a device", StringComparison.Ordinal));
             because.ItsTrue("the manage page has the code entry, approve and deny",
                 outcome.ManageOn.Body.Contains("data-account-action=\"linkpreview\"", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("data-account-action=\"linkapprove\"", StringComparison.Ordinal)
@@ -125,7 +130,10 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
         return at < 0 ? "(not found)" : body.Substring(Math.Max(0, at - 60), Math.Min(160, body.Length - Math.Max(0, at - 60)));
     }
 
-    private sealed record PagesOutcome(AccountReply SignInOff, AccountReply ManageOff, AccountReply SignInOn, AccountReply ManageOn);
+    private sealed record PagesOutcome(AccountReply SignInOff, AccountReply ManageOff, AccountReply SignInOn, AccountReply ManageOn)
+    {
+        public AccountReply? SignInReturning { get; init; }
+    }
 
     private sealed record NoticeOutcome(AccountReply Finished, AccountReply Renamed, AccountReply Manage, AccountReply PhonePage, string PhoneCredential);
 }

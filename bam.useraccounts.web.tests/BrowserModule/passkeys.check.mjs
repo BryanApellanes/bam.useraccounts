@@ -462,7 +462,7 @@ linkElement(panel, "countdown");
 linkElement(panel, "joining");
 const finishBox = linkElement(panel, "finish");
 const start = new Element({ dataset: { accountAction: "linkdevice" }, parent: linkingPage });
-const finish = new Element({ dataset: { accountAction: "linkfinish" }, parent: finishBox });
+const finish = new Element({ dataset: { accountAction: "linkfinish", accountReturn: "/chat" }, parent: finishBox });
 const opened = { linkId: "l-2", linkSecret: "secret-2", userCode: "ABCD-EFGH", verificationUri: "https://example.test/account", expiresIn: 600, interval: 0.01 };
 
 await click(start, {}, [{ status: 200, body: opened }, { status: 409, body: { error: "DeviceLinkPending", message: "Waiting", interval: 0.01 } }, { status: 200, body: { options: { user: { name: "jane" } } } }]);
@@ -478,7 +478,7 @@ expect("the link's secret never reaches the page", !all(linkingPage, "[data-acco
 await click(finish, { handle: "jane", nextUrl: "/account" });
 expect("finish makes this device's passkey and signs in",
     fetched.length === 1 && fetched[0].url === "/account/devices/link/finish" && fetched[0].body.linkId === "l-2" && fetched[0].body.linkSecret === "secret-2" && fetched[0].body.credential.id === "new-cred"
-    && assigned[0] === "/account", { fetched, assigned });
+    && fetched[0].body.returnUrl === "/chat" && assigned[0] === "/account", { fetched, assigned });
 await click(finish, {});
 expect("a finished link can't finish again", fetched.length === 0, fetched);
 
