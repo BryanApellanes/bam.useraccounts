@@ -6,16 +6,21 @@ namespace Bam.UserAccounts;
 public class RegistrationResult : UserAccountResponse
 {
     /// <summary>
-    /// The message a refused registration carries. It's the same for a taken handle as for any other store refusal,
-    /// so it never says which handles exist. <see cref="HandleTaken"/> carries that, only where the policy allows it.
+    /// The message <c>UserAccountService</c> returns when the profile store refuses a handle that a person or an agent
+    /// already holds. It doesn't name the reason; <see cref="HandleTaken"/> does, where the policy allows it.
     /// </summary>
     public const string RegistrationRefusedMessage = "Registration could not be completed";
 
     /// <summary>
     /// Gets or sets whether the registration was refused because a person or an agent already holds the handle
     /// (bam.useraccounts#99, #101). <c>UserAccountService</c> sets it only when the host's
-    /// <c>SignUpPolicy.AllowHandleAvailabilityCheck</c> is on, the same rule passkey sign-up follows; with the check off,
-    /// a taken handle is indistinguishable from any other refusal.
+    /// <c>SignUpPolicy.AllowHandleAvailabilityCheck</c> is on, the rule passkey sign-up follows; with the check off, the
+    /// flag is withheld.
+    /// <para>
+    /// Withholding the flag doesn't make handles private. A valid registration that is refused still tells the caller
+    /// the handle is unavailable, by its outcome. A host that must keep handles private keeps direct registration away
+    /// from anonymous callers (see bamsvc#15).
+    /// </para>
     /// </summary>
     public bool HandleTaken { get; set; }
 
