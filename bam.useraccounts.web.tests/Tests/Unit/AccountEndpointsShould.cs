@@ -539,7 +539,7 @@ public class AccountEndpointsShould : UnitTestMenuContainer
 
         public PostSignUpOutcome Run(SignedUpPerson person)
         {
-            return new PostSignUpOutcome { NextUrl = person.Handle == _handle ? "/welcome" : null };
+            return new PostSignUpOutcome { NextUrl = person.PersonHandle == _handle ? "/welcome" : null };
         }
     }
 
