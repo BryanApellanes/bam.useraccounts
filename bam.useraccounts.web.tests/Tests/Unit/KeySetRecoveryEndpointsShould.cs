@@ -402,11 +402,14 @@ public class KeySetRecoveryEndpointsShould : UnitTestMenuContainer
         IKeySetRecovery recovery = Substitute.For<IKeySetRecovery>();
         recovery.When(store => store.Pending(Arg.Any<string>())).Do(_ => throw new InvalidOperationException("the recovery store is down"));
         When.A<AccountHost>("signs in with a passkey and links a browser while the recovery store fails to read",
-            () => new AccountHost(site => site.DeviceLinking.Enabled = true, bind: registry => registry.For<IKeySetRecovery>().UseSingleton(recovery)),
+            () => new AccountHost(site => site.DeviceLinking.Enabled = true),
             (host) =>
             {
                 try
                 {
+                    // AddPasskeyAccounts registers the real recovery after a test's bind runs; the endpoints resolve it
+                    // per request, so binding the failing one now replaces it.
+                    host.Registry.For<IKeySetRecovery>().UseSingleton(recovery);
                     SyntheticAuthenticator laptop = new SyntheticAuthenticator();
                     string session = host.SignUp("alice", "Alice Example", laptop).SessionCookie!;
                     laptop.SignCount++;
