@@ -230,6 +230,42 @@ public class PasskeySignUpShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void CountAnAgentsHandleAsTaken()
+    {
+        After.Setup(reg => reg.Set(new SignUpFixture()))
+        .When<SignUpFixture>("checks and signs up as a handle an agent holds, with the availability check on and off (bam.useraccounts#105)", (fixture, reg) =>
+        {
+            fixture.Agents.Add("bob");
+            fixture.Persons.Add("carol");
+            HandleAvailability agent = fixture.SignUp.CheckHandle("bob");
+            HandleAvailability person = fixture.SignUp.CheckHandle("carol");
+            PasskeySignUpBeginResult begin = fixture.SignUp.Begin(Request("bob"));
+            PasskeySignUpBeginResult personBegin = fixture.SignUp.Begin(Request("carol"));
+            bool leftAChallenge = fixture.HasPendingRegistration("bob");
+
+            fixture.Policy.AllowHandleAvailabilityCheck = false;
+            PasskeySignUpResult silent = fixture.Run(Request("bob"), new SyntheticAuthenticator());
+            PasskeySignUpResult personSilent = fixture.Run(Request("carol"), new SyntheticAuthenticator());
+            return new AgentHandleOutcome(agent, person, begin, personBegin, leftAChallenge, silent, personSilent,
+                fixture.Passkeys.Registered.Count, fixture.RegisteredPersons.Count);
+        })
+        .TheTest
+        .ShouldPass<AgentHandleOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("an agent's handle is taken", !outcome.Agent.Available && outcome.Agent.Reason == HandleAvailabilityReason.Taken);
+            because.ItsTrue("with the same answer as a person's", outcome.Agent.Reason == outcome.Person.Reason && outcome.Agent.Available == outcome.Person.Available);
+            because.ItsTrue("begin refuses it by the same name and message as a person's", outcome.Begin.Refusal == SignUpRefusal.HandleTaken && outcome.Begin.Message == outcome.PersonBegin.Message && outcome.Begin.Refusal == outcome.PersonBegin.Refusal);
+            because.ItsTrue("before any challenge exists", !outcome.LeftAChallenge);
+            because.ItsTrue("with the check off, completion refuses it generically, like a person's", !outcome.Silent.Success && outcome.Silent.Refusal == SignUpRefusal.HandleTaken && outcome.Silent.Message == PasskeySignUp.SignUpFailedMessage && outcome.Silent.Message == outcome.PersonSilent.Message);
+            because.ItsTrue($"no passkey ({outcome.Passkeys}) or person ({outcome.Persons}) was written", outcome.Passkeys == 0 && outcome.Persons == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private sealed record AgentHandleOutcome(HandleAvailability Agent, HandleAvailability Person, PasskeySignUpBeginResult Begin, PasskeySignUpBeginResult PersonBegin, bool LeftAChallenge, PasskeySignUpResult Silent, PasskeySignUpResult PersonSilent, int Passkeys, int Persons);
+
+    [UnitTest]
     public void StoreNothingWhenTheCeremonyRefuses()
     {
         After.Setup(reg => reg.Set(new SignUpFixture()))
