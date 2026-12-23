@@ -33,7 +33,20 @@ public static class OidcWebRegistration
         services.TryAddSingleton<IOidcClientStore>(new ConfiguredOidcClients(options.Clients));
         services.TryAddSingleton<IProtectedResourceRegistry>(new ConfiguredProtectedResources(options.Resources));
         services.TryAddSingleton<IAuthorizationCodeStore>(new InMemoryAuthorizationCodeStore());
-        services.TryAddSingleton<IConsentDecision>(new ConsentNotAvailable());
+        // Consent (bam.sites#193): durable when the registry has a repository, else in memory, where a restart means people are asked again.
+        if (!services.Any(descriptor => descriptor.ServiceType == typeof(IConsentStore)))
+        {
+            if (registry.Contains<Bam.Data.Repositories.IRepository>())
+            {
+                services.AddSingleton<IConsentStore>(provider => new PersistedConsentStore(provider.GetRequiredService<OidcRegistry>().Registry.Get<Bam.Data.Repositories.IRepository>()));
+            }
+            else
+            {
+                Bam.Logging.Log.Warn("AddOidcProvider: no IRepository and no IConsentStore bound; consent is kept in memory, so a restart asks people again.");
+                services.AddSingleton<IConsentStore>(new InMemoryConsentStore());
+            }
+        }
+        services.TryAddSingleton<IConsentDecision>(provider => new StoredConsentDecision(provider.GetRequiredService<IConsentStore>()));
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(provider => new AuthorizationRequestValidator(provider.GetRequiredService<IOidcClientStore>(), provider.GetRequiredService<IProtectedResourceRegistry>()));
         services.AddSingleton(provider => new FreshSignInTickets(provider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), provider.GetRequiredService<TimeProvider>()));

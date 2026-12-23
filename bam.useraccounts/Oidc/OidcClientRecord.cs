@@ -44,6 +44,13 @@ public sealed record OidcClientRecord
     /// <summary>Whether the owner has blocked the client; a blocked client cannot start an authorization.</summary>
     public bool Blocked { get; init; }
 
+    /// <summary>
+    /// Whether the consent page may show this client without the "not verified" label: only a verified client configured
+    /// for the level (design A11).  A self-registered client always carries the label, whatever its <see cref="Verified"/>
+    /// flag says, so a registrar or admin action that sets the flag can't take the label away (bam.useraccounts#133 review).
+    /// </summary>
+    public bool ShownAsVerified => Verified && Origin == OidcClientOrigin.Static;
+
     /// <summary>Whether <paramref name="redirectUri"/> is one of <see cref="RedirectUris"/>, compared ordinally.</summary>
     /// <param name="redirectUri">The redirect URI from the request.</param>
     /// <returns>True for an exact match.</returns>

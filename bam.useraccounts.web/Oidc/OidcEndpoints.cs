@@ -30,6 +30,7 @@ public static class OidcEndpoints
         routes.MapGet(OidcRoutes.AuthorizationServerMetadata, Discovery).WithMetadata(new AnonymousAccessAttribute());
         routes.MapGet(OidcRoutes.Jwks, Jwks).WithMetadata(new AnonymousAccessAttribute());
         routes.MapGet(OidcRoutes.Authorize, AuthorizeAsync).WithMetadata(new AnonymousAccessAttribute());
+        routes.MapPost(OidcRoutes.ConsentDecision, OidcConsentEndpoint.DecideAsync).WithMetadata(new AnonymousAccessAttribute());
         return routes;
     }
 
@@ -114,7 +115,13 @@ public static class OidcEndpoints
         }
         if (await consent.DecideAsync(handle!, request) != ConsentAnswer.Approved)
         {
-            return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.ConsentRequired), ("error_description", "The person has not approved this client yet."));
+            if (request.PromptNone)
+            {
+                return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.ConsentRequired), ("error_description", "The person has not approved this client yet."));
+            }
+            // Ask on the consent page (bam.sites#193), carrying the query unchanged, fresh_signin
+            // included, so approving comes straight back here.
+            return Results.Redirect(OidcRoutes.Consent + context.Request.QueryString.Value);
         }
         string? code = await codes.IssueAsync(new AuthorizationCodeContext
         {
@@ -154,13 +161,18 @@ public static class OidcEndpoints
     // state when the client sent one, and iss (RFC 9207, a mix-up defence).
     private static IResult Back(string redirectUri, OidcIssuerOptions options, string? state, params (string Name, string Value)[] parameters)
     {
+        return Results.Redirect(BackUrl(redirectUri, options, state, parameters));
+    }
+
+    internal static string BackUrl(string redirectUri, OidcIssuerOptions options, string? state, params (string Name, string Value)[] parameters)
+    {
         List<KeyValuePair<string, string?>> query = parameters.Select(parameter => new KeyValuePair<string, string?>(parameter.Name, parameter.Value)).ToList();
         if (state is not null)
         {
             query.Add(new KeyValuePair<string, string?>("state", state));
         }
         query.Add(new KeyValuePair<string, string?>("iss", options.Issuer));
-        return Results.Redirect(Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(redirectUri, query));
+        return Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(redirectUri, query);
     }
 
     private static DateTimeOffset? AuthTime(System.Security.Claims.ClaimsPrincipal principal)

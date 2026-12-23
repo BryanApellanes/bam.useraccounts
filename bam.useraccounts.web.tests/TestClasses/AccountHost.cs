@@ -104,9 +104,9 @@ public sealed class AccountHost : IDisposable
         return Send(HttpMethod.Get, path, null, cookie, false, null);
     }
 
-    public AccountReply Post<TBody>(string path, TBody body, string? cookie = null, bool withHeader = true, string? origin = null, string? host = null) where TBody : class
+    public AccountReply Post<TBody>(string path, TBody body, string? cookie = null, bool withHeader = true, string? origin = null, string? host = null, IReadOnlyDictionary<string, string>? headers = null) where TBody : class
     {
-        return Send(HttpMethod.Post, path, PasskeyJson.Serialize(body), cookie, withHeader, origin, host);
+        return Send(HttpMethod.Post, path, PasskeyJson.Serialize(body), cookie, withHeader, origin, host, headers);
     }
 
     /// <summary>Posts a body as given, with the request header: for the endpoints' body rules.</summary>
@@ -178,7 +178,7 @@ public sealed class AccountHost : IDisposable
         _app.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
-    private AccountReply Send(HttpMethod method, string path, string? json, string? cookie, bool withHeader, string? origin, string? host = null)
+    private AccountReply Send(HttpMethod method, string path, string? json, string? cookie, bool withHeader, string? origin, string? host = null, IReadOnlyDictionary<string, string>? headers = null)
     {
         using HttpRequestMessage request = new HttpRequestMessage(method, path);
         if (host is not null)
@@ -202,6 +202,10 @@ public sealed class AccountHost : IDisposable
         {
             request.Headers.Add("Cookie", cookie);
         }
+        foreach (KeyValuePair<string, string> extra in headers ?? new Dictionary<string, string>())
+        {
+            request.Headers.Add(extra.Key, extra.Value);
+        }
         return Read(request);
     }
 
@@ -211,13 +215,32 @@ public sealed class AccountHost : IDisposable
         string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
         string? setCookie = response.Headers.TryGetValues("Set-Cookie", out IEnumerable<string>? values) ? string.Join("\n", values) : null;
         MediaTypeHeaderValue? contentType = response.Content.Headers.ContentType;
-        return new AccountReply(response.StatusCode, body, setCookie, response.Headers.Location?.ToString(), contentType?.MediaType, response.Headers.CacheControl?.ToString());
+        return new AccountReply(response.StatusCode, body, setCookie, response.Headers.Location?.ToString(), contentType?.MediaType, response.Headers.CacheControl?.ToString())
+        {
+            FrameOptions = Header(response, "X-Frame-Options"),
+            ContentSecurityPolicy = Header(response, "Content-Security-Policy"),
+            ReferrerPolicy = Header(response, "Referrer-Policy")
+        };
+    }
+
+    private static string? Header(HttpResponseMessage response, string name)
+    {
+        return response.Headers.TryGetValues(name, out IEnumerable<string>? values) ? string.Join(", ", values) : null;
     }
 }
 
 /// <summary>What one request to the test host came back with.</summary>
 public sealed record AccountReply(HttpStatusCode Status, string Body, string? SetCookie, string? Location, string? MediaType, string? CacheControl = null)
 {
+    /// <summary>The X-Frame-Options header, if any.</summary>
+    public string? FrameOptions { get; init; }
+
+    /// <summary>The Content-Security-Policy header, if any.</summary>
+    public string? ContentSecurityPolicy { get; init; }
+
+    /// <summary>The Referrer-Policy header, if any.</summary>
+    public string? ReferrerPolicy { get; init; }
+
     /// <summary>The session cookie as a <c>Cookie</c> header value, or null when none was issued (or it was cleared).</summary>
     public string? SessionCookie
     {

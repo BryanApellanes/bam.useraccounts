@@ -24,6 +24,8 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     private const string Redirect = "https://test.bamapps.net/samples/oidc/callback";
     private const string Resource = "https://test.whoiam.is/oauth/userinfo";
     private const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    // The test host's passkey origin (PasskeyFixture.DefaultOptions), as a browser on the site sends it.
+    private const string OwnOrigin = "https://lumberjack.live";
     private const string Jkt = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
 
     public OidcAuthorizeShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
@@ -246,18 +248,192 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     [UnitTest]
     public void IssueNoCodeUntilThePersonHasApproved()
     {
-        When.A<string>("signs up, then authorizes with the default consent decision", () => Authorize(), (path) =>
+        When.A<string>("signs up, then authorizes with the default consent decision, with and without prompt=none", () => Authorize(), (path) =>
         {
             using AccountHost host = OidcHost(approve: false);
             string cookie = host.SignUp("bob", "Bob", new SyntheticAuthenticator()).SessionCookie!;
-            return host.Get(path, cookie);
+            return new SignInOutcome(path, host.Get(path, cookie), host.Get(path + "&prompt=none", cookie));
         })
         .TheTest
-        .ShouldPass<AccountReply>((because, reply) =>
+        .ShouldPass<SignInOutcome>((because, outcome) =>
         {
-            Dictionary<string, StringValues> parameters = Params(reply.Location);
-            because.ItsTrue($"it goes back to the client with consent_required and no code ({reply.Location})",
-                reply.Status == HttpStatusCode.Redirect && parameters["error"] == "consent_required" && !parameters.ContainsKey("code") && parameters["state"] == "s-1");
+            because.ItsTrue($"it goes to the consent page with the authorize query unchanged ({outcome.First.Location})",
+                outcome.First.Status == HttpStatusCode.Redirect && outcome.First.Location == OidcRoutes.Consent + outcome.Path.Substring(OidcRoutes.Authorize.Length));
+            Dictionary<string, StringValues> parameters = Params(outcome.Silent.Location);
+            because.ItsTrue($"with prompt=none it goes back to the client with consent_required and no code ({outcome.Silent.Location})",
+                outcome.Silent.Status == HttpStatusCode.Redirect && parameters["error"] == "consent_required" && !parameters.ContainsKey("code") && parameters["state"] == "s-1");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ShowTheConsentPageAndIssueTheCodeOnceApproved()
+    {
+        When.A<string>("signs up, authorizes, reads the consent page, approves, follows the way back, then authorizes again and with a wider scope", () => Authorize().Replace("scope=openid%20profile", "scope=openid", StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("hana", "Hana", new SyntheticAuthenticator()).SessionCookie!;
+            AccountReply toConsent = host.Get(path, cookie);
+            AccountReply page = host.Get(toConsent.Location!, cookie);
+            string query = toConsent.Location!.Substring(OidcRoutes.Consent.Length);
+            AccountReply approved = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = query, Approve = true }, cookie, origin: OwnOrigin);
+            string next = approved.As<ConsentDecisionResponse>().NextUrl;
+            AccountReply code = host.Get(next, cookie);
+            AccountReply again = host.Get(path, cookie);
+            AccountReply wider = host.Get(path.Replace("scope=openid", "scope=openid%20profile", StringComparison.Ordinal), cookie);
+            return new ConsentOutcome(page, approved, next, query, code, again, wider);
+        })
+        .TheTest
+        .ShouldPass<ConsentOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the page names the client, the resource and what it asks for, and isn't framed or cached ({outcome.Page.Status})",
+                outcome.Page.Status == HttpStatusCode.OK && outcome.Page.Body.Contains("OIDC sample is asking to use your account.", StringComparison.Ordinal)
+                && outcome.Page.Body.Contains("whoiam.is userinfo", StringComparison.Ordinal) && outcome.Page.Body.Contains("Confirm who you are (your handle)", StringComparison.Ordinal)
+                && outcome.Page.Body.Contains("Signed in as hana.", StringComparison.Ordinal) && !outcome.Page.Body.Contains("data-account-consent-unverified", StringComparison.Ordinal)
+                && outcome.Page.CacheControl == "no-store");
+            because.ItsTrue($"the page can't be framed and sends no referrer ({outcome.Page.FrameOptions}; {outcome.Page.ContentSecurityPolicy}; {outcome.Page.ReferrerPolicy})",
+                outcome.Page.FrameOptions == "DENY" && outcome.Page.ContentSecurityPolicy is not null && outcome.Page.ContentSecurityPolicy.Contains("frame-ancestors 'none'", StringComparison.Ordinal)
+                && outcome.Page.ReferrerPolicy == "no-referrer");
+            because.ItsTrue($"approving answers with the same authorize request ({outcome.Approved.Status} {outcome.Next})", outcome.Approved.Status == HttpStatusCode.OK && outcome.Next == OidcRoutes.Authorize + outcome.Query);
+            because.ItsTrue($"which now issues the code ({outcome.Code.Location})", Params(outcome.Code.Location).ContainsKey("code") && Params(outcome.Code.Location)["state"] == "s-1");
+            because.ItsTrue($"the next sign-in with the same scopes isn't asked again ({outcome.Again.Location})", Params(outcome.Again.Location).ContainsKey("code"));
+            because.ItsTrue($"asking for more scopes asks again ({outcome.Wider.Location})", outcome.Wider.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void SendThePersonBackWithAccessDeniedWhenTheyDeny()
+    {
+        When.A<string>("signs up, reaches the consent page for an unverified client and denies", () => Authorize().Replace("client_id=sample", "client_id=lookalike", StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("ines", "Ines", new SyntheticAuthenticator()).SessionCookie!;
+            AccountReply toConsent = host.Get(path, cookie);
+            AccountReply page = host.Get(toConsent.Location!, cookie);
+            string query = toConsent.Location!.Substring(OidcRoutes.Consent.Length);
+            AccountReply denied = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = query, Approve = false }, cookie, origin: OwnOrigin);
+            AccountReply afterwards = host.Get(path, cookie);
+            return new DenyOutcome(page, denied.As<ConsentDecisionResponse>().NextUrl, afterwards);
+        })
+        .TheTest
+        .ShouldPass<DenyOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the page labels a client nobody verified", outcome.Page.Body.Contains("Not verified by Three Headz", StringComparison.Ordinal) && outcome.Page.Body.Contains("OIDC sampel", StringComparison.Ordinal));
+            Dictionary<string, StringValues> back = Params(outcome.Next);
+            because.ItsTrue($"denying goes back to the registered redirect URI with access_denied, state and iss and no code ({outcome.Next})",
+                outcome.Next.StartsWith(Redirect + "?", StringComparison.Ordinal) && back["error"] == "access_denied" && back["state"] == "s-1" && back["iss"] == Issuer && !back.ContainsKey("code"));
+            because.ItsTrue($"and nothing was stored: the next try asks again ({outcome.Afterwards.Location})", outcome.Afterwards.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void LabelASelfRegisteredAppAsNotVerifiedEvenWhenItsFlagSaysVerified()
+    {
+        When.A<string>("signs up and opens the consent page for a self-registered app marked verified", () => Authorize().Replace("client_id=sample", "client_id=registered", StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("mia", "Mia", new SyntheticAuthenticator()).SessionCookie!;
+            return host.Get(host.Get(path, cookie).Location!, cookie);
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, page) =>
+        {
+            because.ItsTrue($"the page still says it isn't verified ({page.Status})", page.Status == HttpStatusCode.OK && page.Body.Contains("data-account-consent-unverified", StringComparison.Ordinal)
+                && page.Body.Contains("Three Headz is asking to use your account.", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseConsentAnswersThatDidNotComeFromThePersonOnThisSite()
+    {
+        When.A<string>("posts consent without the header, from a related origin, cross-site, signed out, for a changed request, and as a bare query", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false, passkeys: options => options.RelatedOrigins.Add("https://partner.example"));
+            string cookie = host.SignUp("jun", "Jun", new SyntheticAuthenticator()).SessionCookie!;
+            string query = path.Substring(OidcRoutes.Authorize.Length);
+            ConsentDecisionRequest approve = new ConsentDecisionRequest { Query = query, Approve = true };
+            Dictionary<string, AccountReply> replies = new Dictionary<string, AccountReply>
+            {
+                ["no header"] = host.Post(OidcRoutes.ConsentDecision, approve, cookie, withHeader: false, origin: OwnOrigin),
+                ["no origin"] = host.Post(OidcRoutes.ConsentDecision, approve, cookie),
+                ["a related origin"] = host.Post(OidcRoutes.ConsentDecision, approve, cookie, origin: "https://partner.example"),
+                ["a foreign origin"] = host.Post(OidcRoutes.ConsentDecision, approve, cookie, origin: "https://evil.example"),
+                ["cross-site fetch metadata"] = host.Post(OidcRoutes.ConsentDecision, approve, cookie, origin: OwnOrigin, headers: new Dictionary<string, string> { ["Sec-Fetch-Site"] = "cross-site" }),
+                ["signed out"] = host.Post(OidcRoutes.ConsentDecision, approve, null, origin: OwnOrigin),
+                ["another redirect URI"] = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = query.Replace(Uri.EscapeDataString(Redirect), Uri.EscapeDataString("https://evil.example/cb"), StringComparison.Ordinal), Approve = true }, cookie, origin: OwnOrigin),
+                ["an unknown client"] = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = query.Replace("client_id=sample", "client_id=nobody", StringComparison.Ordinal), Approve = true }, cookie, origin: OwnOrigin),
+                ["not a query"] = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = "client_id=sample", Approve = true }, cookie, origin: OwnOrigin)
+            };
+            AccountReply afterwards = host.Get(path, cookie);
+            return new RefusalOutcome(replies, afterwards);
+        })
+        .TheTest
+        .ShouldPass<RefusalOutcome>((because, outcome) =>
+        {
+            List<string> statuses = outcome.Replies.Select(pair => $"{pair.Key}={(int)pair.Value.Status}").ToList();
+            because.ItsTrue($"each is refused ({string.Join(", ", statuses)})", outcome.Replies.Values.All(reply => reply.Status == HttpStatusCode.Forbidden || reply.Status == HttpStatusCode.Unauthorized || reply.Status == HttpStatusCode.BadRequest));
+            because.ItsTrue("the site-origin checks answer 403", new[] { "no header", "no origin", "a related origin", "a foreign origin", "cross-site fetch metadata" }.All(key => outcome.Replies[key].Status == HttpStatusCode.Forbidden));
+            because.ItsTrue("signed out answers 401", outcome.Replies["signed out"].Status == HttpStatusCode.Unauthorized);
+            because.ItsTrue("a request the provider wouldn't honour answers 400", new[] { "another redirect URI", "an unknown client", "not a query" }.All(key => outcome.Replies[key].Status == HttpStatusCode.BadRequest));
+            because.ItsTrue($"and nothing was approved: authorize still asks ({outcome.Afterwards.Location})", outcome.Afterwards.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepTheFreshSignInTicketThroughConsent()
+    {
+        When.A<string>("signs up, waits, authorizes with max_age=0, signs in again, approves and follows the way back", () => Authorize() + "&max_age=0", (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            SyntheticAuthenticator passkey = new SyntheticAuthenticator();
+            string oldCookie = host.SignUp("kai", "Kai", passkey).SessionCookie!;
+            Thread.Sleep(TimeSpan.FromMilliseconds(1100));
+            string back = ReturnUrl(host.Get(path, oldCookie).Location);
+            string cookie = host.SignIn(passkey, "kai", back).SessionCookie!;
+            AccountReply toConsent = host.Get(back, cookie);
+            string query = toConsent.Location!.Substring(OidcRoutes.Consent.Length);
+            string next = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = query, Approve = true }, cookie, origin: OwnOrigin).As<ConsentDecisionResponse>().NextUrl;
+            return new PromptOutcome(toConsent, host.Get(next, cookie), host.Get(next, cookie), host.Get(next, cookie), host.Get(next, cookie));
+        })
+        .TheTest
+        .ShouldPass<PromptOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the consent page gets the ticket with the rest of the query ({outcome.WithinWindow.Location})",
+                outcome.WithinWindow.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal) && Params(outcome.WithinWindow.Location).ContainsKey(FreshSignInTickets.Parameter));
+            because.ItsTrue($"and after approving, the way back issues a code without a second sign-in ({outcome.Login.Location})", Params(outcome.Login.Location).ContainsKey("code"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ShowNothingToApproveForABadRequestAndSignInFirstWithoutASession()
+    {
+        When.A<string>("opens the consent page for an unknown client signed in, and for a good request signed out", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("lena", "Lena", new SyntheticAuthenticator()).SessionCookie!;
+            string query = path.Substring(OidcRoutes.Authorize.Length);
+            AccountReply bad = host.Get(OidcRoutes.Consent + query.Replace("client_id=sample", "client_id=nobody", StringComparison.Ordinal), cookie);
+            AccountReply signedOut = host.Get(OidcRoutes.Consent + query);
+            return new SignInOutcome(query, bad, signedOut);
+        })
+        .TheTest
+        .ShouldPass<SignInOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a request the provider wouldn't honour shows the invalid message and no buttons ({outcome.First.Status})",
+                outcome.First.Status == HttpStatusCode.OK && outcome.First.Body.Contains("data-account-consent-invalid", StringComparison.Ordinal) && !outcome.First.Body.Contains("consentapprove", StringComparison.Ordinal));
+            because.ItsTrue($"without a session it goes through authorize, which signs the person in ({outcome.Silent.Status} {outcome.Silent.Location})",
+                outcome.Silent.Status == HttpStatusCode.Redirect && Uri.UnescapeDataString(outcome.Silent.Location!).EndsWith(Uri.UnescapeDataString(OidcRoutes.Authorize + outcome.Path), StringComparison.Ordinal));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -288,7 +464,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(Resource);
     }
 
-    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10, Action<WebApplication>? routes = null)
+    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10, Action<WebApplication>? routes = null, Action<PasskeyOptions>? passkeys = null)
     {
         INamedKeyStorage storage = new MemoryNamedKeyStorage();
         OidcIssuerOptions options = new OidcIssuerOptions
@@ -296,11 +472,17 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             Issuer = Issuer,
             CreateSigningKeyIfMissing = true,
             MaxLiveCodesPerPerson = maxLiveCodes,
-            Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } },
+            Clients = new[]
+            {
+                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true },
+                new OidcClientRecord { ClientId = "lookalike", Name = "OIDC sampel", RedirectUris = new[] { Redirect }, Verified = false },
+                new OidcClientRecord { ClientId = "registered", Name = "Three Headz", RedirectUris = new[] { Redirect }, Verified = true, Origin = OidcClientOrigin.Dynamic }
+            },
             Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } }
         };
         return new AccountHost(
             configure: configure,
+            passkeys: passkeys,
             bind: registry => registry.For<INamedKeyStorage>().UseSingleton(storage),
             services: (services, registry) =>
             {
@@ -340,6 +522,12 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     {
         public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
     }
+
+    private sealed record ConsentOutcome(AccountReply Page, AccountReply Approved, string Next, string Query, AccountReply Code, AccountReply Again, AccountReply Wider);
+
+    private sealed record DenyOutcome(AccountReply Page, string Next, AccountReply Afterwards);
+
+    private sealed record RefusalOutcome(Dictionary<string, AccountReply> Replies, AccountReply Afterwards);
 
     private sealed record FreshSignInOutcome(AccountReply Forced, string Back, AccountReply OldSessionBack, AccountReply FreshBack, AccountReply Moved, AccountReply Forged);
 

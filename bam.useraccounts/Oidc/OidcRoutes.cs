@@ -19,6 +19,12 @@ public static class OidcRoutes
     /// <summary>The authorization endpoint (bam.useraccounts#110).</summary>
     public const string Authorize = "/oauth/authorize";
 
+    /// <summary>The consent page (bam.sites#193): under the account prefix so the account pages' script covers it.</summary>
+    public const string Consent = "/account/consent";
+
+    /// <summary>Where the consent page posts the person's answer; its own path, since the page itself accepts form posts.</summary>
+    public const string ConsentDecision = "/account/consent/decision";
+
     /// <summary>The token endpoint (bam.useraccounts#111).</summary>
     public const string Token = "/oauth/token";
 }
