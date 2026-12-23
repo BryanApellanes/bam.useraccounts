@@ -521,6 +521,31 @@ at("/account");
 await click(gadget("linkdevice"), opened);
 expect("a device links itself only from the sign-in page", fetched.length === 0, fetched);
 
+// The OpenID consent page (bam.sites#193): the answer goes to this site's own endpoint with the
+// header; approving returns to a path on this site only, denying may leave for the client's
+// redirect URI but never for a non-http URL.
+const consentQuery = "?client_id=sample&state=s-1";
+at("/account/consent");
+const consentShell = shell();
+const consentApprove = new Element({ dataset: { accountAction: "consentapprove", accountQuery: consentQuery }, parent: consentShell });
+const consentDeny = new Element({ dataset: { accountAction: "consentdeny", accountQuery: consentQuery }, parent: consentShell });
+await click(consentApprove, { nextUrl: "/oauth/authorize" + consentQuery });
+expect("approving posts the query and the answer to the site's consent endpoint with the header",
+    fetched.length === 1 && fetched[0].url === "/account/consent/decision" && fetched[0].method === "POST" && fetched[0].header === "1"
+    && fetched[0].body.query === consentQuery && fetched[0].body.approve === true, fetched);
+expect("approving goes back to authorize on this site", assigned.length === 1 && assigned[0] === "/oauth/authorize" + consentQuery, assigned);
+await click(consentApprove, { nextUrl: "https://evil.example/" });
+expect("approving never leaves the site", assigned.length === 1 && assigned[0] === "/account", assigned);
+await click(consentDeny, { nextUrl: "https://client.example/cb?error=access_denied&state=s-1" });
+expect("denying posts approve=false", fetched.length === 1 && fetched[0].body.approve === false, fetched);
+expect("denying goes to the client's redirect URI", assigned.length === 1 && assigned[0] === "https://client.example/cb?error=access_denied&state=s-1", assigned);
+await click(consentDeny, { nextUrl: "javascript:alert(1)" });
+expect("denying never follows a non-http URL", assigned.length === 1 && assigned[0] === "/account", assigned);
+at("/account");
+const manageShell = shell();
+await click(new Element({ dataset: { accountAction: "consentapprove", accountQuery: consentQuery }, parent: manageShell }), { nextUrl: "/oauth/authorize" });
+expect("a consent answer is sent only from the consent page", fetched.length === 0, fetched);
+
 for (const [agent, label] of [
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Chrome on Windows"],
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0", "Edge on Windows"],

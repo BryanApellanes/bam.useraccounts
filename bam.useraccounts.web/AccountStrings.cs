@@ -17,6 +17,42 @@ public sealed class AccountStrings
     /// <summary>Manage page heading.</summary>
     public string ManageTitle { get; set; } = "Your passkeys";
 
+    /// <summary>Consent page heading (bam.sites#193).</summary>
+    public string ConsentTitle { get; set; } = "Approve access";
+
+    /// <summary>Consent page lead; {0} is the client's name.</summary>
+    public string ConsentIntro { get; set; } = "{0} is asking to use your account.";
+
+    /// <summary>The label on a client nobody has verified, such as one that registered itself (design A11).</summary>
+    public string ConsentUnverified { get; set; } = "Not verified by Three Headz";
+
+    /// <summary>Introduces the resource the client wants.</summary>
+    public string ConsentResourceLabel { get; set; } = "It wants access to:";
+
+    /// <summary>Introduces the list of what the client will be able to do.</summary>
+    public string ConsentScopesLabel { get; set; } = "It will be able to:";
+
+    /// <summary>The <c>openid</c> scope in plain words.</summary>
+    public string ConsentScopeOpenId { get; set; } = "Confirm who you are (your handle)";
+
+    /// <summary>The <c>profile</c> scope in plain words.</summary>
+    public string ConsentScopeProfile { get; set; } = "See your display name";
+
+    /// <summary>Any other scope; {0} is the scope and {1} the access it grants.</summary>
+    public string ConsentScopeOther { get; set; } = "{0} ({1} access)";
+
+    /// <summary>Who is signed in; {0} is the handle.</summary>
+    public string ConsentSignedInAs { get; set; } = "Signed in as {0}.";
+
+    /// <summary>The approve button.</summary>
+    public string ConsentApprove { get; set; } = "Approve";
+
+    /// <summary>The deny button.</summary>
+    public string ConsentDeny { get; set; } = "Deny";
+
+    /// <summary>Shown instead of the choice when the request can't be honoured.</summary>
+    public string ConsentInvalid { get; set; } = "This sign-in request isn't valid, so there's nothing to approve. Go back to the app and try again.";
+
     /// <summary>Signed-out page heading.</summary>
     public string SignedOutTitle { get; set; } = "You're signed out";
 

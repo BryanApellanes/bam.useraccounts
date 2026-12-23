@@ -1,0 +1,104 @@
+@page "/account/consent"
+@* The OpenID consent screen (bam.sites#193): the client, whether anyone verified it, the resource,
+   and what it asks for in plain words; then approve or deny.  The request is validated here the
+   same way authorize validates it, and again when the answer is posted. *@
+@using System.Globalization
+@using Bam.UserAccounts.Oidc
+@using Microsoft.AspNetCore.Http
+@using Microsoft.Extensions.DependencyInjection
+@inject AccountSiteOptions Site
+@inject IServiceProvider Services
+@inject NavigationManager Navigation
+
+<AccountLayout Title="@Site.Strings.ConsentTitle">
+    @if (_request is null)
+    {
+        <p class="account-warning alert alert-warning" data-account-consent-invalid>@Site.Strings.ConsentInvalid</p>
+    }
+    else
+    {
+        <div class="account-consent" data-account-consent>
+            <p class="account-consent-client">
+                @string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentIntro, _request.Client.Name)
+                @if (!_request.Client.Verified)
+                {
+                    <span class="badge text-bg-warning account-consent-unverified" data-account-consent-unverified>@Site.Strings.ConsentUnverified</span>
+                }
+            </p>
+            <p class="mb-1">@Site.Strings.ConsentResourceLabel</p>
+            <p class="account-consent-resource"><strong>@_request.Resource.Name</strong> <span class="text-muted small">@_request.Resource.Resource</span></p>
+            <p class="mb-1">@Site.Strings.ConsentScopesLabel</p>
+            <ul class="account-consent-scopes">
+                @foreach (string scope in _request.Scopes)
+                {
+                    <li data-account-consent-scope="@scope">@Describe(scope)</li>
+                }
+            </ul>
+            <p class="text-muted small">@string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentSignedInAs, _handle)</p>
+            <div class="account-consent-actions">
+                <button type="button" class="btn btn-primary account-button" data-account-action="consentapprove" data-account-query="@_query">@Site.Strings.ConsentApprove</button>
+                <button type="button" class="btn btn-outline-secondary account-button" data-account-action="consentdeny" data-account-query="@_query">@Site.Strings.ConsentDeny</button>
+            </div>
+        </div>
+    }
+</AccountLayout>
+
+@code {
+    private AuthorizationRequest? _request;
+    private string _query = string.Empty;
+    private string _handle = string.Empty;
+
+    /// <summary>The current request, supplied by static server rendering.</summary>
+    [CascadingParameter]
+    public HttpContext? HttpContext { get; set; }
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        AuthorizationRequestValidator? validator = Services.GetService<AuthorizationRequestValidator>();
+        if (HttpContext is null || validator is null)
+        {
+            // A host without the OpenID provider has nothing to approve.
+            return;
+        }
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        HttpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
+        // Nothing here may be framed: a framed approve button is a clickjacking target.
+        HttpContext.Response.Headers.XFrameOptions = "DENY";
+        HttpContext.Response.Headers.ContentSecurityPolicy = "frame-ancestors 'none'";
+        _query = HttpContext.Request.QueryString.Value ?? string.Empty;
+        Dictionary<string, IReadOnlyList<string>> query = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues> pair in HttpContext.Request.Query)
+        {
+            query[pair.Key] = pair.Value.Select(value => value ?? string.Empty).ToList();
+        }
+        AuthorizationRequestCheck check = await validator.ValidateAsync(query);
+        if (check.Kind != AuthorizationCheckKind.Valid || _query.Length > Bam.UserAccounts.Web.Oidc.OidcConsentEndpoint.MaxQueryLength)
+        {
+            return;
+        }
+        string? handle = AccountPrincipal.Handle(HttpContext.User);
+        if (handle is null)
+        {
+            // Not signed in (or signed out since): authorize signs the person in and comes back here.
+            Navigation.NavigateTo(OidcRoutes.Authorize + _query, forceLoad: true);
+            return;
+        }
+        _handle = handle;
+        _request = check.Request;
+    }
+
+    private string Describe(string scope)
+    {
+        if (scope == "openid")
+        {
+            return Site.Strings.ConsentScopeOpenId;
+        }
+        if (scope == "profile")
+        {
+            return Site.Strings.ConsentScopeProfile;
+        }
+        string access = _request!.Resource.Scopes is not null && _request.Resource.Scopes.TryGetValue(scope, out Bam.Protocol.BamAccess level) ? level.ToString().ToLowerInvariant() : "limited";
+        return string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentScopeOther, scope, access);
+    }
+}

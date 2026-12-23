@@ -309,6 +309,14 @@ async function removeOrHandOver(credentialId, shell) {
 }
 
 /** Ends the session. Resolves to { signedOut, nextUrl }. */
+/**
+ * Answers the OpenID consent page (bam.sites#193): posts the authorize query it was shown and the
+ * answer, and returns where to go next.
+ */
+export function decideConsent(query, approve) {
+    return call("POST", "/consent/decision", { query, approve: approve === true });
+}
+
 export function signOut() {
     return call("POST", "/signout", {});
 }
@@ -539,6 +547,21 @@ async function claim(current) {
 }
 
 const actions = {
+    async consentapprove(button) {
+        const done = await decideConsent(button.dataset.accountQuery || "", true);
+        // Back to the same authorize request on this site, which now issues the code.
+        go(done && done.nextUrl, prefix);
+    },
+    async consentdeny(button) {
+        const done = await decideConsent(button.dataset.accountQuery || "", false);
+        // The client's registered redirect URI, which the server checked against the client.
+        const next = done && done.nextUrl;
+        if (typeof next === "string" && /^https?:\/\//i.test(next)) {
+            location.assign(next);
+            return;
+        }
+        go(next, prefix);
+    },
     async register(button, shell) {
         const done = await register(fields(shell, button.dataset.accountForm), button.dataset.accountReturn);
         go(done && done.nextUrl, prefix);
@@ -724,6 +747,9 @@ const manageActions = new Set(["add", "rename", "remove", "profile", "recover", 
 // Actions only the sign-in page renders: a device linking itself.
 const signInActions = new Set(["linkdevice", "linkfinish"]);
 
+// Actions only the consent page renders.
+const consentActions = new Set(["consentapprove", "consentdeny"]);
+
 function onAccountPage(path) {
     return path === prefix || path.startsWith(prefix + "/");
 }
@@ -737,7 +763,8 @@ function onManagePage(path) {
 // next to the real one) is refused rather than guessed at.
 function allowed(name) {
     const path = location.pathname || "";
-    if (!onAccountPage(path) || (manageActions.has(name) && !onManagePage(path)) || (signInActions.has(name) && path !== prefix + "/signin" && path !== prefix + "/signin/")) {
+    if (!onAccountPage(path) || (manageActions.has(name) && !onManagePage(path)) || (signInActions.has(name) && path !== prefix + "/signin" && path !== prefix + "/signin/")
+        || (consentActions.has(name) && path !== prefix + "/consent")) {
         return false;
     }
     return document.querySelectorAll(shellSelector).length === 1;
