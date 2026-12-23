@@ -49,6 +49,25 @@ public class OidcConsentShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ShowOnlyVerifiedStaticClientsWithoutTheNotVerifiedLabel()
+    {
+        When.A<OidcClientRecord>("checks each mix of verified and origin", () => OidcAuthorizationShould.Client(), client => new[]
+            {
+                client.ShownAsVerified,
+                (client with { Verified = false }).ShownAsVerified,
+                (client with { Origin = OidcClientOrigin.Dynamic }).ShownAsVerified,
+                (client with { Verified = false, Origin = OidcClientOrigin.Dynamic }).ShownAsVerified
+            }.ToList())
+        .TheTest
+        .ShouldPass<List<bool>>((because, shown) =>
+        {
+            because.ItsTrue($"only the verified static client goes without the label ({string.Join(", ", shown)})", shown.SequenceEqual(new[] { true, false, false, false }));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void ApproveOnlyWhatThePersonApprovedForThisClientAndResource()
     {
         When.A<InMemoryConsentStore>("asks the decision about requests for approved, wider and other scopes, clients and people", () => new InMemoryConsentStore(), (store) =>

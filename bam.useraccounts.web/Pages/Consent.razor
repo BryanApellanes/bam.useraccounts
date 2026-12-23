@@ -20,7 +20,7 @@
         <div class="account-consent" data-account-consent>
             <p class="account-consent-client">
                 @string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentIntro, _request.Client.Name)
-                @if (!_request.Client.Verified)
+                @if (!_request.Client.ShownAsVerified)
                 {
                     <span class="badge text-bg-warning account-consent-unverified" data-account-consent-unverified>@Site.Strings.ConsentUnverified</span>
                 }

@@ -215,13 +215,32 @@ public sealed class AccountHost : IDisposable
         string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
         string? setCookie = response.Headers.TryGetValues("Set-Cookie", out IEnumerable<string>? values) ? string.Join("\n", values) : null;
         MediaTypeHeaderValue? contentType = response.Content.Headers.ContentType;
-        return new AccountReply(response.StatusCode, body, setCookie, response.Headers.Location?.ToString(), contentType?.MediaType, response.Headers.CacheControl?.ToString());
+        return new AccountReply(response.StatusCode, body, setCookie, response.Headers.Location?.ToString(), contentType?.MediaType, response.Headers.CacheControl?.ToString())
+        {
+            FrameOptions = Header(response, "X-Frame-Options"),
+            ContentSecurityPolicy = Header(response, "Content-Security-Policy"),
+            ReferrerPolicy = Header(response, "Referrer-Policy")
+        };
+    }
+
+    private static string? Header(HttpResponseMessage response, string name)
+    {
+        return response.Headers.TryGetValues(name, out IEnumerable<string>? values) ? string.Join(", ", values) : null;
     }
 }
 
 /// <summary>What one request to the test host came back with.</summary>
 public sealed record AccountReply(HttpStatusCode Status, string Body, string? SetCookie, string? Location, string? MediaType, string? CacheControl = null)
 {
+    /// <summary>The X-Frame-Options header, if any.</summary>
+    public string? FrameOptions { get; init; }
+
+    /// <summary>The Content-Security-Policy header, if any.</summary>
+    public string? ContentSecurityPolicy { get; init; }
+
+    /// <summary>The Referrer-Policy header, if any.</summary>
+    public string? ReferrerPolicy { get; init; }
+
     /// <summary>The session cookie as a <c>Cookie</c> header value, or null when none was issued (or it was cleared).</summary>
     public string? SessionCookie
     {

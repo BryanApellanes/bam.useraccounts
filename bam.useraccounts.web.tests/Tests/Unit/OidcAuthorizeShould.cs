@@ -292,6 +292,9 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
                 && outcome.Page.Body.Contains("whoiam.is userinfo", StringComparison.Ordinal) && outcome.Page.Body.Contains("Confirm who you are (your handle)", StringComparison.Ordinal)
                 && outcome.Page.Body.Contains("Signed in as hana.", StringComparison.Ordinal) && !outcome.Page.Body.Contains("data-account-consent-unverified", StringComparison.Ordinal)
                 && outcome.Page.CacheControl == "no-store");
+            because.ItsTrue($"the page can't be framed and sends no referrer ({outcome.Page.FrameOptions}; {outcome.Page.ContentSecurityPolicy}; {outcome.Page.ReferrerPolicy})",
+                outcome.Page.FrameOptions == "DENY" && outcome.Page.ContentSecurityPolicy is not null && outcome.Page.ContentSecurityPolicy.Contains("frame-ancestors 'none'", StringComparison.Ordinal)
+                && outcome.Page.ReferrerPolicy == "no-referrer");
             because.ItsTrue($"approving answers with the same authorize request ({outcome.Approved.Status} {outcome.Next})", outcome.Approved.Status == HttpStatusCode.OK && outcome.Next == OidcRoutes.Authorize + outcome.Query);
             because.ItsTrue($"which now issues the code ({outcome.Code.Location})", Params(outcome.Code.Location).ContainsKey("code") && Params(outcome.Code.Location)["state"] == "s-1");
             because.ItsTrue($"the next sign-in with the same scopes isn't asked again ({outcome.Again.Location})", Params(outcome.Again.Location).ContainsKey("code"));
@@ -323,6 +326,25 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             because.ItsTrue($"denying goes back to the registered redirect URI with access_denied, state and iss and no code ({outcome.Next})",
                 outcome.Next.StartsWith(Redirect + "?", StringComparison.Ordinal) && back["error"] == "access_denied" && back["state"] == "s-1" && back["iss"] == Issuer && !back.ContainsKey("code"));
             because.ItsTrue($"and nothing was stored: the next try asks again ({outcome.Afterwards.Location})", outcome.Afterwards.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void LabelASelfRegisteredAppAsNotVerifiedEvenWhenItsFlagSaysVerified()
+    {
+        When.A<string>("signs up and opens the consent page for a self-registered app marked verified", () => Authorize().Replace("client_id=sample", "client_id=registered", StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("mia", "Mia", new SyntheticAuthenticator()).SessionCookie!;
+            return host.Get(host.Get(path, cookie).Location!, cookie);
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, page) =>
+        {
+            because.ItsTrue($"the page still says it isn't verified ({page.Status})", page.Status == HttpStatusCode.OK && page.Body.Contains("data-account-consent-unverified", StringComparison.Ordinal)
+                && page.Body.Contains("Three Headz is asking to use your account.", StringComparison.Ordinal));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -453,7 +475,8 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             Clients = new[]
             {
                 new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true },
-                new OidcClientRecord { ClientId = "lookalike", Name = "OIDC sampel", RedirectUris = new[] { Redirect }, Verified = false }
+                new OidcClientRecord { ClientId = "lookalike", Name = "OIDC sampel", RedirectUris = new[] { Redirect }, Verified = false },
+                new OidcClientRecord { ClientId = "registered", Name = "Three Headz", RedirectUris = new[] { Redirect }, Verified = true, Origin = OidcClientOrigin.Dynamic }
             },
             Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } }
         };
