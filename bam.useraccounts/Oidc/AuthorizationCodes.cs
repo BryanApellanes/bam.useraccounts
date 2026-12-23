@@ -41,8 +41,16 @@ public sealed record StoredAuthorizationCode(AuthorizationCodeContext Context, D
 /// </summary>
 public interface IAuthorizationCodeStore
 {
-    /// <summary>Stores a new code.</summary>
-    Task AddAsync(string codeHash, StoredAuthorizationCode code);
+    /// <summary>
+    /// Stores a new code unless its person already holds <paramref name="maxLivePerPerson"/> live,
+    /// untaken codes (bam.useraccounts#128).  The check and the add are one atomic step.
+    /// </summary>
+    /// <param name="codeHash">The code's hash.</param>
+    /// <param name="code">The code to store.</param>
+    /// <param name="now">The current time, for which codes are live and which may be forgotten.</param>
+    /// <param name="maxLivePerPerson">How many live, untaken codes one person may hold.</param>
+    /// <returns>Whether the code was stored.</returns>
+    Task<bool> TryAddAsync(string codeHash, StoredAuthorizationCode code, DateTimeOffset now, int maxLivePerPerson);
 
     /// <summary>
     /// Marks a live, untaken code taken and returns it as it was before, or null when unknown.  An
@@ -54,28 +62,67 @@ public interface IAuthorizationCodeStore
 /// <summary>
 /// Codes in process memory.  Codes live 60 seconds, so losing them on a restart only fails a
 /// sign-in in flight; one instance per level (design risk "nonce store is in-memory") makes this
-/// enough until whoiam.is scales out.  A taken code is kept until it would have expired, so a
-/// second redemption is recognised as a reuse.
+/// enough until whoiam.is scales out.  A code is kept for <see cref="RememberAfterExpiry"/> after
+/// it expires, so a second redemption is still recognised as a reuse; adding is cheap however many
+/// codes are held (bam.useraccounts#128).
 /// </summary>
 public sealed class InMemoryAuthorizationCodeStore : IAuthorizationCodeStore
 {
+    /// <summary>How long a code is remembered after it expires, so a late redemption still reads as a reuse.</summary>
+    public static readonly TimeSpan RememberAfterExpiry = TimeSpan.FromMinutes(15);
+
     private readonly Dictionary<string, StoredAuthorizationCode> _codes = new Dictionary<string, StoredAuthorizationCode>(StringComparer.Ordinal);
+    // Codes in the order they were added.  Every code lives the same CodeLifetime, so this is also
+    // expiry order and forgetting is a dequeue rather than a scan of every held code.  If the clock
+    // steps back, a code may be forgotten late, never early.
+    private readonly Queue<(DateTimeOffset ForgetAt, string CodeHash)> _forget = new Queue<(DateTimeOffset ForgetAt, string CodeHash)>();
+    // Each person's codes that may still be live: at most the cap, pruned on every add.
+    private readonly Dictionary<string, List<string>> _byPerson = new Dictionary<string, List<string>>(StringComparer.Ordinal);
     private readonly object _lock = new object();
 
     /// <inheritdoc />
-    public Task AddAsync(string codeHash, StoredAuthorizationCode code)
+    public Task<bool> TryAddAsync(string codeHash, StoredAuthorizationCode code, DateTimeOffset now, int maxLivePerPerson)
     {
+        ArgumentNullException.ThrowIfNull(code);
         lock (_lock)
         {
-            // Forget codes that expired well before this one was issued; a taken code stays until then so its reuse is still seen.
-            DateTimeOffset forgetBefore = code.ExpiresAt - TimeSpan.FromMinutes(15);
-            foreach (string expired in _codes.Where(pair => pair.Value.ExpiresAt < forgetBefore).Select(pair => pair.Key).ToList())
+            Forget(now);
+            string handle = code.Context.Handle;
+            if (!_byPerson.TryGetValue(handle, out List<string>? held))
             {
-                _codes.Remove(expired);
+                held = new List<string>();
+                _byPerson[handle] = held;
+            }
+            held.RemoveAll(hash => !_codes.TryGetValue(hash, out StoredAuthorizationCode? stored) || stored.Taken || now >= stored.ExpiresAt);
+            if (held.Count >= maxLivePerPerson)
+            {
+                return Task.FromResult(false);
             }
             _codes[codeHash] = code;
+            _forget.Enqueue((code.ExpiresAt + RememberAfterExpiry, codeHash));
+            held.Add(codeHash);
+            return Task.FromResult(true);
         }
-        return Task.CompletedTask;
+    }
+
+    private void Forget(DateTimeOffset now)
+    {
+        while (_forget.Count > 0 && _forget.Peek().ForgetAt <= now)
+        {
+            (DateTimeOffset _, string hash) = _forget.Dequeue();
+            if (_codes.TryGetValue(hash, out StoredAuthorizationCode? stored))
+            {
+                _codes.Remove(hash);
+                if (_byPerson.TryGetValue(stored.Context.Handle, out List<string>? held))
+                {
+                    held.Remove(hash);
+                    if (held.Count == 0)
+                    {
+                        _byPerson.Remove(stored.Context.Handle);
+                    }
+                }
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -94,6 +141,18 @@ public sealed class InMemoryAuthorizationCodeStore : IAuthorizationCodeStore
                 _codes[codeHash] = stored with { Taken = true };
             }
             return Task.FromResult<StoredAuthorizationCode?>(stored);
+        }
+    }
+
+    /// <summary>How many people have codes that may still be live (for tests).</summary>
+    public int People
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _byPerson.Count;
+            }
         }
     }
 
@@ -160,13 +219,14 @@ public sealed class AuthorizationCodes
 
     /// <summary>Issues a code: 32 random bytes, base64url.  Only its hash is stored.</summary>
     /// <param name="context">What the code stands for.</param>
-    /// <returns>The code to send to the client.</returns>
-    public async Task<string> IssueAsync(AuthorizationCodeContext context)
+    /// <returns>The code to send to the client, or null when the person already holds <see cref="OidcIssuerOptions.MaxLiveCodesPerPerson"/> live codes.</returns>
+    public async Task<string?> IssueAsync(AuthorizationCodeContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         string code = Base64UrlEncoder.Default.Encode(RandomNumberGenerator.GetBytes(32));
-        await _store.AddAsync(Hash(code), new StoredAuthorizationCode(context, _clock.GetUtcNow() + _options.CodeLifetime, false));
-        return code;
+        DateTimeOffset now = _clock.GetUtcNow();
+        bool stored = await _store.TryAddAsync(Hash(code), new StoredAuthorizationCode(context, now + _options.CodeLifetime, false), now, _options.MaxLiveCodesPerPerson);
+        return stored ? code : null;
     }
 
     /// <summary>Takes a code once.</summary>

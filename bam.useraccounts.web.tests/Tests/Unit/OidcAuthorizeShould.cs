@@ -120,6 +120,29 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void SendThePersonBackWhenTooManyCodesAreOutstanding()
+    {
+        When.A<string>("signs up, then authorizes three times with a cap of two live codes", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: true, maxLiveCodes: 2);
+            string cookie = host.SignUp("dana", "Dana", new SyntheticAuthenticator()).SessionCookie!;
+            List<AccountReply> replies = Enumerable.Range(0, 3).Select(_ => host.Get(path, cookie)).ToList();
+            return replies;
+        })
+        .TheTest
+        .ShouldPass<List<AccountReply>>((because, replies) =>
+        {
+            because.ItsTrue("the first two get codes", replies.Take(2).All(reply => Params(reply.Location).ContainsKey("code")));
+            Dictionary<string, StringValues> third = Params(replies[2].Location);
+            because.ItsTrue($"the third goes back to the client with temporarily_unavailable, state and iss, and no code ({replies[2].Location})",
+                replies[2].Status == HttpStatusCode.Redirect && third.TryGetValue("error", out StringValues error) && error == "temporarily_unavailable"
+                && third["state"] == "s-1" && third["iss"] == Issuer && !third.ContainsKey("code"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void IssueNoCodeUntilThePersonHasApproved()
     {
         When.A<string>("signs up, then authorizes with the default consent decision", () => Authorize(), (path) =>
@@ -164,13 +187,14 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(Resource);
     }
 
-    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null)
+    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10)
     {
         INamedKeyStorage storage = new MemoryNamedKeyStorage();
         OidcIssuerOptions options = new OidcIssuerOptions
         {
             Issuer = Issuer,
             CreateSigningKeyIfMissing = true,
+            MaxLiveCodesPerPerson = maxLiveCodes,
             Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } },
             Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } }
         };

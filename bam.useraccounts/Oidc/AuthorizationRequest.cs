@@ -90,6 +90,7 @@ public static class AuthorizationErrors
     public const string AccessDenied = "access_denied";
     public const string LoginRequired = "login_required";
     public const string ConsentRequired = "consent_required";
+    public const string TemporarilyUnavailable = "temporarily_unavailable";
     public const string RequestNotSupported = "request_not_supported";
     public const string RequestUriNotSupported = "request_uri_not_supported";
 }

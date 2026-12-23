@@ -65,6 +65,11 @@ public sealed record OidcClientRecord
         {
             return $"'{redirectUri}' is empty or has whitespace, control characters or a wildcard.";
         }
+        if (redirectUri.Any(c => c > '\u007e'))
+        {
+            // A Location header is ASCII: register an internationalized host or path in its punycode or percent-encoded form.
+            return $"'{redirectUri}' has characters outside printable ASCII; use the punycode host and percent-encoded path.";
+        }
         if (!Uri.TryCreate(redirectUri, UriKind.Absolute, out Uri? uri) || uri.Host.Length == 0)
         {
             return $"'{redirectUri}' is not an absolute URL with a host.";
