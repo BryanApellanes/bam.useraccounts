@@ -1,6 +1,7 @@
 using Bam.Encryption;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
+using Bam.Protocol.Data.Common;
 using Bam.Protocol.Profile.Registration;
 using Bam.UserAccounts.Passkeys;
 using NSubstitute;
@@ -61,8 +62,13 @@ public sealed class SignUpFixture
             FindPersonRendezvous?.SignalAndWait(RendezvousTimeout);
             return found ? new PersonData { Handle = callInfo.Arg<string>() } : null!;
         });
+        Profiles.FindAgentByHandle(Arg.Any<string>()).Returns(callInfo =>
+            Agents.Contains(callInfo.Arg<string>()) ? new AgentData { Handle = callInfo.Arg<string>() } : null!);
         SignUp = new PasskeySignUp(Passkeys.Ceremony, Accounts, Passkeys.Credentials, Profiles, Policy, Steps);
     }
+
+    /// <summary>Agent handles the profile store reports as registered (bam.useraccounts#105).</summary>
+    public HashSet<string> Agents { get; } = new HashSet<string>(StringComparer.Ordinal);
 
     public SignUpPolicy Policy { get; }
     public PasskeyFixture Passkeys { get; }

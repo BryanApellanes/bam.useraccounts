@@ -74,10 +74,11 @@ public sealed class PasskeySignUp : IPasskeySignUp
     {
         string handle = SignUpPolicy.NormalizeHandle(request?.Handle);
         SignUpRefusal refusal = Check(request, handle);
-        if (refusal == SignUpRefusal.None && PersonExists(handle))
+        if (refusal == SignUpRefusal.None && HeldByAnActor(handle))
         {
             // The ceremony refuses a handle that has a key set or a passkey; a person row with
-            // neither (legacy data) would otherwise be claimed and duplicated.
+            // neither (legacy data) would otherwise be claimed and duplicated. An agent's handle is
+            // refused too, since key sets and certificates are found by handle (bam.useraccounts#105).
             refusal = SignUpRefusal.HandleTaken;
         }
         if (refusal != SignUpRefusal.None)
@@ -205,7 +206,17 @@ public sealed class PasskeySignUp : IPasskeySignUp
 
     private bool IsTaken(string handle)
     {
-        return _credentials.FindByHandle(handle).Count > 0 || PersonExists(handle);
+        return _credentials.FindByHandle(handle).Count > 0 || HeldByAnActor(handle);
+    }
+
+    /// <summary>
+    /// Whether a person or an agent holds the handle. bam.protocol refuses a person registration under an agent's handle
+    /// (bam.protocol#297), so sign-up counts it as taken before the ceremony, with the same refusal as a person's handle:
+    /// the answer never says which kind holds it (bam.useraccounts#105).
+    /// </summary>
+    private bool HeldByAnActor(string handle)
+    {
+        return PersonExists(handle) || _profiles.FindAgentByHandle(handle) is not null;
     }
 
     private bool PersonExists(string handle)
