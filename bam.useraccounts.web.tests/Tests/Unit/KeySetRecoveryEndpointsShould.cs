@@ -8,6 +8,7 @@ using Bam.Test;
 using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
 using Bam.UserAccounts.Web.Tests.TestClasses;
+using NSubstitute;
 
 namespace Bam.UserAccounts.Web.Tests.Unit;
 
@@ -395,6 +396,45 @@ public class KeySetRecoveryEndpointsShould : UnitTestMenuContainer
             .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void SignInWhenTheWaitingRecoveryCannotBeRead()
+    {
+        IKeySetRecovery recovery = Substitute.For<IKeySetRecovery>();
+        recovery.When(store => store.Pending(Arg.Any<string>())).Do(_ => throw new InvalidOperationException("the recovery store is down"));
+        When.A<AccountHost>("signs in with a passkey and links a browser while the recovery store fails to read",
+            () => new AccountHost(site => site.DeviceLinking.Enabled = true, bind: registry => registry.For<IKeySetRecovery>().UseSingleton(recovery)),
+            (host) =>
+            {
+                try
+                {
+                    SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+                    string session = host.SignUp("alice", "Alice Example", laptop).SessionCookie!;
+                    laptop.SignCount++;
+                    AccountReply signedIn = host.SignIn(laptop, "alice", "/chat");
+                    AccountReply linked = LinkBrowser(host, laptop, session, "/chat");
+                    int reads = recovery.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IKeySetRecovery.Pending));
+                    return new StoreFaultOutcome(signedIn, linked, reads);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+            .TheTest
+            .ShouldPass<StoreFaultOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"both sign-ins asked for the waiting recovery and met the fault ({outcome.PendingReads} reads)", outcome.PendingReads >= 2);
+                because.ItsTrue($"passkey sign-in still signs in and goes where it was going ({outcome.SignedIn.Status} {outcome.SignedIn.Body})",
+                    outcome.SignedIn.Status == HttpStatusCode.OK && outcome.SignedIn.SessionCookie is not null
+                    && outcome.SignedIn.As<SignedInResponse>().NextUrl == "/chat" && outcome.SignedIn.As<SignedInResponse>().PendingRecovery is null);
+                because.ItsTrue($"and so does a linked browser ({outcome.Linked.Status} {outcome.Linked.Body})",
+                    outcome.Linked.Status == HttpStatusCode.OK && outcome.Linked.SessionCookie is not null
+                    && outcome.Linked.As<SignedInResponse>().NextUrl == "/chat" && outcome.Linked.As<SignedInResponse>().PendingRecovery is null);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
     // A new browser asks for a code, the signed-in one approves it with its passkey, and the new browser finishes.
     private static AccountReply LinkBrowser(AccountHost host, SyntheticAuthenticator approver, string session, string? returnUrl)
     {
@@ -481,6 +521,8 @@ public class KeySetRecoveryEndpointsShould : UnitTestMenuContainer
     private sealed record UnrecoverableOutcome(bool HealthyHasMember, PasskeyListResponse Recoverable, bool RecoverableHasMember, PasskeyListResponse Rebound, bool PageShowsNote);
 
     private sealed record BadgeOutcome(bool FirstBadged, bool SecondBadged);
+
+    private sealed record StoreFaultOutcome(AccountReply SignedIn, AccountReply Linked, int PendingReads);
 
     private sealed record LinkedOutcome(AccountReply WhileWaiting, bool KeySetStillFirst, AccountReply WhenDue, bool KeySetIsSecond, string RecoveryId);
 }
