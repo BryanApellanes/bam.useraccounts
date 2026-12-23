@@ -32,7 +32,7 @@ public interface IPasskeyInventory
     /// <summary>Names one of the person's passkeys.</summary>
     /// <param name="personHandle">The authenticated person's handle.</param>
     /// <param name="credentialId">The credential id, base64url.</param>
-    /// <param name="name">The new name; trimmed, cut to <see cref="PasskeyInventory.MaxNameLength"/>, blank clears it.</param>
+    /// <param name="name">The new name; cleaned by <see cref="PasskeyName.Clean"/> to <see cref="PasskeyInventory.MaxNameLength"/>. A name with nothing left after cleaning clears it.</param>
     /// <returns>Whether the person has that credential and it was renamed.</returns>
     bool Rename(string personHandle, string credentialId, string? name);
 

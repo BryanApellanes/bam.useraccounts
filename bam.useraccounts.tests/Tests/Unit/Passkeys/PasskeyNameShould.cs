@@ -15,15 +15,15 @@ public class PasskeyNameShould : UnitTestMenuContainer
         When.A<string>("cleans names with hidden characters", () => "iPhone", name =>
         {
             return new CleanOutcome(
-                PasskeyName.Clean(name + "‮enohp", 64),
-                PasskeyName.Clean("Work‍​ laptop⁦", 64),
+                PasskeyName.Clean(name + "\u202Eenohp", 64),
+                PasskeyName.Clean("Work\u200D\u200B laptop\u2066", 64),
                 PasskeyName.Clean("tab\there\r\nnew\u0007line\u0000", 64),
-                PasskeyName.Clean("  spaced    out  ", 64),
+                PasskeyName.Clean("  spaced \u00A0  out  ", 64),
                 PasskeyName.Clean("lone\uD800surrogate\uDC00", 64),
                 PasskeyName.Clean("Pixel 😀 phone", 64),
                 PasskeyName.Clean("abc😀", 4),
                 PasskeyName.Clean("abcd efgh", 5),
-                PasskeyName.Clean("‮​\u0007", 64),
+                PasskeyName.Clean("\u202E\u200B\u0007", 64),
                 PasskeyName.Clean(null, 64));
         })
         .TheTest

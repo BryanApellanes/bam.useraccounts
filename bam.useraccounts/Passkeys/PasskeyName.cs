@@ -7,9 +7,11 @@ namespace Bam.UserAccounts.Passkeys;
 /// <summary>
 /// Cleans a name shown to an account's owner: a passkey's name, a linking device's name or platform (bam.useraccounts#77).
 /// <para>
-/// The owner tells their devices apart by these names, so a name keeps printable characters only.  Control characters,
-/// format characters (bidi overrides such as U+202E, zero-width joiners) and unpaired surrogates are dropped, runs of
-/// whitespace become one space, and the name is cut to the limit without splitting a character.
+/// The owner tells their devices apart by these names, so control characters, format characters (bidi overrides such as
+/// U+202E, zero-width joiners and non-joiners) and unpaired surrogates are dropped, runs of whitespace become one space,
+/// and the name is cut to the limit without splitting a code point.  Dropping format characters changes some honest
+/// names (an emoji sequence joined by U+200D comes apart).  Characters that draw nothing but aren't format characters,
+/// such as U+3164, are kept.
 /// </para>
 /// </summary>
 public static class PasskeyName
@@ -17,7 +19,7 @@ public static class PasskeyName
     /// <summary>Cleans <paramref name="text"/> for showing to the owner.</summary>
     /// <param name="text">The name as given.</param>
     /// <param name="max">The most UTF-16 code units to keep; at least 2, so any character fits.</param>
-    /// <returns>The cleaned name, or null when nothing printable is left.</returns>
+    /// <returns>The cleaned name, or null when nothing is left.</returns>
     public static string? Clean(string? text, int max)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(max, 2);
