@@ -31,7 +31,7 @@ public class PasskeyNameShould : UnitTestMenuContainer
         {
             because.ItsTrue($"a right-to-left override is dropped ({outcome.Bidi})", outcome.Bidi == "iPhoneenohp");
             because.ItsTrue($"zero-width and isolate characters are dropped ({outcome.ZeroWidth})", outcome.ZeroWidth == "Work laptop");
-            because.ItsTrue($"control characters go and whitespace becomes one space ({outcome.Controls})", outcome.Controls == "tab here new line");
+            because.ItsTrue($"control characters go without a trace and whitespace becomes one space ({outcome.Controls})", outcome.Controls == "tab here newline");
             because.ItsTrue($"runs of whitespace collapse and ends are trimmed ({outcome.Spaced})", outcome.Spaced == "spaced out");
             because.ItsTrue($"unpaired surrogates are dropped ({outcome.Lone})", outcome.Lone == "lonesurrogate");
             because.ItsTrue("an emoji is kept whole", outcome.Emoji == "Pixel 😀 phone");
