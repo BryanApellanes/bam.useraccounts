@@ -21,10 +21,10 @@ public static class AccountRoutes
     /// <summary>The page shown after signing out.</summary>
     public const string SignedOut = Prefix + "/signedout";
 
-    /// <summary>The browser module, as served from the class library's static web assets.</summary>
+    /// <summary>The browser module, as served from the class library's static web assets.  Pages load it through <see cref="AccountAssets.Module"/>, with a content version.</summary>
     public const string Module = "/_content/bam.useraccounts.web/passkeys.js";
 
-    /// <summary>The class library's stylesheet.</summary>
+    /// <summary>The class library's stylesheet.  Pages load it through <see cref="AccountAssets.Stylesheet"/>, with a content version.</summary>
     public const string Stylesheet = "/_content/bam.useraccounts.web/account.css";
 
     /// <summary>
