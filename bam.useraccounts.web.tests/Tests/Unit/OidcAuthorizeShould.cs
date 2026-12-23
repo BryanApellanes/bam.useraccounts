@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Claims;
 using Bam.DependencyInjection;
 using Bam.Encryption;
 using Bam.Protocol.Profile;
@@ -8,6 +9,8 @@ using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
 using Bam.UserAccounts.Web.Oidc;
 using Bam.UserAccounts.Web.Tests.TestClasses;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Primitives;
@@ -189,6 +192,35 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void TreatASessionWithoutAnAuthTimeAsNotSignedIn()
+    {
+        When.A<string>("signs up, swaps the session for one without auth_time, then authorizes with and without prompt=none", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: true, routes: app => app.MapGet("/test/drop-auth-time", async (HttpContext context, AccountSession session) =>
+            {
+                // A cookie from before auth_time was issued, or one whose claim was damaged.
+                ClaimsIdentity identity = new ClaimsIdentity(context.User.Claims.Where(claim => claim.Type != AccountClaims.AuthenticationTime), AccountCookieOptions.Scheme, AccountClaims.Handle, ClaimTypes.Role);
+                await session.SignInAsync(context, new ClaimsPrincipal(identity));
+                return Results.Ok();
+            }));
+            string cookie = host.SignUp("gale", "Gale", new SyntheticAuthenticator()).SessionCookie!;
+            string stripped = host.Get("/test/drop-auth-time", cookie).SessionCookie!;
+            AccountReply reply = host.Get(path, stripped);
+            AccountReply silent = host.Get(path + "&prompt=none", stripped);
+            return new SignInOutcome(path, reply, silent);
+        })
+        .TheTest
+        .ShouldPass<SignInOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"it goes to the passkey sign-in page rather than issuing a code ({outcome.First.Location})", IsSignIn(outcome.First));
+            Dictionary<string, StringValues> silent = Params(outcome.Silent.Location);
+            because.ItsTrue($"with prompt=none it's login_required ({outcome.Silent.Location})", silent.TryGetValue("error", out StringValues error) && error == "login_required" && !silent.ContainsKey("code"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void SendThePersonBackWhenTooManyCodesAreOutstanding()
     {
         When.A<string>("signs up, then authorizes three times with a cap of two live codes", () => Authorize(), (path) =>
@@ -256,7 +288,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(Resource);
     }
 
-    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10)
+    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10, Action<WebApplication>? routes = null)
     {
         INamedKeyStorage storage = new MemoryNamedKeyStorage();
         OidcIssuerOptions options = new OidcIssuerOptions
@@ -278,7 +310,11 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
                     services.AddSingleton<IConsentDecision>(new ApproveAll());
                 }
             },
-            routes: app => app.MapOidc());
+            routes: app =>
+            {
+                app.MapOidc();
+                routes?.Invoke(app);
+            });
     }
 
     private static bool IsSignIn(AccountReply reply)
