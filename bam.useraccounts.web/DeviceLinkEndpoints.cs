@@ -179,7 +179,7 @@ public static class DeviceLinkEndpoints
         return AccountEndpoints.Json(new DeviceLinkClaimResponse { Options = claim.Options });
     }
 
-    private static async Task<IResult> FinishAsync(HttpContext context, IDeviceLinking linking, AccountSession session, AccountSiteOptions site)
+    private static async Task<IResult> FinishAsync(HttpContext context, IDeviceLinking linking, IKeySetRecovery recovery, AccountSession session, AccountSiteOptions site)
     {
         DeviceLinkFinishRequest? body = await AccountEndpoints.ReadAsync<DeviceLinkFinishRequest>(context.Request);
         if (body is null || body.Credential is null)
@@ -193,13 +193,9 @@ public static class DeviceLinkEndpoints
             return Refused(finished.Refusal, site, TimeSpan.Zero);
         }
         await session.SignInAsync(context, principal);
-        return AccountEndpoints.Json(new SignedInResponse
-        {
-            Handle = AccountPrincipal.Handle(principal)!,
-            DisplayName = AccountPrincipal.DisplayName(principal)!,
-            // Where the visitor was going when sent to sign in, else the host's default (bam.useraccounts#96).
-            NextUrl = AccountRoutes.LocalOr(body.ReturnUrl, site.DefaultReturnUrl)
-        });
+        // The same rule as passkey sign-in (bam.useraccounts#98): settle a due recovery, and while one waits send the
+        // person to the manage page ahead of where they were going (bam.useraccounts#96).
+        return AccountEndpoints.Json(AccountEndpoints.SignedIn(principal, recovery, site, body.ReturnUrl));
     }
 
     private static IResult Refused(DeviceLinkRefusal refusal, AccountSiteOptions site, TimeSpan interval)
