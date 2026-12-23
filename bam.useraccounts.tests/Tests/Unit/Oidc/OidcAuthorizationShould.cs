@@ -161,9 +161,11 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
             string onTime = codes.IssueAsync(Context()).GetAwaiter().GetResult();
             clock.Advance(TimeSpan.FromSeconds(1));
             CodeTake expired = codes.TakeAsync(late).GetAwaiter().GetResult();
+            CodeTake expiredAgain = codes.TakeAsync(late).GetAwaiter().GetResult();
+            CodeTake replayedLate = codes.TakeAsync(code).GetAwaiter().GetResult();
             CodeTake fresh = codes.TakeAsync(onTime).GetAwaiter().GetResult();
             CodeTake unknown = codes.TakeAsync("never-issued").GetAwaiter().GetResult();
-            return new CodeOutcome(code, storesPlainCode, takers.Select(t => t.Result.Outcome).ToList(), again, expired, fresh, unknown);
+            return new CodeOutcome(code, storesPlainCode, takers.Select(t => t.Result.Outcome).ToList(), again, expired, expiredAgain, replayedLate, fresh, unknown);
         })
         .TheTest
         .ShouldPass<CodeOutcome>((because, outcome) =>
@@ -174,6 +176,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 outcome.Racers.Count(r => r == CodeTakeOutcome.Taken) == 1 && outcome.Racers.Count(r => r == CodeTakeOutcome.Reused) == 7);
             because.ItsTrue("taking it again is a reuse that names the context to revoke", outcome.Again.Outcome == CodeTakeOutcome.Reused && outcome.Again.Context?.Handle == "alice");
             because.ItsTrue("at 60 seconds a code has expired and gives no context", outcome.Expired.Outcome == CodeTakeOutcome.Expired && outcome.Expired.Context is null);
+            because.ItsTrue($"a late code tried again is still expired, not a reuse ({outcome.ExpiredAgain.Outcome})", outcome.ExpiredAgain.Outcome == CodeTakeOutcome.Expired && outcome.ExpiredAgain.Context is null);
+            because.ItsTrue($"a redeemed code replayed after its lifetime is still a reuse ({outcome.ReplayedLate.Outcome})", outcome.ReplayedLate.Outcome == CodeTakeOutcome.Reused && outcome.ReplayedLate.Context?.Handle == "alice");
             because.ItsTrue("a younger code is still good", outcome.Fresh.Outcome == CodeTakeOutcome.Taken);
             because.ItsTrue("an unknown code is unknown", outcome.Unknown.Outcome == CodeTakeOutcome.Unknown);
         })
@@ -310,7 +314,7 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
 
     private sealed record PkceOutcome(string Challenge, bool Matches, bool OtherMatches, bool ShortMatches, bool ReservedMatches, bool PlainMatches);
 
-    private sealed record CodeOutcome(string Code, bool StoresPlainCode, List<CodeTakeOutcome> Racers, CodeTake Again, CodeTake Expired, CodeTake Fresh, CodeTake Unknown);
+    private sealed record CodeOutcome(string Code, bool StoresPlainCode, List<CodeTakeOutcome> Racers, CodeTake Again, CodeTake Expired, CodeTake ExpiredAgain, CodeTake ReplayedLate, CodeTake Fresh, CodeTake Unknown);
 
     private sealed record OptionsOutcome(Dictionary<string, bool> Accepted, bool LoopbackWithPort);
 }

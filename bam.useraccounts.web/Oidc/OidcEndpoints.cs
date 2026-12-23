@@ -1,3 +1,4 @@
+using Bam.Logging;
 using Bam.Protocol;
 using Bam.UserAccounts.Oidc;
 using Microsoft.AspNetCore.Builder;
@@ -58,7 +59,7 @@ public static class OidcEndpoints
 
     // GET /oauth/authorize (bam.useraccounts#110): validate, make sure the person is signed in
     // with a passkey, ask the consent decision, then send a single-use code back to the client.
-    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, OidcIssuerOptions options)
+    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options)
     {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -80,7 +81,16 @@ public static class OidcEndpoints
         AuthorizationRequest request = check.Request!;
         string? handle = AccountPrincipal.Handle(context.User);
         string? credentialId = AccountPrincipal.CredentialId(context.User);
-        if (context.User.Identity?.IsAuthenticated != true || handle is null || credentialId is null)
+        bool signedIn = context.User.Identity?.IsAuthenticated == true && handle is not null && credentialId is not null;
+        if (signedIn && !session.StillHeld(handle!, credentialId!))
+        {
+            // The cookie is only rechecked every RevalidateEvery; a code is a new grant, so check
+            // now that the session's passkey is still registered, and end the session if not.
+            Log.Info("OpenID authorization for {0} refused: the session's passkey is no longer registered", handle!);
+            await session.SignOutAsync(context);
+            signedIn = false;
+        }
+        if (!signedIn)
         {
             if (request.PromptNone)
             {
@@ -89,7 +99,7 @@ public static class OidcEndpoints
             // Sign in with a passkey, then come back to this same request.
             return Results.Redirect(AccountRoutes.WithReturnUrl(AccountRoutes.SignIn, context.Request.Path + context.Request.QueryString));
         }
-        if (await consent.DecideAsync(handle, request) != ConsentAnswer.Approved)
+        if (await consent.DecideAsync(handle!, request) != ConsentAnswer.Approved)
         {
             return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.ConsentRequired), ("error_description", "The person has not approved this client yet."));
         }
@@ -102,8 +112,8 @@ public static class OidcEndpoints
             Nonce = request.Nonce,
             Scopes = request.Scopes,
             Resource = request.Resource.Resource,
-            Handle = handle,
-            CredentialId = credentialId,
+            Handle = handle!,
+            CredentialId = credentialId!,
             AuthTime = AuthTime(context.User)
         });
         return Back(request.RedirectUri, options, request.State, ("code", code));

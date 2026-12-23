@@ -44,7 +44,10 @@ public interface IAuthorizationCodeStore
     /// <summary>Stores a new code.</summary>
     Task AddAsync(string codeHash, StoredAuthorizationCode code);
 
-    /// <summary>Marks the code taken and returns it as it was before, or null when unknown.</summary>
+    /// <summary>
+    /// Marks a live, untaken code taken and returns it as it was before, or null when unknown.  An
+    /// expired code that was never taken is returned but stays untaken.
+    /// </summary>
     Task<StoredAuthorizationCode?> TakeAsync(string codeHash, DateTimeOffset now);
 }
 
@@ -84,7 +87,12 @@ public sealed class InMemoryAuthorizationCodeStore : IAuthorizationCodeStore
             {
                 return Task.FromResult<StoredAuthorizationCode?>(null);
             }
-            _codes[codeHash] = stored with { Taken = true };
+            // An expired code that was never redeemed stays untaken, so every late try reads as
+            // Expired rather than as a reuse that would revoke a grant; a redeemed one stays taken.
+            if (!stored.Taken && now < stored.ExpiresAt)
+            {
+                _codes[codeHash] = stored with { Taken = true };
+            }
             return Task.FromResult<StoredAuthorizationCode?>(stored);
         }
     }
