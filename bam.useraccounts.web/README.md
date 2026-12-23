@@ -49,7 +49,7 @@ The host project must be a web-SDK project (`Microsoft.NET.Sdk.Web`). That is wh
 
 | Path | Page |
 |---|---|
-| `/account/signup` | Handle, name, optional email, invite code when sign-up is invite-only |
+| `/account/signup` | Handle, name, optional email, invite code when sign-up is invite-only. Honours a local `returnUrl` (carried from the sign-in page's sign-up link, and back on its sign-in link) |
 | `/account/signin` | Sign in with a passkey; honours a local `returnUrl` |
 | `/account` | Manage passkeys: add, rename, remove, sign out. Requires a session |
 | `/account/signedout` | Shown after signing out |
@@ -106,7 +106,7 @@ All under `/account`, JSON in and out, camelCase. The types are in `AccountWire.
 | Method and path | Body | Returns |
 |---|---|---|
 | `POST /passkey/registration/begin` | `{ handle, displayName, email?, inviteCode? }` | `{ options, ceremonyId }` for `navigator.credentials.create`. Each begin is its own ceremony; a second one for the handle leaves the first alone |
-| `POST /passkey/registration/complete` | the same fields plus `ceremonyId` and `credential` (the `RegistrationResponseJSON`). Without the begin's `ceremonyId` nothing completes | `{ handle, displayName, nextUrl, profileCreated }` and the cookie |
+| `POST /passkey/registration/complete` | the same fields plus `ceremonyId`, `credential` (the `RegistrationResponseJSON`) and optional `returnUrl`. Without the begin's `ceremonyId` nothing completes | `{ handle, displayName, nextUrl, profileCreated }` (`nextUrl`: a post-sign-up step's page, else a local `returnUrl`, else `DefaultReturnUrl`) and the cookie |
 | `POST /passkey/assertion/begin` | `{ handle? }` | `{ options, ceremonyId }` for `navigator.credentials.get` |
 | `POST /passkey/assertion/complete` | `{ ceremonyId, credential, returnUrl? }` | `{ handle, displayName, nextUrl, pendingRecovery }` and the cookie. While a key-set recovery waits, `pendingRecovery` is set and `nextUrl` is the manage page |
 | `POST /passkey/additional/begin` | `{}` | `{ options, ceremonyId }`. Session required |

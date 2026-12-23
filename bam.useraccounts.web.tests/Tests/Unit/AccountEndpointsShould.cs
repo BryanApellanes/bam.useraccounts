@@ -488,7 +488,8 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     [UnitTest]
     public void SendANewAccountWhereItWasGoing()
     {
-        When.A<AccountHost>("signs up with a local return URL, a foreign one, a protocol-relative one and none", () => new AccountHost(), (host) =>
+        When.A<AccountHost>("signs up with local, foreign, protocol-relative, backslash and no return URLs, and with a step that names a page",
+            () => new AccountHost(bind: registry => registry.AddPostSignUpStep(new WelcomeStep("erin"))), (host) =>
         {
             try
             {
@@ -496,7 +497,9 @@ public class AccountEndpointsShould : UnitTestMenuContainer
                 AccountReply foreign = host.SignUp("bob", "Bob", new SyntheticAuthenticator(), returnUrl: "https://evil.example/");
                 AccountReply relative = host.SignUp("carol", "Carol", new SyntheticAuthenticator(), returnUrl: "//evil.example/");
                 AccountReply none = host.SignUp("dave", "Dave", new SyntheticAuthenticator());
-                return new ReturnOutcome(local, foreign, relative, none);
+                AccountReply stepFirst = host.SignUp("erin", "Erin", new SyntheticAuthenticator(), returnUrl: "/chat");
+                AccountReply backslash = host.SignUp("frank", "Frank", new SyntheticAuthenticator(), returnUrl: "/\\evil.example/");
+                return new ReturnOutcome(local, foreign, relative, none) { StepFirst = stepFirst, Backslash = backslash };
             }
             finally
             {
@@ -511,12 +514,34 @@ public class AccountEndpointsShould : UnitTestMenuContainer
             because.ItsTrue("one on another site falls back to the host's default", outcome.Foreign.As<SignedInResponse>().NextUrl == "/account");
             because.ItsTrue("so does a protocol-relative one", outcome.Relative.As<SignedInResponse>().NextUrl == "/account");
             because.ItsTrue("and none keeps the default", outcome.None.As<SignedInResponse>().NextUrl == "/account");
+            because.ItsTrue($"a backslash form falls back too ({outcome.Backslash!.Body})", outcome.Backslash.As<SignedInResponse>().NextUrl == "/account");
+            because.ItsTrue($"a post-sign-up step's page comes before the return URL ({outcome.StepFirst!.Body})", outcome.StepFirst.As<SignedInResponse>().NextUrl == "/welcome");
         })
         .SoBeHappy()
         .UnlessItFailed();
     }
 
-    private sealed record ReturnOutcome(AccountReply Local, AccountReply Foreign, AccountReply Relative, AccountReply None);
+    private sealed record ReturnOutcome(AccountReply Local, AccountReply Foreign, AccountReply Relative, AccountReply None)
+    {
+        public AccountReply? StepFirst { get; init; }
+        public AccountReply? Backslash { get; init; }
+    }
+
+    // Names a page for one handle only, so the other sign-ups show the return URL's place in the order.
+    private sealed class WelcomeStep : IPostSignUpStep
+    {
+        private readonly string _handle;
+
+        public WelcomeStep(string handle)
+        {
+            _handle = handle;
+        }
+
+        public PostSignUpOutcome Run(SignedUpPerson person)
+        {
+            return new PostSignUpOutcome { NextUrl = person.Handle == _handle ? "/welcome" : null };
+        }
+    }
 
     [UnitTest]
     public void ApplyTheSignUpPolicyAndRateLimits()
