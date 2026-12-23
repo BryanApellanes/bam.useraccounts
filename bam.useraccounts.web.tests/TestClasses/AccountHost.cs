@@ -27,7 +27,7 @@ public sealed class AccountHost : IDisposable
     private readonly HttpClient _client;
     private volatile CountingReadStream? _lastBody;
 
-    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null, Action<PasskeyOptions>? passkeys = null)
+    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null, Action<PasskeyOptions>? passkeys = null, Action<IServiceCollection, ServiceRegistry>? services = null, Action<WebApplication>? routes = null)
     {
         Fixture = new SignUpFixture();
         Site = new AccountSiteOptions { ProductName = "Lumberjack" };
@@ -47,6 +47,8 @@ public sealed class AccountHost : IDisposable
         PasskeyOptions passkeyOptions = PasskeyFixture.DefaultOptions();
         passkeys?.Invoke(passkeyOptions);
         builder.Services.AddPasskeyAccounts(Registry, Site, passkeyOptions);
+        // A test's own services (the OpenID provider) on top of the template.
+        services?.Invoke(builder.Services, Registry);
         _app = builder.Build();
         // Count what the endpoints read of each body. The count is taken before the endpoint runs,
         // so it is complete by the time the client has the response.
@@ -61,6 +63,7 @@ public sealed class AccountHost : IDisposable
         _app.UsePasskeyAccounts();
         _app.UseAntiforgery();
         _app.MapPasskeyAccounts();
+        routes?.Invoke(_app);
         _app.MapRazorComponents<AccountTestRoot>().AddAdditionalAssemblies(typeof(AccountEndpoints).Assembly);
         _app.StartAsync().GetAwaiter().GetResult();
         BaseUrl = _app.Urls.First();
