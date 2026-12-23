@@ -103,7 +103,7 @@ public static class OidcEndpoints
         {
             return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.ConsentRequired), ("error_description", "The person has not approved this client yet."));
         }
-        string code = await codes.IssueAsync(new AuthorizationCodeContext
+        string? code = await codes.IssueAsync(new AuthorizationCodeContext
         {
             ClientId = request.Client.ClientId,
             RedirectUri = request.RedirectUri,
@@ -116,6 +116,11 @@ public static class OidcEndpoints
             CredentialId = credentialId!,
             AuthTime = AuthTime(context.User)
         });
+        if (code is null)
+        {
+            Log.Warn("OpenID authorization for {0} refused: the person already holds {1} unredeemed codes", handle!, options.MaxLiveCodesPerPerson);
+            return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.TemporarilyUnavailable), ("error_description", "Too many sign-ins are in progress for this person; finish or wait a minute."));
+        }
         return Back(request.RedirectUri, options, request.State, ("code", code));
     }
 

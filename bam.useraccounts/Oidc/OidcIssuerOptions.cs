@@ -40,6 +40,12 @@ public sealed record OidcIssuerOptions
     /// <summary>How long an authorization code may be redeemed (design A7: 60 seconds, single use).</summary>
     public TimeSpan CodeLifetime { get; init; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// How many live, unredeemed codes one person may hold at once (bam.useraccounts#128), from 1 to
+    /// 100.  It bounds what a signed-in person can make the provider hold; a real sign-in needs one.
+    /// </summary>
+    public int MaxLiveCodesPerPerson { get; init; } = 10;
+
     /// <summary>The level's configured (static) clients.  Dynamic clients come with bam.useraccounts#113.</summary>
     public IReadOnlyList<OidcClientRecord> Clients { get; init; } = Array.Empty<OidcClientRecord>();
 
@@ -65,6 +71,10 @@ public sealed record OidcIssuerOptions
         if (CodeLifetime <= TimeSpan.Zero || CodeLifetime > TimeSpan.FromMinutes(10))
         {
             problems.Add("CodeLifetime must be more than zero and at most 10 minutes.");
+        }
+        if (MaxLiveCodesPerPerson < 1 || MaxLiveCodesPerPerson > 100)
+        {
+            problems.Add("MaxLiveCodesPerPerson must be from 1 to 100.");
         }
         ValidateClients(problems);
         ValidateResources(problems);

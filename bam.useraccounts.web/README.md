@@ -188,6 +188,7 @@ app.MapOidc();
   - A person without a session goes to `/account/signin` and comes back; with `prompt=none` the client gets `login_required`.
   - A code is issued only when `IConsentDecision` says `Approved`. The default, `ConsentNotAvailable`, always asks, so until the consent screen (bam.sites#193) exists the client gets `consent_required`.
   - Codes are 32 random bytes, single use, live 60 seconds, and are stored only as a SHA-256 hash, bound to the client, redirect URI, challenge, `dpop_jkt`, nonce, scopes, resource and passkey.
+  - One person may hold at most `MaxLiveCodesPerPerson` (default 10) live, unredeemed codes. Past that, the client gets `temporarily_unavailable` (bam.useraccounts#128). Redirect URIs must be printable ASCII: register an internationalized host as punycode and a path percent-encoded.
 - `MapOidc` refuses to start without the account template, an `INamedKeyStorage` binding, or a usable P-256 key pair, and logs a warning whenever it creates a key. If the key is damaged after start, the JWKS answers 503 `no-store` once its cached copy expires.
 
 ## Known states and limits

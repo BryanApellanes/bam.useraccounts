@@ -151,14 +151,14 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
         {
             InMemoryAuthorizationCodeStore store = new InMemoryAuthorizationCodeStore();
             AuthorizationCodes codes = new AuthorizationCodes(store, Options(), clock);
-            string code = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            string code = codes.IssueAsync(Context()).GetAwaiter().GetResult()!;
             bool storesPlainCode = store.HoldsKey(code);
             Task<CodeTake>[] takers = Enumerable.Range(0, 8).Select(_ => Task.Run(() => codes.TakeAsync(code))).ToArray();
             Task.WaitAll(takers);
             CodeTake again = codes.TakeAsync(code).GetAwaiter().GetResult();
-            string late = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            string late = codes.IssueAsync(Context()).GetAwaiter().GetResult()!;
             clock.Advance(TimeSpan.FromSeconds(59));
-            string onTime = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            string onTime = codes.IssueAsync(Context()).GetAwaiter().GetResult()!;
             clock.Advance(TimeSpan.FromSeconds(1));
             CodeTake expired = codes.TakeAsync(late).GetAwaiter().GetResult();
             CodeTake expiredAgain = codes.TakeAsync(late).GetAwaiter().GetResult();
@@ -186,6 +186,42 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void CapEachPersonsLiveCodesAndForgetOldOnesCheaply()
+    {
+        When.A<ManualClock>("issues codes for one person past the cap, for another, then after a take, after expiry and after the remember window", () => new ManualClock(), (clock) =>
+        {
+            InMemoryAuthorizationCodeStore store = new InMemoryAuthorizationCodeStore();
+            AuthorizationCodes codes = new AuthorizationCodes(store, Options() with { MaxLiveCodesPerPerson = 3 }, clock);
+            List<string?> alice = Enumerable.Range(0, 4).Select(_ => codes.IssueAsync(Context()).GetAwaiter().GetResult()).ToList();
+            string? bob = codes.IssueAsync(Context() with { Handle = "bob" }).GetAwaiter().GetResult();
+            CodeTake taken = codes.TakeAsync(alice[0]).GetAwaiter().GetResult();
+            string? afterTake = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            string? stillFull = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            clock.Advance(TimeSpan.FromSeconds(60));
+            string? afterExpiry = codes.IssueAsync(Context()).GetAwaiter().GetResult();
+            int heldAfterExpiry = store.Count;
+            CodeTake reusedLate = codes.TakeAsync(alice[0]).GetAwaiter().GetResult();
+            clock.Advance(InMemoryAuthorizationCodeStore.RememberAfterExpiry + TimeSpan.FromSeconds(60));
+            string? muchLater = codes.IssueAsync(Context() with { Handle = "carol" }).GetAwaiter().GetResult();
+            CodeTake forgotten = codes.TakeAsync(alice[0]).GetAwaiter().GetResult();
+            return new CapOutcome(alice, bob, taken.Outcome, afterTake, stillFull, afterExpiry, heldAfterExpiry, reusedLate.Outcome, muchLater, store.Count, store.People, forgotten.Outcome);
+        })
+        .TheTest
+        .ShouldPass<CapOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a person gets codes up to the cap and no more ({string.Join(",", outcome.Alice.Select(code => code is null ? "refused" : "issued"))})",
+                outcome.Alice.Take(3).All(code => code is not null) && outcome.Alice[3] is null);
+            because.ItsTrue("another person isn't held back by the first one's codes", outcome.Bob is not null);
+            because.ItsTrue("taking a code frees its place, once", outcome.Taken == CodeTakeOutcome.Taken && outcome.AfterTake is not null && outcome.StillFull is null);
+            because.ItsTrue($"expired codes free their places too, but are still held to catch reuse ({outcome.HeldAfterExpiry})", outcome.AfterExpiry is not null && outcome.HeldAfterExpiry == 6 && outcome.ReusedLate == CodeTakeOutcome.Reused);
+            because.ItsTrue($"after the remember window old codes are forgotten ({outcome.HeldLater} held, {outcome.People} people)",
+                outcome.MuchLater is not null && outcome.HeldLater == 1 && outcome.People == 1 && outcome.Forgotten == CodeTakeOutcome.Unknown);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseClientsAndResourcesThatCannotBeTrusted()
     {
         When.A<string[]>("validates options with bad clients and resources", () => new[] { "" }, (_) =>
@@ -198,12 +234,16 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["http redirect"] = Valid(Options(Client() with { RedirectUris = new[] { "http://test.bamapps.net/cb" } })),
                 ["loopback without port"] = Valid(Options(Client() with { RedirectUris = new[] { "http://127.0.0.1/cb" } })),
                 ["fragment redirect"] = Valid(Options(Client() with { RedirectUris = new[] { Redirect + "#x" } })),
+                ["internationalized host"] = Valid(Options(Client() with { RedirectUris = new[] { "https://b\u00fccher.example/cb" } })),
+                ["non-ascii path"] = Valid(Options(Client() with { RedirectUris = new[] { "https://test.bamapps.net/caf\u00e9" } })),
+                ["no live codes allowed"] = Valid(Options() with { MaxLiveCodesPerPerson = 0 }),
+                ["too many live codes"] = Valid(Options() with { MaxLiveCodesPerPerson = 101 }),
                 ["no redirect"] = Valid(Options(Client() with { RedirectUris = Array.Empty<string>() })),
                 ["duplicate client"] = Valid(Options(Client(), Client())),
                 ["http resource"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "http://x.example/", Name = "x" } } }),
                 ["openid as resource scope"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "https://x.example/", Name = "x", Scopes = new Dictionary<string, BamAccess> { ["openid"] = BamAccess.Read } } } })
             };
-            bool loopbackWithPort = Valid(Options(Client() with { RedirectUris = new[] { "http://127.0.0.1:8123/cb", "http://[::1]:8123/cb" } }));
+            bool loopbackWithPort = Valid(Options(Client() with { RedirectUris = new[] { "http://127.0.0.1:8123/cb", "http://[::1]:8123/cb", "https://xn--bcher-kva.example/caf%C3%A9" } }));
             return new OptionsOutcome(accepted, loopbackWithPort);
         })
         .TheTest
@@ -313,6 +353,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
     }
 
     private sealed record PkceOutcome(string Challenge, bool Matches, bool OtherMatches, bool ShortMatches, bool ReservedMatches, bool PlainMatches);
+
+    private sealed record CapOutcome(List<string?> Alice, string? Bob, CodeTakeOutcome Taken, string? AfterTake, string? StillFull, string? AfterExpiry, int HeldAfterExpiry, CodeTakeOutcome ReusedLate, string? MuchLater, int HeldLater, int People, CodeTakeOutcome Forgotten);
 
     private sealed record CodeOutcome(string Code, bool StoresPlainCode, List<CodeTakeOutcome> Racers, CodeTake Again, CodeTake Expired, CodeTake ExpiredAgain, CodeTake ReplayedLate, CodeTake Fresh, CodeTake Unknown);
 
