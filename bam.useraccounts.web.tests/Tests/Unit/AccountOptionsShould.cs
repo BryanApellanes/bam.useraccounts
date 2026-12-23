@@ -36,6 +36,7 @@ public class AccountOptionsShould : UnitTestMenuContainer
                 problems.Add(Problem(site => site.Cookie.SameSite = SameSiteMode.None));
                 problems.Add(Problem(site => site.RateLimits.PermitLimit = 0));
                 problems.Add(Problem(site => site.SignUp.HandlePattern = "("));
+                problems.Add(Problem(site => site.RateLimits.DeviceClaimPermitLimit = 0));
                 return problems;
             })
             .TheTest
@@ -56,6 +57,7 @@ public class AccountOptionsShould : UnitTestMenuContainer
                 because.ItsTrue("SameSite=None is refused", problems[12].Contains("SameSite", StringComparison.Ordinal));
                 because.ItsTrue("a zero permit limit is refused", problems[13].Contains("PermitLimit", StringComparison.Ordinal));
                 because.ItsTrue("an invalid handle pattern is refused", problems[14].Contains("HandlePattern", StringComparison.Ordinal));
+                because.ItsTrue("a zero claim-poll limit is refused", problems[15].Contains("DeviceClaimPermitLimit", StringComparison.Ordinal));
             })
             .SoBeHappy()
             .UnlessItFailed();
@@ -80,7 +82,7 @@ public class AccountOptionsShould : UnitTestMenuContainer
                 because.ItsTrue($"a theme declares its set properties, trimmed ({outcome.ThemedStyle})", outcome.ThemedStyle == "--account-primary:#0a5d2e;--account-radius:0.25rem;--account-font:Inter, sans-serif;");
                 because.ItsTrue("sessions last 14 days, slide, and are rechecked every 5 minutes", site.Cookie.SessionLifetime == TimeSpan.FromDays(14) && site.Cookie.SlidingExpiration && site.Cookie.RevalidateEvery == TimeSpan.FromMinutes(5));
                 because.ItsTrue("the cookie is SameSite=Lax", site.Cookie.SameSite == SameSiteMode.Lax);
-                because.ItsTrue("rate limits are on: 10 and 30 a minute", site.RateLimits.Enabled && site.RateLimits.PermitLimit == 10 && site.RateLimits.AvailabilityPermitLimit == 30 && site.RateLimits.Window == TimeSpan.FromMinutes(1));
+                because.ItsTrue("rate limits are on: 10, 30 and 30 claim polls a minute", site.RateLimits.Enabled && site.RateLimits.PermitLimit == 10 && site.RateLimits.AvailabilityPermitLimit == 30 && site.RateLimits.DeviceClaimPermitLimit == 30 && site.RateLimits.Window == TimeSpan.FromMinutes(1));
                 because.ItsTrue("people land on the manage page", site.DefaultReturnUrl == "/account" && site.SignedOutUrl == "/account/signedout");
                 because.ItsTrue("the browser module is told the host's wording, and not where to send requests", outcome.Client.Availability && outcome.Client.Messages["signInFailed"] == site.Strings.SignInFailedMessage
                     && !outcome.Client.ToJson().Contains("prefix", StringComparison.OrdinalIgnoreCase) && !outcome.Client.ToJson().Contains("header", StringComparison.OrdinalIgnoreCase));

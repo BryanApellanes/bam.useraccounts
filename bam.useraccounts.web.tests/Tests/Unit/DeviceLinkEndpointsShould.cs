@@ -89,6 +89,62 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void LetTheApproverInWhileTheDeviceKeepsPolling()
+    {
+        When.A<AccountHost>("polls claim twelve times from the approver's own address, then approves, then polls on",
+            () => new AccountHost(site =>
+            {
+                site.DeviceLinking.Enabled = true;
+                // The shipped limits, not the test host's raised ones.
+                site.RateLimits.PermitLimit = new AccountRateLimitOptions().PermitLimit;
+                site.RateLimits.DeviceClaimPermitLimit = new AccountRateLimitOptions().DeviceClaimPermitLimit;
+            }),
+            (host) =>
+            {
+                try
+                {
+                    SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+                    string session = host.SignUp("alice", "Alice Example", laptop).SessionCookie!;
+                    DeviceLinkOpenedResponse opened = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Pixel 8", Platform = "Android phone", DeviceKeySpki = "reserved" }).As<DeviceLinkOpenedResponse>();
+                    DeviceLinkClaimRequest claim = new DeviceLinkClaimRequest { LinkId = opened.LinkId, LinkSecret = opened.LinkSecret };
+                    List<HttpStatusCode> polls = new List<HttpStatusCode>();
+                    for (int count = 0; count < 12; count++)
+                    {
+                        polls.Add(host.Post(Link + "claim", claim).Status);
+                    }
+                    AccountReply begun = host.Post(Link + "approve/begin", new DeviceLinkCodeRequest { Code = opened.UserCode }, session);
+                    DeviceLinkApprovalBeginResponse start = begun.As<DeviceLinkApprovalBeginResponse>();
+                    laptop.SignCount++;
+                    AccountReply approved = host.Post(Link + "approve/complete", new DeviceLinkApprovalCompleteRequest
+                    {
+                        LinkId = start.LinkId,
+                        Credential = laptop.Assert(Base64UrlEncoder.Default.Decode(start.Options.Challenge), start.Options.CeremonyId)
+                    }, session);
+                    List<HttpStatusCode> more = new List<HttpStatusCode>();
+                    for (int count = 0; count < 19; count++)
+                    {
+                        more.Add(host.Post(Link + "claim", claim).Status);
+                    }
+                    return new PollingOutcome(polls, begun.Status, approved.Status, more);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+        .TheTest
+        .ShouldPass<PollingOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a minute of polls all wait ({string.Join(",", outcome.Polls.Select(status => (int)status))})", outcome.Polls.All(status => status == HttpStatusCode.Conflict));
+            because.ItsTrue($"and the approver on the same address still begins and completes ({outcome.Begun}, {outcome.Approved})", outcome.Begun == HttpStatusCode.OK && outcome.Approved == HttpStatusCode.OK);
+            because.ItsTrue($"polls have their own limit: the 31st in the minute is refused ({string.Join(",", outcome.More.Select(status => (int)status))})",
+                outcome.More.Take(18).All(status => status != HttpStatusCode.TooManyRequests) && outcome.More[18] == HttpStatusCode.TooManyRequests);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void GuardTheLinkRoutes()
     {
         When.A<AccountHost>("calls the link routes without a session, without the header, from another origin, and with a body naming another handle",
@@ -234,4 +290,6 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
         bool ListsOnlyBob, AccountReply AliceAssertsInBobsSession, AccountReply NoUv, AccountReply StillPending, AccountReply WrongSecret, AccountReply Denied, AccountReply ClaimDenied);
 
     private sealed record OffOutcome(AccountReply Request, AccountReply Preview, bool Unbound, bool Enabled);
+
+    private sealed record PollingOutcome(List<HttpStatusCode> Polls, HttpStatusCode Begun, HttpStatusCode Approved, List<HttpStatusCode> More);
 }
