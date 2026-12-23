@@ -33,7 +33,8 @@ public static class DeviceLinkEndpoints
         ArgumentNullException.ThrowIfNull(group);
         ArgumentNullException.ThrowIfNull(site);
         group.MapPost(Path + "/request", RequestAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
-        group.MapPost(Path + "/claim", ClaimAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        // Polled every few seconds: its own count, so waiting can't starve the approver's sign-in limit (bam.useraccounts#84).
+        group.MapPost(Path + "/claim", ClaimAsync).RequireRateLimiting(AccountRateLimitOptions.DeviceClaimPolicy);
         group.MapPost(Path + "/finish", FinishAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         group.MapPost(Path + "/preview", PreviewAsync).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapPost(Path + "/deny", DenyAsync).RequireAuthorization(AccountWebRegistration.Policy);

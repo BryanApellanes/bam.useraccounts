@@ -205,6 +205,7 @@ public static class AccountWebRegistration
         options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
         options.AddPolicy(AccountRateLimitOptions.AnonymousPolicy, context => Partition(context, limits, limits.PermitLimit));
         options.AddPolicy(AccountRateLimitOptions.AvailabilityPolicy, context => Partition(context, limits, limits.AvailabilityPermitLimit));
+        options.AddPolicy(AccountRateLimitOptions.DeviceClaimPolicy, context => Partition(context, limits, limits.DeviceClaimPermitLimit));
     }
 
     private static RateLimitPartition<string> Partition(HttpContext context, AccountRateLimitOptions limits, int permitLimit)

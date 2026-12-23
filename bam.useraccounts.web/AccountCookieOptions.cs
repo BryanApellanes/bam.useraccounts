@@ -61,6 +61,12 @@ public sealed class AccountRateLimitOptions
     /// <summary>The rate-limiter policy on the handle availability check.</summary>
     public const string AvailabilityPolicy = "account-availability";
 
+    /// <summary>
+    /// The rate-limiter policy on a linking device's <c>claim</c> polls (bam.useraccounts#84).  Polls have their own count,
+    /// so a device waiting for approval can't use up the sign-in limit the approving browser on the same address needs.
+    /// </summary>
+    public const string DeviceClaimPolicy = "account-device-claim";
+
     /// <summary>Whether the limits apply.  Defaults to true; a host limiting at its proxy may turn them off.</summary>
     public bool Enabled { get; set; } = true;
 
@@ -69,6 +75,12 @@ public sealed class AccountRateLimitOptions
 
     /// <summary>Availability checks allowed per client address per window.  Defaults to 30.</summary>
     public int AvailabilityPermitLimit { get; set; } = 30;
+
+    /// <summary>
+    /// Device-link claim polls allowed per client address per window.  Defaults to 30: a device polls every 5 seconds
+    /// (12 a minute), so two devices linking behind one address still fit, with headroom.
+    /// </summary>
+    public int DeviceClaimPermitLimit { get; set; } = 30;
 
     /// <summary>The window.  Defaults to one minute.</summary>
     public TimeSpan Window { get; set; } = TimeSpan.FromMinutes(1);
@@ -83,6 +95,10 @@ public sealed class AccountRateLimitOptions
         if (AvailabilityPermitLimit < 1)
         {
             throw new InvalidOperationException("AccountRateLimitOptions.AvailabilityPermitLimit must be at least 1.");
+        }
+        if (DeviceClaimPermitLimit < 1)
+        {
+            throw new InvalidOperationException("AccountRateLimitOptions.DeviceClaimPermitLimit must be at least 1.");
         }
         if (Window <= TimeSpan.Zero)
         {
