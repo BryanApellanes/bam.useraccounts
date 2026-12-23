@@ -161,6 +161,28 @@ rate_limit {
 }
 ```
 
+## OpenID provider (in progress)
+
+A host can also act as an OpenID Connect provider for other apps (threeheadz-tracker#84). The first slice, bam.useraccounts#109, serves only the public metadata:
+
+```csharp
+builder.Services.AddPasskeyAccounts(registry, site, passkeys);
+builder.Services.AddOidcProvider(registry, new OidcIssuerOptions
+{
+    Issuer = "https://test.whoiam.is",
+    CreateSigningKeyIfMissing = true // dev and test only; prod gets its key through the secrets hand-off
+});
+// ...
+app.MapPasskeyAccounts();
+app.MapOidc();
+```
+
+- `GET /.well-known/openid-configuration` and `GET /.well-known/oauth-authorization-server` serve the same document: the code flow with S256 PKCE only, ES256 everywhere, DPoP, no client secrets, and the `iss` response parameter. The required endpoints (`authorization_endpoint`, `token_endpoint`) are advertised from the start, so they answer 404 until bam.useraccounts#110 and #111 serve them; the optional ones (userinfo, revocation, introspection, registration) are advertised only once they exist.
+- `GET /oauth/jwks` publishes the issuer's P-256 key from `INamedKeyStorage` (`oidc-issuer-key`), with its RFC 7638 thumbprint as `kid`, and a key stored under `oidc-issuer-key.previous` after it. The document is derived from storage at most once a minute (or per `MetadataMaxAge` when shorter), never per request. Don't rotate by hand: design A10 needs a new key published at least `MetadataMaxAge` before it signs, which is the staged rotation in bam.useraccounts#112.
+- Accepted key forms for `oidc-issuer-key`: a PKCS#8 PEM (`BEGIN PRIVATE KEY`, what `CreateSigningKeyIfMissing` writes) or a SEC1 PEM (`BEGIN EC PRIVATE KEY`) with a named or explicit P-256 curve, such as bam's `EccPublicPrivateKeyPair` writes. It must hold the private key: a public-key-only PEM is refused at start. A `.previous` key only has to be published, so its public key is enough.
+- All three answer any origin (`Access-Control-Allow-Origin: *`, no credentials) and may be cached for `MetadataMaxAge` (5 minutes by default).
+- `MapOidc` refuses to start without the account template, an `INamedKeyStorage` binding, or a usable P-256 key pair, and logs a warning whenever it creates a key. If the key is damaged after start, the JWKS answers 503 `no-store` once its cached copy expires.
+
 ## Known states and limits
 
 - **Profile not written.** The passkey claims the handle before the profile is written. If that write fails the person is signed in anyway and `profileCreated` is false. The manage page then asks for their name and email again and saves them through `POST /profile`, under the same email rule as sign-up. Nothing is written until the person enters their details, so a host that requires email never gets a profile without one.

@@ -1,0 +1,57 @@
+using Newtonsoft.Json;
+
+namespace Bam.UserAccounts.Oidc;
+
+/// <summary>
+/// The provider's metadata, served both as the OpenID Connect Discovery document and as
+/// RFC 8414 authorization server metadata (threeheadz-tracker#84).  It advertises what the
+/// design commits to: the code flow with S256 PKCE only, ES256 everywhere, DPoP, no client
+/// secrets and the <c>iss</c> authorization response parameter (RFC 9207).  Optional endpoints
+/// (userinfo, revocation, introspection, registration) are added by the stories that serve them.
+/// </summary>
+public sealed record DiscoveryDocument
+{
+    [JsonProperty("issuer")] public required string Issuer { get; init; }
+    [JsonProperty("authorization_endpoint")] public required string AuthorizationEndpoint { get; init; }
+    [JsonProperty("token_endpoint")] public required string TokenEndpoint { get; init; }
+    [JsonProperty("jwks_uri")] public required string JwksUri { get; init; }
+    [JsonProperty("scopes_supported")] public required IReadOnlyList<string> ScopesSupported { get; init; }
+    [JsonProperty("response_types_supported")] public required IReadOnlyList<string> ResponseTypesSupported { get; init; }
+    [JsonProperty("response_modes_supported")] public required IReadOnlyList<string> ResponseModesSupported { get; init; }
+    [JsonProperty("grant_types_supported")] public required IReadOnlyList<string> GrantTypesSupported { get; init; }
+    [JsonProperty("subject_types_supported")] public required IReadOnlyList<string> SubjectTypesSupported { get; init; }
+    [JsonProperty("id_token_signing_alg_values_supported")] public required IReadOnlyList<string> IdTokenSigningAlgValuesSupported { get; init; }
+    [JsonProperty("token_endpoint_auth_methods_supported")] public required IReadOnlyList<string> TokenEndpointAuthMethodsSupported { get; init; }
+    [JsonProperty("token_endpoint_auth_signing_alg_values_supported")] public required IReadOnlyList<string> TokenEndpointAuthSigningAlgValuesSupported { get; init; }
+    [JsonProperty("code_challenge_methods_supported")] public required IReadOnlyList<string> CodeChallengeMethodsSupported { get; init; }
+    [JsonProperty("dpop_signing_alg_values_supported")] public required IReadOnlyList<string> DpopSigningAlgValuesSupported { get; init; }
+    [JsonProperty("claims_supported")] public required IReadOnlyList<string> ClaimsSupported { get; init; }
+    [JsonProperty("authorization_response_iss_parameter_supported")] public bool AuthorizationResponseIssParameterSupported { get; init; } = true;
+
+    /// <summary>Builds the document for one issuer.</summary>
+    /// <param name="options">The validated issuer options.</param>
+    /// <returns>The document.</returns>
+    public static DiscoveryDocument Compose(OidcIssuerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        return new DiscoveryDocument
+        {
+            Issuer = options.Issuer,
+            AuthorizationEndpoint = options.Url(OidcRoutes.Authorize),
+            TokenEndpoint = options.Url(OidcRoutes.Token),
+            JwksUri = options.Url(OidcRoutes.Jwks),
+            ScopesSupported = new[] { "openid", "profile", "email", "offline_access" },
+            ResponseTypesSupported = new[] { "code" },
+            ResponseModesSupported = new[] { "query" },
+            GrantTypesSupported = new[] { "authorization_code", "refresh_token" },
+            SubjectTypesSupported = new[] { "public" },
+            IdTokenSigningAlgValuesSupported = new[] { "ES256" },
+            TokenEndpointAuthMethodsSupported = new[] { "none", "private_key_jwt" },
+            TokenEndpointAuthSigningAlgValuesSupported = new[] { "ES256" },
+            CodeChallengeMethodsSupported = new[] { "S256" },
+            DpopSigningAlgValuesSupported = new[] { "ES256" },
+            ClaimsSupported = new[] { "sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "name", "email" }
+        };
+    }
+}

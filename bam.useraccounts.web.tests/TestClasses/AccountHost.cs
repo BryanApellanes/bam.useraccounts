@@ -27,7 +27,7 @@ public sealed class AccountHost : IDisposable
     private readonly HttpClient _client;
     private volatile CountingReadStream? _lastBody;
 
-    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null, Action<PasskeyOptions>? passkeys = null)
+    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null, Action<PasskeyOptions>? passkeys = null, Action<IServiceCollection, ServiceRegistry>? services = null, Action<WebApplication>? routes = null)
     {
         Fixture = new SignUpFixture();
         Site = new AccountSiteOptions { ProductName = "Lumberjack" };
@@ -47,6 +47,8 @@ public sealed class AccountHost : IDisposable
         PasskeyOptions passkeyOptions = PasskeyFixture.DefaultOptions();
         passkeys?.Invoke(passkeyOptions);
         builder.Services.AddPasskeyAccounts(Registry, Site, passkeyOptions);
+        // A test's own services (the OpenID provider) on top of the template.
+        services?.Invoke(builder.Services, Registry);
         _app = builder.Build();
         // Count what the endpoints read of each body. The count is taken before the endpoint runs,
         // so it is complete by the time the client has the response.
@@ -61,8 +63,18 @@ public sealed class AccountHost : IDisposable
         _app.UsePasskeyAccounts();
         _app.UseAntiforgery();
         _app.MapPasskeyAccounts();
-        _app.MapRazorComponents<AccountTestRoot>().AddAdditionalAssemblies(typeof(AccountEndpoints).Assembly);
-        _app.StartAsync().GetAwaiter().GetResult();
+        try
+        {
+            routes?.Invoke(_app);
+            _app.MapRazorComponents<AccountTestRoot>().AddAdditionalAssemblies(typeof(AccountEndpoints).Assembly);
+            _app.StartAsync().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // A host that refuses to start (a test's routes throw) still releases what it built.
+            _app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            throw;
+        }
         BaseUrl = _app.Urls.First();
         _client = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false }) { BaseAddress = new Uri(BaseUrl) };
     }
