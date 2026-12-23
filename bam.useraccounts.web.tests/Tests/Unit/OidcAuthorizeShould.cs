@@ -120,6 +120,75 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void AskForThePasskeyAgainWhenMaxAgeIsZeroAndComeBackOnlyOnce()
+    {
+        When.A<string>("signs up, waits, authorizes with max_age=0, signs in again and returns", () => Authorize() + "&max_age=0", (path) =>
+        {
+            using AccountHost host = OidcHost(approve: true);
+            SyntheticAuthenticator passkey = new SyntheticAuthenticator();
+            string oldCookie = host.SignUp("erin", "Erin", passkey).SessionCookie!;
+            // auth_time is in whole seconds: make the old session clearly older than the ticket.
+            Thread.Sleep(TimeSpan.FromMilliseconds(1100));
+            AccountReply forced = host.Get(path, oldCookie);
+            string back = ReturnUrl(forced.Location);
+            AccountReply oldSessionBack = host.Get(back, oldCookie);
+            string newCookie = host.SignIn(passkey, "erin", back).SessionCookie!;
+            AccountReply freshBack = host.Get(back, newCookie);
+            string ticket = Params(back)[FreshSignInTickets.Parameter]!;
+            AccountReply moved = host.Get(path.Replace("state=s-1", "state=s-2", StringComparison.Ordinal) + "&" + FreshSignInTickets.Parameter + "=" + Uri.EscapeDataString(ticket), newCookie);
+            AccountReply forged = host.Get(path + "&" + FreshSignInTickets.Parameter + "=bm90LWEtdGlja2V0", newCookie);
+            return new FreshSignInOutcome(forced, back, oldSessionBack, freshBack, moved, forged);
+        })
+        .TheTest
+        .ShouldPass<FreshSignInOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a signed-in person is sent to the passkey sign-in page, the way back carrying a ticket ({outcome.Forced.Location})",
+                outcome.Forced.Status == HttpStatusCode.Redirect && outcome.Forced.Location!.StartsWith(AccountRoutes.SignIn + "?returnUrl=", StringComparison.Ordinal)
+                && outcome.Back.StartsWith(OidcRoutes.Authorize + "?", StringComparison.Ordinal) && Params(outcome.Back).ContainsKey(FreshSignInTickets.Parameter));
+            because.ItsTrue($"coming back with the old session isn't enough ({outcome.OldSessionBack.Location})", IsSignIn(outcome.OldSessionBack));
+            Dictionary<string, StringValues> fresh = Params(outcome.FreshBack.Location);
+            because.ItsTrue($"after signing in again it comes back once and gets a code, with no second sign-in ({outcome.FreshBack.Location})",
+                outcome.FreshBack.Location!.StartsWith(Redirect + "?", StringComparison.Ordinal) && fresh.ContainsKey("code") && fresh["state"] == "s-1");
+            because.ItsTrue($"the ticket doesn't work on a different request ({outcome.Moved.Location})", IsSignIn(outcome.Moved));
+            because.ItsTrue($"a made-up ticket doesn't work ({outcome.Forged.Location})", IsSignIn(outcome.Forged));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void HonourPromptLoginAndMaxAgeWindowsAndPromptNone()
+    {
+        When.A<string>("signs up, then authorizes with max_age=3600, prompt=login, max_age=0 with prompt=none, and max_age=0 without a session", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: true);
+            SyntheticAuthenticator passkey = new SyntheticAuthenticator();
+            string cookie = host.SignUp("fern", "Fern", passkey).SessionCookie!;
+            AccountReply withinWindow = host.Get(path + "&max_age=3600", cookie);
+            AccountReply login = host.Get(path + "&prompt=login", cookie);
+            AccountReply silent = host.Get(path + "&max_age=0&prompt=none", cookie);
+            AccountReply noSession = host.Get(path + "&max_age=0");
+            string back = ReturnUrl(noSession.Location);
+            string signedIn = host.SignIn(passkey, "fern", back).SessionCookie!;
+            AccountReply afterSignIn = host.Get(back, signedIn);
+            return new PromptOutcome(withinWindow, login, silent, noSession, afterSignIn);
+        })
+        .TheTest
+        .ShouldPass<PromptOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a sign-in within max_age isn't asked again ({outcome.WithinWindow.Location})", Params(outcome.WithinWindow.Location).ContainsKey("code"));
+            because.ItsTrue($"prompt=login asks again ({outcome.Login.Location})", IsSignIn(outcome.Login) && Params(ReturnUrl(outcome.Login.Location)).ContainsKey(FreshSignInTickets.Parameter));
+            Dictionary<string, StringValues> silent = Params(outcome.Silent.Location);
+            because.ItsTrue($"with prompt=none a sign-in that's too old goes back as login_required ({outcome.Silent.Location})",
+                outcome.Silent.Location!.StartsWith(Redirect + "?", StringComparison.Ordinal) && silent["error"] == "login_required" && !silent.ContainsKey("code"));
+            because.ItsTrue($"without a session, max_age=0 signs in once and then gets a code ({outcome.AfterSignIn.Location})",
+                IsSignIn(outcome.NoSession) && Params(outcome.AfterSignIn.Location).ContainsKey("code"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void SendThePersonBackWhenTooManyCodesAreOutstanding()
     {
         When.A<string>("signs up, then authorizes three times with a cap of two live codes", () => Authorize(), (path) =>
@@ -212,6 +281,16 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             routes: app => app.MapOidc());
     }
 
+    private static bool IsSignIn(AccountReply reply)
+    {
+        return reply.Status == HttpStatusCode.Redirect && reply.Location is not null && reply.Location.StartsWith(AccountRoutes.SignIn + "?returnUrl=", StringComparison.Ordinal);
+    }
+
+    private static string ReturnUrl(string? location)
+    {
+        return Params(location)["returnUrl"]!;
+    }
+
     private static Dictionary<string, StringValues> Params(string? location)
     {
         if (location is null || !location.Contains('?'))
@@ -225,6 +304,10 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     {
         public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
     }
+
+    private sealed record FreshSignInOutcome(AccountReply Forced, string Back, AccountReply OldSessionBack, AccountReply FreshBack, AccountReply Moved, AccountReply Forged);
+
+    private sealed record PromptOutcome(AccountReply WithinWindow, AccountReply Login, AccountReply Silent, AccountReply NoSession, AccountReply AfterSignIn);
 
     private sealed record SignInOutcome(string Path, AccountReply First, AccountReply Silent);
 

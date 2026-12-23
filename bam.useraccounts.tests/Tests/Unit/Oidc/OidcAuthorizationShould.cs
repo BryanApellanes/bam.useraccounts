@@ -115,8 +115,12 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["no resource"] = Check(validator, Query(without: "resource")),
                 ["unknown resource"] = Check(validator, QueryWith(("resource", "https://evil.example/"))),
                 ["tenant"] = Check(validator, Query(extra: ("tenant", "threeheadz"))),
-                ["max_age"] = Check(validator, Query(extra: ("max_age", "0"))),
-                ["prompt login"] = Check(validator, Query(extra: ("prompt", "login"))),
+                ["negative max_age"] = Check(validator, Query(extra: ("max_age", "-1"))),
+                ["max_age in words"] = Check(validator, Query(extra: ("max_age", "ten"))),
+                ["huge max_age"] = Check(validator, Query(extra: ("max_age", "99999999999"))),
+                ["empty max_age"] = Check(validator, Query(extra: ("max_age", ""))),
+                ["prompt consent"] = Check(validator, Query(extra: ("prompt", "consent"))),
+                ["prompt none and login"] = Check(validator, Query(extra: ("prompt", "none login"))),
                 ["request object"] = Check(validator, Query(extra: ("request", "eyJ"))),
                 ["request uri"] = Check(validator, Query(extra: ("request_uri", "urn:x"))),
                 ["bad dpop_jkt"] = Check(validator, Query(extra: ("dpop_jkt", "short"))),
@@ -137,8 +141,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 checks["unknown scope"].Error == AuthorizationErrors.InvalidScope && checks["another resource's scope"].Error == AuthorizationErrors.InvalidScope && checks["no scope"].Error == AuthorizationErrors.InvalidScope);
             because.ItsTrue("a missing or unknown resource is invalid_target", checks["no resource"].Error == AuthorizationErrors.InvalidTarget && checks["unknown resource"].Error == AuthorizationErrors.InvalidTarget);
             because.ItsTrue("request objects are refused by name", checks["request object"].Error == AuthorizationErrors.RequestNotSupported && checks["request uri"].Error == AuthorizationErrors.RequestUriNotSupported);
-            because.ItsTrue("tenant, max_age and prompt=login are refused, not ignored",
-                new[] { "tenant", "max_age", "prompt login" }.All(key => checks[key].Error == AuthorizationErrors.InvalidRequest));
+            because.ItsTrue("tenant, bad max_age values, prompt=consent and none with login are refused, not ignored",
+                new[] { "tenant", "negative max_age", "max_age in words", "huge max_age", "empty max_age", "prompt consent", "prompt none and login" }.All(key => checks[key].Error == AuthorizationErrors.InvalidRequest));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -216,6 +220,41 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
             because.ItsTrue($"expired codes free their places too, but are still held to catch reuse ({outcome.HeldAfterExpiry})", outcome.AfterExpiry is not null && outcome.HeldAfterExpiry == 6 && outcome.ReusedLate == CodeTakeOutcome.Reused);
             because.ItsTrue($"after the remember window old codes are forgotten ({outcome.HeldLater} held, {outcome.People} people)",
                 outcome.MuchLater is not null && outcome.HeldLater == 1 && outcome.People == 1 && outcome.Forgotten == CodeTakeOutcome.Unknown);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReadMaxAgeAndPromptLoginAndSayWhenASignInIsTooOld()
+    {
+        When.A<AuthorizationRequestValidator>("validates max_age and prompt values and asks each request about sign-ins of different ages", () => new AuthorizationRequestValidator(new ConfiguredOidcClients(Options().Clients), new ConfiguredProtectedResources(Options().Resources)), (validator) =>
+        {
+            DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+            AuthorizationRequest plain = Check(validator, Query()).Request!;
+            AuthorizationRequest zero = Check(validator, Query(extra: ("max_age", "0"))).Request!;
+            AuthorizationRequest hour = Check(validator, Query(extra: ("max_age", "3600"))).Request!;
+            AuthorizationRequest login = Check(validator, Query(extra: ("prompt", "login login"))).Request!;
+            AuthorizationRequest none = Check(validator, Query(extra: ("prompt", "none"))).Request!;
+            Dictionary<string, bool> needs = new Dictionary<string, bool>
+            {
+                ["plain, a day old"] = plain.NeedsFreshSignIn(now.AddDays(-1), now),
+                ["max_age=0, just now"] = zero.NeedsFreshSignIn(now, now),
+                ["max_age=3600, an hour old"] = hour.NeedsFreshSignIn(now.AddSeconds(-3600), now),
+                ["max_age=3600, an hour and a second old"] = hour.NeedsFreshSignIn(now.AddSeconds(-3601), now),
+                ["prompt=login, just now"] = login.NeedsFreshSignIn(now, now),
+                ["prompt=none, a day old"] = none.NeedsFreshSignIn(now.AddDays(-1), now)
+            };
+            return new FreshOutcome(zero.MaxAge, hour.MaxAge, login.PromptLogin && !login.PromptNone, none.PromptNone && !none.PromptLogin, needs);
+        })
+        .TheTest
+        .ShouldPass<FreshOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"max_age is read in seconds ({outcome.Zero}, {outcome.Hour})", outcome.Zero == 0 && outcome.Hour == 3600);
+            because.ItsTrue("prompt=login (even repeated) and prompt=none are read", outcome.Login && outcome.None);
+            List<string> wrong = outcome.Needs.Where(pair => pair.Value != (pair.Key.StartsWith("max_age=0", StringComparison.Ordinal) || pair.Key.StartsWith("prompt=login", StringComparison.Ordinal) || pair.Key.EndsWith("and a second old", StringComparison.Ordinal)))
+                .Select(pair => $"{pair.Key}={pair.Value}").ToList();
+            because.ItsTrue($"only max_age=0, prompt=login and a sign-in past max_age need a fresh one ({string.Join(", ", wrong)})", wrong.Count == 0);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -353,6 +392,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
     }
 
     private sealed record PkceOutcome(string Challenge, bool Matches, bool OtherMatches, bool ShortMatches, bool ReservedMatches, bool PlainMatches);
+
+    private sealed record FreshOutcome(int? Zero, int? Hour, bool Login, bool None, Dictionary<string, bool> Needs);
 
     private sealed record CapOutcome(List<string?> Alice, string? Bob, CodeTakeOutcome Taken, string? AfterTake, string? StillFull, string? AfterExpiry, int HeldAfterExpiry, CodeTakeOutcome ReusedLate, string? MuchLater, int HeldLater, int People, CodeTakeOutcome Forgotten);
 

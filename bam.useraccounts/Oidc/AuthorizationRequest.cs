@@ -29,6 +29,24 @@ public sealed record AuthorizationRequest
 
     /// <summary>Whether the client asked not to show any page (<c>prompt=none</c>).</summary>
     public bool PromptNone { get; init; }
+
+    /// <summary>Whether the client asked the person to sign in again (<c>prompt=login</c>, bam.useraccounts#124).</summary>
+    public bool PromptLogin { get; init; }
+
+    /// <summary>
+    /// The client's <c>max_age</c> in seconds, when it sent one: a sign-in older than this must be
+    /// repeated.  Zero always asks again, like <see cref="PromptLogin"/> (OIDC Core §3.1.2.1).
+    /// </summary>
+    public int? MaxAge { get; init; }
+
+    /// <summary>Whether a sign-in at <paramref name="authTime"/> is too old for this request at <paramref name="now"/>.</summary>
+    /// <param name="authTime">When the person signed in.</param>
+    /// <param name="now">The current time.</param>
+    /// <returns>True when the person must sign in again.</returns>
+    public bool NeedsFreshSignIn(DateTimeOffset authTime, DateTimeOffset now)
+    {
+        return PromptLogin || MaxAge == 0 || (MaxAge is int maxAge && (now - authTime).TotalSeconds > maxAge);
+    }
 }
 
 /// <summary>What <see cref="AuthorizationRequestValidator"/> decided.</summary>
