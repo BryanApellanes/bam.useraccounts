@@ -171,7 +171,8 @@ public static class AccountEndpoints
         {
             Handle = AccountPrincipal.Handle(principal)!,
             DisplayName = AccountPrincipal.DisplayName(principal)!,
-            NextUrl = AccountRoutes.LocalOr(result.NextUrl, site.DefaultReturnUrl),
+            // A post-sign-up step's page first, then where the visitor was going, then the host's default (bam.useraccounts#85).
+            NextUrl = AccountRoutes.LocalOr(result.NextUrl, AccountRoutes.LocalOr(body.ReturnUrl, site.DefaultReturnUrl)),
             ProfileCreated = result.ProfileCreated
         });
     }

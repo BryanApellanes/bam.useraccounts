@@ -140,7 +140,7 @@ The endpoints are the whole contract; the pages are optional. An Android app's o
 
 ## Rate limits
 
-The sign-up and sign-in endpoints allow 10 requests a minute per client address, the availability check 30 (`AccountSiteOptions.RateLimits`). Behind a proxy the host must call `UseForwardedHeaders` first, or every visitor shares one bucket. `AddPasskeyAccounts` sets the rate limiter's rejection status to 429 for the whole host.
+The sign-up and sign-in endpoints allow 10 requests a minute per client address, the availability check 30, and a linking device's `claim` polls 30 (`DeviceClaimPermitLimit`, its own count so polling can't starve the approver's sign-in; `AccountSiteOptions.RateLimits`). A device polls at `DeviceLinkOptions.PollInterval` (5 s, 12 a minute); a host that shortens it should raise `DeviceClaimPermitLimit` to match, or the device is answered 429 and backs off. Behind a proxy the host must call `UseForwardedHeaders` first, or every visitor shares one bucket. `AddPasskeyAccounts` sets the rate limiter's rejection status to 429 for the whole host.
 
 A host behind Caddy can also limit at the edge (with the `caddy-ratelimit` module):
 

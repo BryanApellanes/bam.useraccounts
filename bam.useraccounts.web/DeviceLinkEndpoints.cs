@@ -12,7 +12,7 @@ namespace Bam.UserAccounts.Web;
 /// <see cref="AccountSiteOptions.DeviceLinking"/> is enabled, so they inherit its request-header,
 /// Origin and body-size guard.
 /// <list type="bullet">
-/// <item>The new device, not signed in: <c>request</c>, <c>claim</c>, <c>finish</c>, rate-limited as anonymous ceremony routes.</item>
+/// <item>The new device, not signed in: <c>request</c> and <c>finish</c>, rate-limited as anonymous ceremony routes; <c>claim</c>, which the device polls, has its own limit (<see cref="AccountRateLimitOptions.DeviceClaimPermitLimit"/>, bam.useraccounts#84).</item>
 /// <item>The signed-in person: <c>preview</c> and <c>deny</c> need the session; <c>approve/begin</c> and
 /// <c>approve/complete</c> need it too and share the ceremony routes' rate limit, because each stores a
 /// challenge or runs a ceremony.</item>

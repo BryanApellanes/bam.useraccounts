@@ -486,6 +486,39 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void SendANewAccountWhereItWasGoing()
+    {
+        When.A<AccountHost>("signs up with a local return URL, a foreign one, a protocol-relative one and none", () => new AccountHost(), (host) =>
+        {
+            try
+            {
+                AccountReply local = host.SignUp("alice", "Alice", new SyntheticAuthenticator(), returnUrl: "/chat?room=1");
+                AccountReply foreign = host.SignUp("bob", "Bob", new SyntheticAuthenticator(), returnUrl: "https://evil.example/");
+                AccountReply relative = host.SignUp("carol", "Carol", new SyntheticAuthenticator(), returnUrl: "//evil.example/");
+                AccountReply none = host.SignUp("dave", "Dave", new SyntheticAuthenticator());
+                return new ReturnOutcome(local, foreign, relative, none);
+            }
+            finally
+            {
+                host.Dispose();
+            }
+        })
+        .TheTest
+        .ShouldPass<ReturnOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a local return URL is where the new account goes ({outcome.Local.Status} {outcome.Local.Body})",
+                outcome.Local.Status == HttpStatusCode.OK && outcome.Local.As<SignedInResponse>().NextUrl == "/chat?room=1");
+            because.ItsTrue("one on another site falls back to the host's default", outcome.Foreign.As<SignedInResponse>().NextUrl == "/account");
+            because.ItsTrue("so does a protocol-relative one", outcome.Relative.As<SignedInResponse>().NextUrl == "/account");
+            because.ItsTrue("and none keeps the default", outcome.None.As<SignedInResponse>().NextUrl == "/account");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private sealed record ReturnOutcome(AccountReply Local, AccountReply Foreign, AccountReply Relative, AccountReply None);
+
+    [UnitTest]
     public void ApplyTheSignUpPolicyAndRateLimits()
     {
         When.A<AccountHost>("is invite-only, with a low request limit",

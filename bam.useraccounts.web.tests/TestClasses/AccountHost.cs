@@ -117,7 +117,7 @@ public sealed class AccountHost : IDisposable
     }
 
     /// <summary>Signs a new person up through the endpoints and returns the complete call's reply.</summary>
-    public AccountReply SignUp(string handle, string displayName, SyntheticAuthenticator authenticator, string? origin = null, string? email = null)
+    public AccountReply SignUp(string handle, string displayName, SyntheticAuthenticator authenticator, string? origin = null, string? email = null, string? returnUrl = null)
     {
         AccountReply begun = Post("/account/passkey/registration/begin", new PasskeySignUpRequest { Handle = handle, DisplayName = displayName, Email = email });
         if (begun.Status != HttpStatusCode.OK)
@@ -132,7 +132,8 @@ public sealed class AccountHost : IDisposable
             Handle = handle,
             DisplayName = displayName,
             Email = email,
-            Credential = authenticator.Register(challenge, origin)
+            Credential = authenticator.Register(challenge, origin),
+            ReturnUrl = returnUrl
         });
     }
 

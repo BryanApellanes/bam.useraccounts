@@ -179,12 +179,15 @@ async function prompt(run) {
     }
 }
 
-/** Signs up: fields are { handle, displayName, email, inviteCode }. Resolves to { handle, displayName, nextUrl, profileCreated }. */
-export async function register(fields) {
+/**
+ * Signs up: fields are { handle, displayName, email, inviteCode }. Resolves to { handle, displayName, nextUrl, profileCreated }.
+ * A returnUrl on this site is where nextUrl points when no post-sign-up step names a page (bam.useraccounts#85).
+ */
+export async function register(fields, returnUrl) {
     requireSupport();
     const begun = await call("POST", "/passkey/registration/begin", fields);
     const credential = await prompt(() => navigator.credentials.create({ publicKey: creationOptions(begun.options) }));
-    return call("POST", "/passkey/registration/complete", Object.assign({}, fields, { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential) }));
+    return call("POST", "/passkey/registration/complete", Object.assign({}, fields, { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential), returnUrl: returnUrl || null }));
 }
 
 /**
@@ -533,7 +536,7 @@ async function claim(current) {
 
 const actions = {
     async register(button, shell) {
-        const done = await register(fields(shell, button.dataset.accountForm));
+        const done = await register(fields(shell, button.dataset.accountForm), button.dataset.accountReturn);
         go(done && done.nextUrl, prefix);
     },
     async signin(button, shell) {
