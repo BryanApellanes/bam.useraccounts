@@ -1,0 +1,140 @@
+namespace Bam.UserAccounts.Oidc;
+
+/// <summary>
+/// One person's grant to one client for one resource, made when a code is redeemed
+/// (threeheadz-tracker#84; bam.useraccounts#111).  Access tokens name it in <c>sid</c>, so revoking
+/// it (bam.useraccounts#112) ends them at resource servers that introspect.
+/// </summary>
+public sealed record GrantRecord
+{
+    /// <summary>The grant id, carried as <c>sid</c>.</summary>
+    public required string GrantId { get; init; }
+
+    /// <summary>The person's handle (<c>sub</c>, design A8).</summary>
+    public required string Handle { get; init; }
+
+    /// <summary>The client the grant was made to.</summary>
+    public required string ClientId { get; init; }
+
+    /// <summary>The one resource the grant's access tokens are for (<c>aud</c>).</summary>
+    public required string Resource { get; init; }
+
+    /// <summary>The granted scopes, in the order they were asked for.</summary>
+    public required IReadOnlyList<string> Scopes { get; init; }
+
+    /// <summary>The RFC 7638 thumbprint of the client's DPoP key the grant is bound to.</summary>
+    public required string Jkt { get; init; }
+
+    /// <summary>The passkey the person signed in with; the grant ends when it's removed.</summary>
+    public required string CredentialId { get; init; }
+
+    /// <summary>The tenant chosen at authorize, if any (<c>tid</c>).</summary>
+    public string? Tenant { get; init; }
+
+    /// <summary>The hash of the code the grant was made from, so a reused code can revoke it.</summary>
+    public required string CodeHash { get; init; }
+
+    /// <summary>When the grant was made.</summary>
+    public required DateTimeOffset Created { get; init; }
+
+    /// <summary>When the grant stops being needed and may be forgotten: its last access token's expiry, until refresh (#112) extends it.</summary>
+    public required DateTimeOffset ExpiresAt { get; init; }
+
+    /// <summary>When the grant was revoked, or null while it's live.</summary>
+    public DateTimeOffset? RevokedAt { get; init; }
+
+    /// <summary>Whether the grant can still back tokens at <paramref name="now"/>.</summary>
+    /// <param name="now">The current time.</param>
+    /// <returns>True when it's neither revoked nor past <see cref="ExpiresAt"/>.</returns>
+    public bool LiveAt(DateTimeOffset now) => RevokedAt is null && now < ExpiresAt;
+}
+
+/// <summary>Where grants are kept.</summary>
+public interface IGrantStore
+{
+    /// <summary>Adds a new grant.</summary>
+    /// <param name="grant">The grant.</param>
+    /// <param name="now">The current time, for pruning.</param>
+    Task AddAsync(GrantRecord grant, DateTimeOffset now);
+
+    /// <summary>Finds a grant by id, live or revoked.</summary>
+    /// <param name="grantId">The grant id.</param>
+    /// <returns>The grant, or null when there is none.</returns>
+    Task<GrantRecord?> FindAsync(string grantId);
+
+    /// <summary>Revokes the grant made from a code, for a reused code (RFC 6749 §4.1.2).</summary>
+    /// <param name="codeHash">The code's hash.</param>
+    /// <param name="now">When it's revoked.</param>
+    /// <returns>Whether a grant was found and revoked.</returns>
+    Task<bool> RevokeByCodeAsync(string codeHash, DateTimeOffset now);
+}
+
+/// <summary>
+/// An in-memory <see cref="IGrantStore"/>.  A revoked grant is kept until its expiry so tokens that
+/// name it still fail; grants past their expiry are dropped on the next add.
+/// </summary>
+public sealed class InMemoryGrantStore : IGrantStore
+{
+    private readonly object _lock = new object();
+    private readonly Dictionary<string, GrantRecord> _grants = new Dictionary<string, GrantRecord>(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _byCode = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <inheritdoc />
+    public Task AddAsync(GrantRecord grant, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(grant);
+        lock (_lock)
+        {
+            foreach (GrantRecord expired in _grants.Values.Where(held => now >= held.ExpiresAt).ToList())
+            {
+                _grants.Remove(expired.GrantId);
+                _byCode.Remove(expired.CodeHash);
+            }
+
+            _grants[grant.GrantId] = grant;
+            _byCode[grant.CodeHash] = grant.GrantId;
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task<GrantRecord?> FindAsync(string grantId)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(grantId is not null && _grants.TryGetValue(grantId, out GrantRecord? grant) ? grant : null);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<bool> RevokeByCodeAsync(string codeHash, DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            if (codeHash is null || !_byCode.TryGetValue(codeHash, out string? grantId) || !_grants.TryGetValue(grantId, out GrantRecord? grant))
+            {
+                return Task.FromResult(false);
+            }
+
+            if (grant.RevokedAt is null)
+            {
+                _grants[grantId] = grant with { RevokedAt = now };
+            }
+
+            return Task.FromResult(true);
+        }
+    }
+
+    /// <summary>How many grants are held (for tests).</summary>
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _grants.Count;
+            }
+        }
+    }
+}
