@@ -18,6 +18,16 @@ public sealed record ProtectedResourceRecord
 
     /// <summary>The resource's own scopes and the access each allows at most.  Empty for a resource that takes OpenID scopes only.</summary>
     public IReadOnlyDictionary<string, BamAccess> Scopes { get; init; } = new Dictionary<string, BamAccess>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// What each scope lets a client do, in plain words, shown as its own line on the consent screen
+    /// (threeheadz-tracker#92), such as <c>"Change files in your bambot folder (each change still asks you first)"</c>.
+    /// Each key must be one of <see cref="Scopes"/>; a scope with no description is shown by name and access.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> ScopeDescriptions { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>The most characters a scope description may have.</summary>
+    public const int MaxScopeDescriptionLength = 200;
 }
 
 /// <summary>The resources one level knows about.</summary>

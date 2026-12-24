@@ -99,6 +99,12 @@
             return Site.Strings.ConsentScopeProfile;
         }
         string access = _request!.Resource.Scopes is not null && _request.Resource.Scopes.TryGetValue(scope, out Bam.Protocol.BamAccess level) ? level.ToString().ToLowerInvariant() : "limited";
+        if (_request.Resource.ScopeDescriptions is not null && _request.Resource.ScopeDescriptions.TryGetValue(scope, out string? described))
+        {
+            // The resource's own plain words for the scope (threeheadz-tracker#92), rendered as text, never markup,
+            // and always beside the scope and access the issuer derives, so the words can't understate the grant.
+            return string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentScopeDescribed, described, scope, access);
+        }
         return string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentScopeOther, scope, access);
     }
 }

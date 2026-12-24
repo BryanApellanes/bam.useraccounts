@@ -11,6 +11,7 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
     internal const string Redirect = "https://test.bamapps.net/samples/oidc/callback";
     internal const string Resource = "https://test.whoiam.is/oauth/userinfo";
     internal const string McpResource = "https://test.bambot.net/mcp";
+    internal const string WriteLine = "Change files in your bambot folder (each change still asks you first)";
     internal const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
     public OidcAuthorizationShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
@@ -55,6 +56,24 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 request!.Client.ClientId == "sample" && request.RedirectUri == Redirect && request.CodeChallenge == Challenge
                 && request.Resource.Resource == Resource && request.State == "s-1" && request.Nonce == "n-1" && !request.PromptNone);
             because.ItsTrue($"and the scopes in order, once each ({string.Join(" ", request.Scopes)})", string.Join(" ", request.Scopes) == "openid profile");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void AcceptTheWriteScopeOnlyForTheResourceThatHasIt()
+    {
+        When.A<AuthorizationRequestValidator>("validates mcp:read mcp:write for bambot's MCP resource, and mcp:write for userinfo", Validator, (validator) =>
+            new WriteScopeOutcome(
+                validator.ValidateAsync(QueryWith(("scope", "openid mcp:read mcp:write"), ("resource", McpResource))).GetAwaiter().GetResult(),
+                validator.ValidateAsync(QueryWith(("scope", "openid mcp:write"))).GetAwaiter().GetResult()))
+        .TheTest
+        .ShouldPass<WriteScopeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"mcp:write is accepted for bambot's MCP resource ({outcome.Mcp.Kind} {outcome.Mcp.Error})", outcome.Mcp.Kind == AuthorizationCheckKind.Valid
+                && outcome.Mcp.Request is not null && string.Join(" ", outcome.Mcp.Request.Scopes) == "openid mcp:read mcp:write");
+            because.ItsTrue($"and refused for a resource without it ({outcome.Userinfo.Kind} {outcome.Userinfo.Error})", outcome.Userinfo.Kind == AuthorizationCheckKind.RedirectError && outcome.Userinfo.Error == AuthorizationErrors.InvalidScope);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -111,6 +130,7 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["fragment mode"] = Check(validator, QueryWith(("response_mode", "fragment"))),
                 ["unknown scope"] = Check(validator, QueryWith(("scope", "openid admin"))),
                 ["another resource's scope"] = Check(validator, QueryWith(("scope", "openid mcp:execute"))),
+                ["another resource's write scope"] = Check(validator, QueryWith(("scope", "openid mcp:write"))),
                 ["no scope"] = Check(validator, Query(without: "scope")),
                 ["no resource"] = Check(validator, Query(without: "resource")),
                 ["unknown resource"] = Check(validator, QueryWith(("resource", "https://evil.example/"))),
@@ -138,7 +158,7 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 new[] { "plain pkce", "no method", "no challenge", "short challenge" }.All(key => checks[key].Error == AuthorizationErrors.InvalidRequest));
             because.ItsTrue("other response types are unsupported_response_type", checks["token response"].Error == AuthorizationErrors.UnsupportedResponseType && checks["hybrid response"].Error == AuthorizationErrors.UnsupportedResponseType);
             because.ItsTrue("unknown scopes, another resource's scope and no scope are invalid_scope",
-                checks["unknown scope"].Error == AuthorizationErrors.InvalidScope && checks["another resource's scope"].Error == AuthorizationErrors.InvalidScope && checks["no scope"].Error == AuthorizationErrors.InvalidScope);
+                checks["unknown scope"].Error == AuthorizationErrors.InvalidScope && checks["another resource's scope"].Error == AuthorizationErrors.InvalidScope && checks["another resource's write scope"].Error == AuthorizationErrors.InvalidScope && checks["no scope"].Error == AuthorizationErrors.InvalidScope);
             because.ItsTrue("a missing or unknown resource is invalid_target", checks["no resource"].Error == AuthorizationErrors.InvalidTarget && checks["unknown resource"].Error == AuthorizationErrors.InvalidTarget);
             because.ItsTrue("request objects are refused by name", checks["request object"].Error == AuthorizationErrors.RequestNotSupported && checks["request uri"].Error == AuthorizationErrors.RequestUriNotSupported);
             because.ItsTrue("tenant, bad max_age values, prompt=consent and none with login are refused, not ignored",
@@ -280,6 +300,13 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["no redirect"] = Valid(Options(Client() with { RedirectUris = Array.Empty<string>() })),
                 ["duplicate client"] = Valid(Options(Client(), Client())),
                 ["http resource"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "http://x.example/", Name = "x" } } }),
+                ["description for a scope it lacks"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:admin"] = "Run anything" } } } }),
+                ["blank description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "  " } } } }),
+                ["long description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = new string('w', ProtectedResourceRecord.MaxScopeDescriptionLength + 1) } } } }),
+                ["right-to-left override in a description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Read files\u202E ,etirw dna" } } } }),
+                ["line separator in a description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Change files\u2028and more" } } } }),
+                ["zero-width space in a description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Change\u200Bfiles" } } } }),
+                ["two-line description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Change files\nand more" } } } }),
                 ["openid as resource scope"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "https://x.example/", Name = "x", Scopes = new Dictionary<string, BamAccess> { ["openid"] = BamAccess.Read } } } })
             };
             bool loopbackWithPort = Valid(Options(Client() with { RedirectUris = new[] { "http://127.0.0.1:8123/cb", "http://[::1]:8123/cb", "https://xn--bcher-kva.example/caf%C3%A9" } }));
@@ -301,6 +328,11 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
         return new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true };
     }
 
+    private static ProtectedResourceRecord Mcp()
+    {
+        return Options().Resources[1];
+    }
+
     internal static OidcIssuerOptions Options(params OidcClientRecord[] clients)
     {
         return new OidcIssuerOptions
@@ -310,7 +342,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
             Resources = new[]
             {
                 new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" },
-                new ProtectedResourceRecord { Resource = McpResource, Name = "bambot MCP", Scopes = new Dictionary<string, BamAccess> { ["mcp:read"] = BamAccess.Read, ["mcp:execute"] = BamAccess.Execute } }
+                new ProtectedResourceRecord { Resource = McpResource, Name = "bambot MCP", Scopes = new Dictionary<string, BamAccess> { ["mcp:read"] = BamAccess.Read, ["mcp:execute"] = BamAccess.Execute, ["mcp:write"] = BamAccess.Write },
+                    ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = WriteLine } }
             }
         };
     }
@@ -400,4 +433,6 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
     private sealed record CodeOutcome(string Code, bool StoresPlainCode, List<CodeTakeOutcome> Racers, CodeTake Again, CodeTake Expired, CodeTake ExpiredAgain, CodeTake ReplayedLate, CodeTake Fresh, CodeTake Unknown);
 
     private sealed record OptionsOutcome(Dictionary<string, bool> Accepted, bool LoopbackWithPort);
+
+    private sealed record WriteScopeOutcome(AuthorizationRequestCheck Mcp, AuthorizationRequestCheck Userinfo);
 }

@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Claims;
 using Bam.DependencyInjection;
 using Bam.Encryption;
+using Bam.Protocol;
 using Bam.Protocol.Profile;
 using Bam.Test;
 using Bam.UserAccounts.Oidc;
@@ -23,6 +24,9 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     private const string Issuer = "https://test.whoiam.is";
     private const string Redirect = "https://test.bamapps.net/samples/oidc/callback";
     private const string Resource = "https://test.whoiam.is/oauth/userinfo";
+    private const string McpResource = "https://test.bambot.net/mcp";
+    // Angle brackets prove the description renders as text (threeheadz-tracker#92).
+    private const string WriteDescription = "Change files in your bambot folder <each change still asks you first>";
     private const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
     // The test host's passkey origin (PasskeyFixture.DefaultOptions), as a browser on the site sends it.
     private const string OwnOrigin = "https://lumberjack.live";
@@ -369,6 +373,32 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void DescribeAScopeInTheResourcesOwnWords()
+    {
+        When.A<string>("signs up and reads the consent page for bambot's MCP resource asking to read and write", () => Authorize()
+            .Replace("scope=openid%20profile", "scope=openid%20mcp%3Aread%20mcp%3Awrite", StringComparison.Ordinal)
+            .Replace("resource=" + Uri.EscapeDataString(Resource), "resource=" + Uri.EscapeDataString(McpResource), StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("ines", "Ines", new SyntheticAuthenticator()).SessionCookie!;
+            AccountReply toConsent = host.Get(path, cookie);
+            return host.Get(toConsent.Location!, cookie);
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, page) =>
+        {
+            because.ItsTrue($"the page names the resource ({page.Status})", page.Status == HttpStatusCode.OK && page.Body.Contains("bambot MCP", StringComparison.Ordinal));
+            because.ItsTrue("the write scope reads in the resource's own words, as text",
+                page.Body.Contains("Change files in your bambot folder &lt;each change still asks you first&gt;", StringComparison.Ordinal) && !page.Body.Contains("<each change", StringComparison.Ordinal));
+            because.ItsTrue("beside the scope and the access it grants, which the words can't hide",
+                page.Body.Contains("&lt;each change still asks you first&gt; (mcp:write, write access)", StringComparison.Ordinal));
+            because.ItsTrue("a scope without a description keeps the access line", page.Body.Contains("mcp:read (read access)", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void SendThePersonBackWithAccessDeniedWhenTheyDeny()
     {
         When.A<string>("signs up, reaches the consent page for an unverified client and denies", () => Authorize().Replace("client_id=sample", "client_id=lookalike", StringComparison.Ordinal), (path) =>
@@ -543,7 +573,17 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
                 new OidcClientRecord { ClientId = "lookalike", Name = "OIDC sampel", RedirectUris = new[] { Redirect }, Verified = false },
                 new OidcClientRecord { ClientId = "registered", Name = "Three Headz", RedirectUris = new[] { Redirect }, Verified = true, Origin = OidcClientOrigin.Dynamic }
             },
-            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } }
+            Resources = new[]
+            {
+                new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" },
+                new ProtectedResourceRecord
+                {
+                    Resource = McpResource,
+                    Name = "bambot MCP",
+                    Scopes = new Dictionary<string, BamAccess> { ["mcp:read"] = BamAccess.Read, ["mcp:write"] = BamAccess.Write },
+                    ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = WriteDescription }
+                }
+            }
         };
         return new AccountHost(
             configure: configure,
