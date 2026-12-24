@@ -500,7 +500,10 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             store.AddAsync(Grant("g5", later) with { Handle = "carol" }, later).GetAwaiter().GetResult();
             bool extendedKept = store.FindAsync("g2").GetAwaiter().GetResult() is not null;
             bool expiredGone = store.FindAsync("g4").GetAwaiter().GetResult() is null && store.FindAsync("g3").GetAwaiter().GetResult() is null;
-            return new GrantLimitOutcome(oldestGone, othersKept, extendedKept, expiredGone);
+            DateTimeOffset afterExtension = now.AddMinutes(31);
+            store.AddAsync(Grant("g6", afterExtension) with { Handle = "dave" }, afterExtension).GetAwaiter().GetResult();
+            bool extendedGoneLater = store.FindAsync("g2").GetAwaiter().GetResult() is null;
+            return new GrantLimitOutcome(oldestGone, othersKept, extendedKept, expiredGone, extendedGoneLater);
         })
         .TheTest
         .ShouldPass<GrantLimitOutcome>((because, outcome) =>
@@ -509,6 +512,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             because.ItsTrue("and keeps the rest, and other people's", outcome.OthersKept);
             because.ItsTrue("an extended grant isn't dropped at its first expiry", outcome.ExtendedKept);
             because.ItsTrue("grants past their expiry are dropped through the queue", outcome.ExpiredGone);
+            because.ItsTrue("and an extended grant is dropped once its new expiry passes", outcome.ExtendedGoneLater);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -584,7 +588,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
 
     private sealed record FullOutcome(TokenResult Full, RefreshTake Still);
 
-    private sealed record GrantLimitOutcome(bool OldestGone, bool OthersKept, bool ExtendedKept, bool ExpiredGone);
+    private sealed record GrantLimitOutcome(bool OldestGone, bool OthersKept, bool ExtendedKept, bool ExpiredGone, bool ExtendedGoneLater);
 
     private sealed record IssueOutcome(TokenSet Without, TokenSet Offline, GrantRecord ShortGrant, GrantRecord LongGrant, RefreshTake Stored, RefreshTake ByToken, int Count);
 
