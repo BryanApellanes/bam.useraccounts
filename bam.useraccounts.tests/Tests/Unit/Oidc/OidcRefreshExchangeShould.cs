@@ -519,6 +519,54 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void EndTheGrantWhenARefreshFindsItsFamilyFull()
+    {
+        When.A<string>("refreshes a grant whose family already holds its limit of one token (#159 review)", () => "family full", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit(refreshStore: new InMemoryRefreshTokenStore(maxTokensPerFamily: 1));
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            string grantId = kit.Keys.Verify(first.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            TokenResult refreshed = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            GrantRecord grant = kit.Grants.FindAsync(grantId).GetAwaiter().GetResult()!;
+            return new EndedOutcome(refreshed, grant.LiveAt(kit.Clock.GetUtcNow()));
+        })
+        .TheTest
+        .ShouldPass<EndedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the refresh is refused ({outcome.Result.Status} {outcome.Result.Error})", outcome.Result.Status == 400 && outcome.Result.Error == TokenErrors.InvalidGrant);
+            because.ItsTrue("and the grant is ended whole, not left live without tokens", !outcome.GrantLive);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void TreatASpendBetweenLookupAndTakeAsReuse()
+    {
+        When.A<string>("refreshes while another refresh spends the same token between the lookup and the take (#159 review)", () => "race", (_) =>
+        {
+            RacingRefreshStore? racing = null;
+            OidcTokenKit kit = new OidcTokenKit(wrapRefreshStore: inner => racing = new RacingRefreshStore(inner));
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            string grantId = kit.Keys.Verify(first.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            racing!.Armed = true;
+            TokenResult refreshed = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            GrantRecord grant = kit.Grants.FindAsync(grantId).GetAwaiter().GetResult()!;
+            return new EndedOutcome(refreshed, grant.LiveAt(kit.Clock.GetUtcNow()));
+        })
+        .TheTest
+        .ShouldPass<EndedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the refresh is refused ({outcome.Result.Status} {outcome.Result.Error})", outcome.Result.Status == 400 && outcome.Result.Error == TokenErrors.InvalidGrant);
+            because.ItsTrue("and two spends of one token end the grant", !outcome.GrantLive);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void NeverExtendARevokedGrant()
     {
         When.A<InMemoryGrantStore>("extends live, revoked and unknown grants (bam.useraccounts#112)", () => new InMemoryGrantStore(), (store) =>
@@ -589,6 +637,8 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
     private sealed record FullOutcome(TokenResult Full, RefreshTake Still);
 
     private sealed record GrantLimitOutcome(bool OldestGone, bool OthersKept, bool ExtendedKept, bool ExpiredGone, bool ExtendedGoneLater);
+
+    private sealed record EndedOutcome(TokenResult Result, bool GrantLive);
 
     private sealed record IssueOutcome(TokenSet Without, TokenSet Offline, GrantRecord ShortGrant, GrantRecord LongGrant, RefreshTake Stored, RefreshTake ByToken, int Count);
 

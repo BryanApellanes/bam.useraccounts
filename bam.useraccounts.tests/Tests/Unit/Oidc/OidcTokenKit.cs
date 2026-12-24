@@ -25,7 +25,7 @@ internal sealed class OidcTokenKit
 
     public static readonly DateTimeOffset Now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
 
-    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false, InMemoryRefreshTokenStore? refreshStore = null)
+    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false, InMemoryRefreshTokenStore? refreshStore = null, Func<IRefreshTokenStore, IRefreshTokenStore>? wrapRefreshStore = null)
     {
         Clock = new FixedClock(Now);
         Options = new OidcIssuerOptions
@@ -57,7 +57,7 @@ internal sealed class OidcTokenKit
         KeySetResolver = new KitKeySetResolver(actorKeysRegistered ? ActorKey.ExportSubjectPublicKeyInfoPem() : null);
         People = new KitPeople();
         RefreshStore = refreshStore ?? new InMemoryRefreshTokenStore();
-        RefreshTokens refresh = new RefreshTokens(RefreshStore);
+        RefreshTokens refresh = new RefreshTokens(wrapRefreshStore is null ? RefreshStore : wrapRefreshStore(RefreshStore));
         OidcTokenIssuer issuer = new OidcTokenIssuer(Keys, Options, People, Clock);
         ClientAuthentication clients = new ClientAuthentication(new ConfiguredOidcClients(Options.Clients), KeySetResolver, AssertionNonces, Options, Clock);
         DpopProofVerifier dpop = new DpopProofVerifier(DpopNonces, Clock);
@@ -270,4 +270,43 @@ internal sealed class KitPeople : IOidcPersonClaims
 
         return handle == OidcTokenKit.Handle ? new OidcPersonClaims("Alice A", "alice@example.test") : null;
     }
+}
+
+/// <summary>
+/// A refresh store where another refresh spends the token between a lookup and the take, the race the
+/// commit point must still treat as reuse (#159 review).
+/// </summary>
+internal sealed class RacingRefreshStore : IRefreshTokenStore
+{
+    private readonly IRefreshTokenStore _inner;
+
+    public RacingRefreshStore(IRefreshTokenStore inner)
+    {
+        _inner = inner;
+    }
+
+    /// <summary>Whether the next lookup is followed at once by a concurrent spend.</summary>
+    public bool Armed { get; set; }
+
+    public async Task<RefreshTake> FindAsync(string tokenHash, DateTimeOffset now)
+    {
+        RefreshTake found = await _inner.FindAsync(tokenHash, now).ConfigureAwait(false);
+        if (Armed && found.Outcome == RefreshTakeOutcome.Found)
+        {
+            Armed = false;
+            await _inner.TakeAsync(tokenHash, now).ConfigureAwait(false);
+        }
+
+        return found;
+    }
+
+    public Task<RefreshRoom> RoomAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.RoomAsync(record, now);
+
+    public Task<bool> AddAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.AddAsync(record, now);
+
+    public Task<RefreshTake> TakeAsync(string tokenHash, DateTimeOffset now) => _inner.TakeAsync(tokenHash, now);
+
+    public Task RevokeFamilyAsync(string familyId, DateTimeOffset now) => _inner.RevokeFamilyAsync(familyId, now);
+
+    public Task RevokeGrantAsync(string grantId, DateTimeOffset now) => _inner.RevokeGrantAsync(grantId, now);
 }
