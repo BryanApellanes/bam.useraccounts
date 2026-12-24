@@ -47,7 +47,8 @@ public static class OidcWebRegistration
             }
         }
         services.TryAddSingleton<IConsentDecision>(provider => new StoredConsentDecision(provider.GetRequiredService<IConsentStore>()));
-        services.TryAddSingleton(TimeProvider.System);
+        // The same clock AddPasskeyAccounts registers, whichever is called first (bam.useraccounts#131).
+        services.TryAddSingleton<TimeProvider>(_ => registry.Contains<TimeProvider>() ? registry.Get<TimeProvider>() : TimeProvider.System);
         services.AddSingleton(provider => new AuthorizationRequestValidator(provider.GetRequiredService<IOidcClientStore>(), provider.GetRequiredService<IProtectedResourceRegistry>()));
         services.AddSingleton(provider => new FreshSignInTickets(provider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new AuthorizationCodes(provider.GetRequiredService<IAuthorizationCodeStore>(), options, provider.GetRequiredService<TimeProvider>()));

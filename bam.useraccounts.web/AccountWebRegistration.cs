@@ -83,8 +83,9 @@ public static class AccountWebRegistration
         // The manage page resolves the key set once per view; a host that already binds the registrar keeps its binding.
         services.TryAddTransient<IPublicKeySetRegistrar>(_ => registry.Get<IPublicKeySetRegistrar>());
         services.AddTransient<IPasskeyCredentialRepository>(_ => registry.Get<IPasskeyCredentialRepository>());
-        // One clock for sessions and the OpenID provider; a host or test that binds its own TimeProvider first keeps it.
-        services.TryAddSingleton(TimeProvider.System);
+        // One clock for sessions, the passkey services and the OpenID provider: the registry's TimeProvider when it binds one
+        // (as PasskeysServiceRegistration reads it), else the system clock.  A host that adds its own to the services first keeps it.
+        services.TryAddSingleton<TimeProvider>(_ => registry.Contains<TimeProvider>() ? registry.Get<TimeProvider>() : TimeProvider.System);
         services.AddScoped<AccountSession>();
 
         services.AddAuthentication(options => options.DefaultScheme ??= AccountCookieOptions.Scheme)
