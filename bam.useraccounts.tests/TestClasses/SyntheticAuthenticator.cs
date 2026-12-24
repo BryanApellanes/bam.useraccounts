@@ -64,6 +64,9 @@ public sealed class SyntheticAuthenticator
     public bool BackupEligible { get; set; }
     public bool BackedUp { get; set; }
 
+    /// <summary>The credential's private key, for tests that sign something other than a WebAuthn assertion with it.</summary>
+    public AsymmetricKeyParameter PrivateKey => _keyPair.Private;
+
     /// <summary>The credential id as the browser reports it.</summary>
     public string CredentialIdBase64Url => Base64UrlEncoder.Default.Encode(CredentialId);
 
