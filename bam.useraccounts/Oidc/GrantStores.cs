@@ -52,20 +52,35 @@ public sealed record GrantRecord
 /// <summary>Where grants are kept.</summary>
 public interface IGrantStore
 {
-    /// <summary>Adds a new grant.</summary>
+    /// <summary>
+    /// How long a revoked code with no grant yet is remembered: as long as the code store remembers a
+    /// taken code, plus the longest code lifetime, so no redemption of it can still be in flight.
+    /// </summary>
+    static readonly TimeSpan RevokedCodeMemory = InMemoryAuthorizationCodeStore.RememberAfterExpiry + TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Adds a new grant, unless its code was already reported reused (<see cref="RevokeByCodeAsync"/>
+    /// found no grant for it yet because the first redemption hadn't added one).  Refusing it then
+    /// closes the race between taking a code and adding its grant (bam.useraccounts#144 review).
+    /// </summary>
     /// <param name="grant">The grant.</param>
     /// <param name="now">The current time, for pruning.</param>
-    Task AddAsync(GrantRecord grant, DateTimeOffset now);
+    /// <returns>Whether it was added; false when its code is revoked.</returns>
+    Task<bool> AddAsync(GrantRecord grant, DateTimeOffset now);
 
     /// <summary>Finds a grant by id, live or revoked.</summary>
     /// <param name="grantId">The grant id.</param>
     /// <returns>The grant, or null when there is none.</returns>
     Task<GrantRecord?> FindAsync(string grantId);
 
-    /// <summary>Revokes the grant made from a code, for a reused code (RFC 6749 §4.1.2).</summary>
+    /// <summary>
+    /// Revokes the grant made from a code, for a reused code (RFC 6749 §4.1.2).  When no grant has been
+    /// added for it yet, it remembers the code as revoked for <see cref="RevokedCodeMemory"/>, so a
+    /// grant added for it later is refused.
+    /// </summary>
     /// <param name="codeHash">The code's hash.</param>
     /// <param name="now">When it's revoked.</param>
-    /// <returns>Whether a grant was found and revoked.</returns>
+    /// <returns>Whether a grant was found and revoked; false when only the code was remembered.</returns>
     Task<bool> RevokeByCodeAsync(string codeHash, DateTimeOffset now);
 }
 
@@ -78,9 +93,10 @@ public sealed class InMemoryGrantStore : IGrantStore
     private readonly object _lock = new object();
     private readonly Dictionary<string, GrantRecord> _grants = new Dictionary<string, GrantRecord>(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _byCode = new Dictionary<string, string>(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _revokedCodes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
 
     /// <inheritdoc />
-    public Task AddAsync(GrantRecord grant, DateTimeOffset now)
+    public Task<bool> AddAsync(GrantRecord grant, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(grant);
         lock (_lock)
@@ -91,11 +107,20 @@ public sealed class InMemoryGrantStore : IGrantStore
                 _byCode.Remove(expired.CodeHash);
             }
 
+            foreach (string forgotten in _revokedCodes.Where(entry => now >= entry.Value).Select(entry => entry.Key).ToList())
+            {
+                _revokedCodes.Remove(forgotten);
+            }
+
+            if (_revokedCodes.ContainsKey(grant.CodeHash))
+            {
+                return Task.FromResult(false);
+            }
+
             _grants[grant.GrantId] = grant;
             _byCode[grant.CodeHash] = grant.GrantId;
+            return Task.FromResult(true);
         }
-
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -112,8 +137,10 @@ public sealed class InMemoryGrantStore : IGrantStore
     {
         lock (_lock)
         {
-            if (codeHash is null || !_byCode.TryGetValue(codeHash, out string? grantId) || !_grants.TryGetValue(grantId, out GrantRecord? grant))
+            ArgumentNullException.ThrowIfNull(codeHash);
+            if (!_byCode.TryGetValue(codeHash, out string? grantId) || !_grants.TryGetValue(grantId, out GrantRecord? grant))
             {
+                _revokedCodes[codeHash] = now + IGrantStore.RevokedCodeMemory;
                 return Task.FromResult(false);
             }
 

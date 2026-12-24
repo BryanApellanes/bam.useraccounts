@@ -112,8 +112,7 @@ public sealed class TokenExchange
             return TokenResult.Failed(401, TokenErrors.InvalidClient, "An actor client's DPoP key must be its registered key.");
         }
 
-        PasskeyCredentialData? credential = _credentials.FindByCredentialId(context.CredentialId);
-        if (credential is null || credential.Pending || !string.Equals(credential.PersonHandle, context.Handle, StringComparison.Ordinal))
+        if (!_credentials.StillHeld(context.Handle, context.CredentialId))
         {
             return TokenResult.Failed(400, TokenErrors.InvalidGrant, "The passkey used to sign in is no longer held.");
         }
@@ -132,7 +131,11 @@ public sealed class TokenExchange
             Created = now,
             ExpiresAt = now + OidcTokenIssuer.AccessTokenLifetime,
         };
-        await _grants.AddAsync(grant, now).ConfigureAwait(false);
+        if (!await _grants.AddAsync(grant, now).ConfigureAwait(false))
+        {
+            // The code was reported reused while this redemption was being checked: no tokens (RFC 6749 §4.1.2).
+            return TokenResult.Failed(400, TokenErrors.InvalidGrant, "The code isn't valid for this request.");
+        }
         return TokenResult.Issued(_issuer.Issue(grant, binding, context.Nonce, context.AuthTime));
     }
 

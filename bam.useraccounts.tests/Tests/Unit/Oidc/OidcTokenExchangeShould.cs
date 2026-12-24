@@ -22,8 +22,8 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
             string code = kit.Code(tenant: "acme");
             TokenResult result = kit.Redeem(OidcTokenKit.Form(code), kit.Proof(clientKey));
             KeyBinding binding = KeyBinding.Of(clientKey.ExportSubjectPublicKeyInfoPem());
-            CompactJws? access = result.Tokens is null ? null : kit.Keys.Verify(result.Tokens.AccessToken);
-            CompactJws? id = result.Tokens?.IdToken is null ? null : kit.Keys.Verify(result.Tokens.IdToken);
+            CompactJws? access = result.Tokens is null ? null : kit.Keys.Verify(result.Tokens.AccessToken, OidcTokenIssuer.AccessTokenType);
+            CompactJws? id = result.Tokens?.IdToken is null ? null : kit.Keys.Verify(result.Tokens.IdToken, "JWT");
             GrantRecord? grant = access?.PayloadString("sid") is string sid ? kit.Grants.FindAsync(sid).GetAwaiter().GetResult() : null;
             return new IssuedOutcome(result, binding, access, id, grant);
         })
@@ -118,7 +118,7 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
             using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             string code = kit.Code();
             TokenResult first = kit.Redeem(OidcTokenKit.Form(code), kit.Proof(key));
-            string? sid = first.Tokens is null ? null : kit.Keys.Verify(first.Tokens.AccessToken)?.PayloadString("sid");
+            string? sid = first.Tokens is null ? null : kit.Keys.Verify(first.Tokens.AccessToken, OidcTokenIssuer.AccessTokenType)?.PayloadString("sid");
             TokenResult second = kit.Redeem(OidcTokenKit.Form(code), kit.Proof(key));
             GrantRecord? grant = sid is null ? null : kit.Grants.FindAsync(sid).GetAwaiter().GetResult();
             return new ReuseOutcome(first.Status, Answer(second), grant?.RevokedAt is not null);
@@ -169,7 +169,7 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
             string jti = Guid.NewGuid().ToString("N");
             string replayed = kit.Assertion(kit.ActorKey, jti: jti);
             TokenResult good = kit.Redeem(OidcTokenKit.ActorForm(kit.Code(OidcTokenKit.ActorHandle), replayed), kit.Proof(kit.ActorKey));
-            CompactJws? access = good.Tokens is null ? null : kit.Keys.Verify(good.Tokens.AccessToken);
+            CompactJws? access = good.Tokens is null ? null : kit.Keys.Verify(good.Tokens.AccessToken, OidcTokenIssuer.AccessTokenType);
             Dictionary<string, string> refused = new Dictionary<string, string>
             {
                 ["assertion replayed"] = Answer(kit.Redeem(OidcTokenKit.ActorForm(kit.Code(OidcTokenKit.ActorHandle), replayed), kit.Proof(kit.ActorKey))),
@@ -213,17 +213,21 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
             kit.Storage.SaveNamedKey(kit.Options.PreviousSigningKeyName, old);
             kit.Storage.SaveNamedKey(kit.Options.SigningKeyName, System.Text.Encoding.UTF8.GetBytes(next.ExportPkcs8PrivateKeyPem()));
             string afterRotation = kit.Keys.Sign("JWT", claims);
-            bool previousVerifies = kit.Keys.Verify(beforeRotation) is not null;
+            bool previousVerifies = kit.Keys.Verify(beforeRotation, "JWT") is not null;
             string[] parts = afterRotation.Split('.');
             string tampered = parts[0] + "." + parts[1].Substring(0, parts[1].Length - 2) + "AA." + parts[2];
             using ECDsa stranger = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             string strangers = Es256CompactJws.Sign(
-                new Dictionary<string, object> { ["alg"] = "ES256", ["kid"] = kit.Keys.Current().Kid },
+                new Dictionary<string, object> { ["alg"] = "ES256", ["typ"] = "JWT", ["kid"] = kit.Keys.Current().Kid },
                 claims, Bam.Encryption.Pem.PemToKey(stranger.ExportPkcs8PrivateKeyPem()));
             kit.Storage.SaveNamedKey(kit.Options.PreviousSigningKeyName, System.Text.Encoding.UTF8.GetBytes(next.ExportPkcs8PrivateKeyPem()));
-            bool afterPreviousDropped = kit.Keys.Verify(beforeRotation) is not null;
-            return new VerifyOutcome(previousVerifies, kit.Keys.Verify(afterRotation) is not null, kit.Keys.Verify(tampered) is not null, kit.Keys.Verify(strangers) is not null, afterPreviousDropped,
-                kit.Keys.Verify("a.b") is not null);
+            bool afterPreviousDropped = kit.Keys.Verify(beforeRotation, "JWT") is not null;
+            string accessShaped = kit.Keys.Sign(OidcTokenIssuer.AccessTokenType, claims);
+            bool idAsAccess = kit.Keys.Verify(afterRotation, OidcTokenIssuer.AccessTokenType) is not null;
+            bool accessAsId = kit.Keys.Verify(accessShaped, "JWT") is not null;
+            bool accessAsAccess = kit.Keys.Verify(accessShaped, OidcTokenIssuer.AccessTokenType) is not null;
+            return new VerifyOutcome(previousVerifies, kit.Keys.Verify(afterRotation, "JWT") is not null, kit.Keys.Verify(tampered, "JWT") is not null, kit.Keys.Verify(strangers, "JWT") is not null, afterPreviousDropped,
+                kit.Keys.Verify("a.b", "JWT") is not null, idAsAccess, accessAsId, accessAsAccess);
         })
         .TheTest
         .ShouldPass<VerifyOutcome>((because, outcome) =>
@@ -234,6 +238,90 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
             because.ItsTrue("a token naming the current kid but signed by another key doesn't", !outcome.Stranger);
             because.ItsTrue("a token from a key that's no longer stored doesn't", !outcome.Dropped);
             because.ItsTrue("malformed text doesn't", !outcome.Malformed);
+            because.ItsTrue("an ID token (typ JWT) is refused where an access token is expected", !outcome.IdAsAccess);
+            because.ItsTrue("an access token is refused where an ID token is expected", !outcome.AccessAsId);
+            because.ItsTrue("and an access token verifies as one", outcome.AccessAsAccess);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReleaseNameEmailAndIdTokenOnlyForTheirScopes()
+    {
+        When.A<OidcTokenKit>("redeems codes granted openid only, and without openid (bam.useraccounts#144 review)", () => new OidcTokenKit(), (kit) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenResult openIdOnly = kit.Redeem(OidcTokenKit.Form(kit.Code(scopes: new[] { OidcScopes.OpenId })), kit.Proof(key));
+            TokenResult profileOnly = kit.Redeem(OidcTokenKit.Form(kit.Code(scopes: new[] { OidcScopes.OpenId, OidcScopes.Profile })), kit.Proof(key));
+            TokenResult noOpenId = kit.Redeem(OidcTokenKit.Form(kit.Code(scopes: new[] { "mcp:read" })), kit.Proof(key));
+            CompactJws? bare = openIdOnly.Tokens?.IdToken is null ? null : kit.Keys.Verify(openIdOnly.Tokens.IdToken, "JWT");
+            CompactJws? named = profileOnly.Tokens?.IdToken is null ? null : kit.Keys.Verify(profileOnly.Tokens.IdToken, "JWT");
+            return new ScopeOutcome(openIdOnly.Status, bare?.PayloadString("name"), bare?.PayloadString("email"), named?.PayloadString("name"), named?.PayloadString("email"),
+                noOpenId.Status, noOpenId.Tokens?.IdToken);
+        })
+        .TheTest
+        .ShouldPass<ScopeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"openid alone gets tokens ({outcome.OpenIdOnlyStatus})", outcome.OpenIdOnlyStatus == 200);
+            because.ItsTrue($"with no name or email ({outcome.BareName} {outcome.BareEmail})", outcome.BareName is null && outcome.BareEmail is null);
+            because.ItsTrue($"profile adds the name but not the email ({outcome.ProfileName} {outcome.ProfileEmail})", outcome.ProfileName == "Alice A" && outcome.ProfileEmail is null);
+            because.ItsTrue($"without openid there are tokens ({outcome.NoOpenIdStatus})", outcome.NoOpenIdStatus == 200);
+            because.ItsTrue("but no ID token", outcome.NoOpenIdIdToken is null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void AnswerAssertionStoreFailures()
+    {
+        When.A<string>("redeems as the actor client against an assertion store that is over quota, full, down, or throwing (bam.useraccounts#144 review)", () => "stores", (_) =>
+        {
+            Dictionary<string, TokenResult> results = new Dictionary<string, TokenResult>();
+            foreach (NonceClaimResult forced in new[] { NonceClaimResult.KeyFull, NonceClaimResult.StoreFull, NonceClaimResult.Unavailable })
+            {
+                OidcTokenKit kit = new OidcTokenKit(forcedAssertionClaim: forced);
+                results[forced.ToString()] = kit.Redeem(OidcTokenKit.ActorForm(kit.Code(OidcTokenKit.ActorHandle), kit.Assertion(kit.ActorKey)), kit.Proof(kit.ActorKey));
+            }
+
+            OidcTokenKit throwing = new OidcTokenKit(assertionStoreThrows: true);
+            results["Throws"] = throwing.Redeem(OidcTokenKit.ActorForm(throwing.Code(OidcTokenKit.ActorHandle), throwing.Assertion(throwing.ActorKey)), throwing.Proof(throwing.ActorKey));
+            return results;
+        })
+        .TheTest
+        .ShouldPass<Dictionary<string, TokenResult>>((because, results) =>
+        {
+            because.ItsTrue($"a client over its quota is 429 with Retry-After ({Answer(results["KeyFull"])})", Answer(results["KeyFull"]) == "429 invalid_request" && results["KeyFull"].RetryAfter is not null);
+            because.ItsTrue($"a full store is 503 ({Answer(results["StoreFull"])})", Answer(results["StoreFull"]) == "503 temporarily_unavailable" && results["StoreFull"].RetryAfter is not null);
+            because.ItsTrue($"a store that's down is 503 ({Answer(results["Unavailable"])})", Answer(results["Unavailable"]) == "503 temporarily_unavailable");
+            because.ItsTrue($"a store that throws is 503 ({Answer(results["Throws"])})", Answer(results["Throws"]) == "503 temporarily_unavailable");
+            because.ItsTrue("with the exception kept for the log", results["Throws"].StoreError is TimeoutException);
+            because.ItsTrue("and never in the description", results["Throws"].ErrorDescription?.Contains("didn't answer", StringComparison.Ordinal) == false);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void IssueNothingForACodeReportedReusedMidRedemption()
+    {
+        When.A<OidcTokenKit>("redeems a code whose reuse was reported before its grant was added (bam.useraccounts#144 review)", () => new OidcTokenKit(), (kit) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            string code = kit.Code();
+            // The other redemption got Reused and found no grant yet: what it leaves behind must stop this one.
+            bool revokedAGrant = kit.Grants.RevokeByCodeAsync(AuthorizationCodes.Hash(code), OidcTokenKit.Now).GetAwaiter().GetResult();
+            TokenResult result = kit.Redeem(OidcTokenKit.Form(code), kit.Proof(key));
+            return new RaceOutcome(revokedAGrant, Answer(result), result.Tokens is null, kit.Grants.Count);
+        })
+        .TheTest
+        .ShouldPass<RaceOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("there was no grant to revoke yet", !outcome.RevokedAGrant);
+            because.ItsTrue($"the redemption is invalid_grant ({outcome.Answer})", outcome.Answer == "400 invalid_grant");
+            because.ItsTrue("with no tokens", outcome.NoTokens);
+            because.ItsTrue($"and no grant kept ({outcome.Grants})", outcome.Grants == 0);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -250,9 +338,13 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
 
     private sealed record IssuedOutcome(TokenResult Result, KeyBinding Binding, CompactJws? Access, CompactJws? Id, GrantRecord? Grant);
 
+    private sealed record ScopeOutcome(int OpenIdOnlyStatus, string? BareName, string? BareEmail, string? ProfileName, string? ProfileEmail, int NoOpenIdStatus, string? NoOpenIdIdToken);
+
+    private sealed record RaceOutcome(bool RevokedAGrant, string Answer, bool NoTokens, int Grants);
+
     private sealed record ReuseOutcome(int FirstStatus, string Second, bool GrantRevoked);
 
     private sealed record ActorOutcome(TokenResult Good, string? AccessKfp, string? ActorKfp, Dictionary<string, string> Refused, bool AssertionScoped);
 
-    private sealed record VerifyOutcome(bool Previous, bool Current, bool Tampered, bool Stranger, bool Dropped, bool Malformed);
+    private sealed record VerifyOutcome(bool Previous, bool Current, bool Tampered, bool Stranger, bool Dropped, bool Malformed, bool IdAsAccess, bool AccessAsId, bool AccessAsAccess);
 }

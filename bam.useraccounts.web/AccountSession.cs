@@ -100,8 +100,7 @@ public sealed class AccountSession
     /// <param name="credentialId">The session's credential id.</param>
     public bool StillHeld(string personHandle, string credentialId)
     {
-        PasskeyCredentialData? credential = _credentials.FindByCredentialId(credentialId);
-        return credential is not null && !credential.Pending && string.Equals(credential.PersonHandle, personHandle, StringComparison.Ordinal);
+        return _credentials.StillHeld(personHandle, credentialId);
     }
 
     private static async Task RejectAsync(CookieValidatePrincipalContext context)

@@ -163,8 +163,9 @@ public sealed class OidcSigningKeys
     /// <summary>
     /// Signs a JWT with the current key through <see cref="Es256CompactJws"/> (raw r‖s, RFC 7518):
     /// the header gets <c>alg</c> ES256 and <c>kid</c> the key's thumbprint, so a client picks the
-    /// right JWKS entry during a rotation (bam.useraccounts#111).  Reads storage each call, so a
-    /// rotation takes effect at once.
+    /// right JWKS entry during a rotation (bam.useraccounts#111).  Reads storage once per call and
+    /// derives both the <c>kid</c> and the signing key from those bytes, so a rotation takes effect at
+    /// once and can never pair one key's <c>kid</c> with another's signature.
     /// </summary>
     /// <param name="type">The header's <c>typ</c>, such as <c>at+jwt</c> or <c>JWT</c>.</param>
     /// <param name="claims">The claims.</param>
@@ -174,36 +175,56 @@ public sealed class OidcSigningKeys
     {
         ArgumentException.ThrowIfNullOrEmpty(type);
         ArgumentNullException.ThrowIfNull(claims);
-        OidcJwk current = Current();
-        byte[] stored = _keys.GetNamedKey(_options.SigningKeyName)!;
+        byte[]? stored = _keys.GetNamedKey(_options.SigningKeyName);
+        if (stored is null || stored.Length == 0)
+        {
+            throw new InvalidOperationException($"No OpenID signing key is stored under '{_options.SigningKeyName}'.");
+        }
+
+        string kid;
         AsymmetricKeyParameter privateKey;
         try
         {
+            using ECDsa key = ECDsa.Create();
+            key.ImportFromPem(Encoding.UTF8.GetString(stored));
+            if (!HasPrivatePart(key))
+            {
+                throw new InvalidOperationException($"The key stored under '{_options.SigningKeyName}' has no private part, so it can't sign.");
+            }
+
+            kid = OidcJwk.For(key).Kid;
             privateKey = stored.PemToKey();
         }
-        catch (Exception e) when (e is InvalidCastException || e is IOException || e is ArgumentException)
+        catch (Exception e) when (e is ArgumentException || e is CryptographicException || e is InvalidCastException || e is IOException)
         {
-            throw new InvalidOperationException($"The key stored under '{_options.SigningKeyName}' can't be read for signing.");
+            throw new InvalidOperationException($"The key stored under '{_options.SigningKeyName}' is not a P-256 EC key PEM.");
         }
 
         Dictionary<string, object> header = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["alg"] = Es256CompactJws.Algorithm,
             ["typ"] = type,
-            ["kid"] = current.Kid,
+            ["kid"] = kid,
         };
         return Es256CompactJws.Sign(header, claims, privateKey);
     }
 
     /// <summary>
-    /// Verifies a JWT this issuer signed: it must parse, name a <c>kid</c> that is the current or
-    /// previous key's, and carry a valid ES256 signature from that key.  Checks no claims.
+    /// Verifies a JWT this issuer signed: it must parse, carry <paramref name="expectedType"/> as its
+    /// <c>typ</c> exactly, name a <c>kid</c> that is the current or previous key's, and carry a valid
+    /// ES256 signature from that key.  Access and ID tokens share the key, so the type is required:
+    /// an ID token is never accepted where an access token is expected (RFC 9068 §4; bam.useraccounts#144
+    /// review).  Checks no claims.
     /// </summary>
     /// <param name="jws">The compact JWS.</param>
-    /// <returns>The parsed token when its signature is valid, otherwise null.</returns>
-    public CompactJws? Verify(string? jws)
+    /// <param name="expectedType">The <c>typ</c> it must carry, such as <see cref="OidcTokenIssuer.AccessTokenType"/>.</param>
+    /// <returns>The parsed token when its type and signature are right, otherwise null.</returns>
+    public CompactJws? Verify(string? jws, string expectedType)
     {
-        if (!Es256CompactJws.TryParse(jws, out CompactJws? parsed) || parsed!.HeaderString("kid") is not string kid)
+        ArgumentException.ThrowIfNullOrEmpty(expectedType);
+        if (!Es256CompactJws.TryParse(jws, out CompactJws? parsed)
+            || parsed!.HeaderString("typ") != expectedType
+            || parsed.HeaderString("kid") is not string kid)
         {
             return null;
         }

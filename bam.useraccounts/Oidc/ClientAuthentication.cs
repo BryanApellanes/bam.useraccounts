@@ -30,6 +30,9 @@ public sealed class ClientAuthentication
     /// <summary>The longest an assertion may live, which bounds how long its <c>jti</c> is held.</summary>
     public static readonly TimeSpan LongestAssertionLifetime = TimeSpan.FromMinutes(5);
 
+    /// <summary>How far ahead of this server's clock an assertion's <c>exp</c> may reach beyond <see cref="LongestAssertionLifetime"/>, for an actor whose clock runs fast.</summary>
+    public static readonly TimeSpan ClockLeeway = TimeSpan.FromSeconds(30);
+
     private readonly IOidcClientStore _clients;
     private readonly IPublicKeySetResolver? _actorKeys;
     private readonly IRequestProofNonceStore _assertionNonces;
@@ -157,12 +160,12 @@ public sealed class ClientAuthentication
     {
         expiresAt = default;
         if (!payload.TryGetProperty("exp", out JsonElement exp) || exp.ValueKind != JsonValueKind.Number || !exp.TryGetInt64(out long seconds)
-            || seconds < now.ToUnixTimeSeconds() || seconds > (now + LongestAssertionLifetime).ToUnixTimeSeconds())
+            || seconds <= now.ToUnixTimeSeconds() || seconds > (now + LongestAssertionLifetime + ClockLeeway).ToUnixTimeSeconds())
         {
             return false;
         }
 
         expiresAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
-        return seconds > now.ToUnixTimeSeconds();
+        return true;
     }
 }
