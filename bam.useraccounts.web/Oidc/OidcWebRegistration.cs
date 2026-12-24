@@ -16,7 +16,7 @@ public static class OidcWebRegistration
 {
     /// <summary>Registers the provider for one issuer.</summary>
     /// <param name="services">The host's service collection.</param>
-    /// <param name="registry">The host's bam registry; it must bind <see cref="INamedKeyStorage"/>.  It may hold nothing else: services the account site owns (passkeys, profiles, key sets, a repository) are found in the registry given to <c>AddPasskeyAccounts</c> when this one lacks them (#155).</param>
+    /// <param name="registry">The host's bam registry; it must bind <see cref="INamedKeyStorage"/>.  It may hold nothing else: services the account site owns (passkeys, profiles, a repository) are found in the registry given to <c>AddPasskeyAccounts</c> when this one lacks them (#155).  Actor key sets (<c>IPublicKeySetResolver</c>) are read from this registry only, never the account site's, whose key sets belong to people; without one here, actor clients are refused.</param>
     /// <param name="options">The issuer settings, validated here.</param>
     /// <returns>The service collection.</returns>
     public static IServiceCollection AddOidcProvider(this IServiceCollection services, ServiceRegistry registry, OidcIssuerOptions options)
@@ -63,7 +63,10 @@ public static class OidcWebRegistration
         {
             TimeProvider clock = provider.GetRequiredService<TimeProvider>();
             Bam.Protocol.IRequestProofNonceStore nonces = provider.GetRequiredService<OidcDpopNonces>().Store;
-            Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = OidcBindings.Optional<Bam.Protocol.Data.IPublicKeySetResolver>(provider);
+            // Actor key sets come from the OpenID registry only.  The account registry's key sets are people's passkeys, so a
+            // fallback there would let someone who signs up with an actor client's id pass as that client (#156 review).
+            ServiceRegistry oidcRegistry = provider.GetRequiredService<OidcRegistry>().Registry;
+            Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = oidcRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? oidcRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
             return new TokenExchange(
                 new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, nonces, options, clock),
                 new Bam.Protocol.DpopProofVerifier(nonces, clock),
@@ -109,8 +112,11 @@ public static class OidcWebRegistration
             }
             catch (Exception ex) when (ex is BindingNotFoundException or InvalidOperationException)
             {
-                problems.Add("The token endpoint can't resolve IPasskeyCredentialRepository from the OpenID registry or the account site's.");
+                problems.Add($"The token endpoint can't resolve IPasskeyCredentialRepository from the OpenID registry or the account site's: {ex.GetBaseException().Message}");
             }
+
+            // Choose the consent store now, so a fallback to memory is warned about in the boot log, not on the first consent.
+            services.GetService<IConsentStore>();
         }
         if (!holder.Registry.Contains<INamedKeyStorage>())
         {

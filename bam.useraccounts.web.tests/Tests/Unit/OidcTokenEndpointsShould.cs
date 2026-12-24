@@ -106,6 +106,46 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void RefuseAnActorClientWhoseIdWasTakenBySignUp()
+    {
+        When.A<string>("signs up with an actor client's id as the handle, then signs a client assertion for that client with the passkey (#156 review)", () => "bambot", (actor) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = SplitHost(Substitute.For<Bam.Data.Repositories.IRepository>(), actor);
+            SyntheticAuthenticator mallory = new SyntheticAuthenticator();
+            host.SignUp(actor, "Mallory", mallory);
+            Dictionary<string, object> claims = new Dictionary<string, object>
+            {
+                ["iss"] = actor,
+                ["sub"] = actor,
+                ["aud"] = TokenUrl,
+                ["exp"] = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeSeconds(),
+                ["jti"] = Guid.NewGuid().ToString("N"),
+            };
+            string assertion = Es256CompactJws.Sign(new Dictionary<string, object> { ["alg"] = Es256CompactJws.Algorithm, ["typ"] = "JWT" }, claims, mallory.PrivateKey);
+            List<KeyValuePair<string, string>> form = new List<KeyValuePair<string, string>>
+            {
+                new KeyValuePair<string, string>("grant_type", "authorization_code"),
+                new KeyValuePair<string, string>("code", "not-a-code"),
+                new KeyValuePair<string, string>("redirect_uri", Redirect),
+                new KeyValuePair<string, string>("code_verifier", Verifier),
+                new KeyValuePair<string, string>("client_id", actor),
+                new KeyValuePair<string, string>("client_assertion_type", Bam.UserAccounts.Oidc.TokenRequest.JwtBearerAssertionType),
+                new KeyValuePair<string, string>("client_assertion", assertion),
+            };
+            return host.Send(TokenRequest(form, Proof(key, "POST", TokenUrl)));
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, reply) =>
+        {
+            because.ItsTrue($"the sign-up's key doesn't authenticate the actor client ({reply.Status} {reply.Body})",
+                reply.Status == HttpStatusCode.Unauthorized && JObject.Parse(reply.Body)["error"]?.ToString() == "invalid_client");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseToStartWithoutAPasskeyRepository()
     {
         When.A<string>("checks the provider's prerequisites with no passkey repository anywhere (bam.useraccounts#155)", () => "no repository", (_) =>
@@ -430,7 +470,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     /// <summary>The host bam.sites composes: the OpenID registry holds only key custody, the account registry everything else (#155).</summary>
-    private static AccountHost SplitHost(Bam.Data.Repositories.IRepository repository)
+    private static AccountHost SplitHost(Bam.Data.Repositories.IRepository repository, string? actorClient = null)
     {
         ServiceRegistry keys = new ServiceRegistry();
         keys.For<INamedKeyStorage>().UseSingleton(new MemoryNamedKeyStorage());
@@ -438,7 +478,13 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         {
             Issuer = Issuer,
             CreateSigningKeyIfMissing = true,
-            Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } },
+            Clients = actorClient is null
+                ? new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } }
+                : new[]
+                {
+                    new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true },
+                    new OidcClientRecord { ClientId = actorClient, Name = actorClient, RedirectUris = new[] { Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient },
+                },
             Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },
         };
         return new AccountHost(
