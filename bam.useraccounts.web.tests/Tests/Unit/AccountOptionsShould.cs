@@ -104,11 +104,11 @@ public class AccountOptionsShould : UnitTestMenuContainer
             () => new PasskeySignInResult { Success = true, PersonHandle = "alice", CredentialId = "cred-a1", KeyFingerprint = "fp-a1" },
             (signedIn) =>
             {
-                ClaimsPrincipal? fromSignIn = AccountPrincipal.From(signedIn);
-                ClaimsPrincipal? fromSignUp = AccountPrincipal.From(new PasskeySignUpResult { Success = true, PersonHandle = "bob", DisplayName = " Bob Example ", CredentialId = "cred-b1", KeyFingerprint = "fp-b1" });
-                ClaimsPrincipal? fromFailure = AccountPrincipal.From(new PasskeySignInResult { Success = false, PersonHandle = "alice", CredentialId = "cred-a1" });
-                ClaimsPrincipal? fromFailedSignUp = AccountPrincipal.From(new PasskeySignUpResult { Success = false, PersonHandle = "bob", CredentialId = "cred-b1" });
-                ClaimsPrincipal? withoutCredential = AccountPrincipal.From(new PasskeySignInResult { Success = true, PersonHandle = "alice" });
+                ClaimsPrincipal? fromSignIn = AccountPrincipal.From(signedIn, SignedInAt);
+                ClaimsPrincipal? fromSignUp = AccountPrincipal.From(new PasskeySignUpResult { Success = true, PersonHandle = "bob", DisplayName = " Bob Example ", CredentialId = "cred-b1", KeyFingerprint = "fp-b1" }, SignedInAt);
+                ClaimsPrincipal? fromFailure = AccountPrincipal.From(new PasskeySignInResult { Success = false, PersonHandle = "alice", CredentialId = "cred-a1" }, SignedInAt);
+                ClaimsPrincipal? fromFailedSignUp = AccountPrincipal.From(new PasskeySignUpResult { Success = false, PersonHandle = "bob", CredentialId = "cred-b1" }, SignedInAt);
+                ClaimsPrincipal? withoutCredential = AccountPrincipal.From(new PasskeySignInResult { Success = true, PersonHandle = "alice" }, SignedInAt);
                 ClaimsPrincipal otherScheme = new ClaimsPrincipal(new ClaimsIdentity(new List<Claim> { new Claim(AccountClaims.Handle, "mallory"), new Claim(AccountClaims.CredentialId, "cred-m1") }, "SomeOtherScheme"));
                 ClaimsPrincipal unauthenticated = new ClaimsPrincipal(new ClaimsIdentity(new List<Claim> { new Claim(AccountClaims.Handle, "mallory") }));
                 return new PrincipalOutcome(fromSignIn, fromSignUp, fromFailure, fromFailedSignUp, withoutCredential, AccountPrincipal.Handle(otherScheme), AccountPrincipal.Handle(unauthenticated));
@@ -118,7 +118,9 @@ public class AccountOptionsShould : UnitTestMenuContainer
             {
                 because.ItsTrue("a verified sign-in yields an authenticated principal under the account scheme", outcome.FromSignIn?.Identity?.IsAuthenticated == true && outcome.FromSignIn.Identity.AuthenticationType == AccountCookieOptions.Scheme);
                 because.ItsTrue("carrying the handle, credential id and fingerprint", AccountPrincipal.Handle(outcome.FromSignIn) == "alice" && AccountPrincipal.CredentialId(outcome.FromSignIn) == "cred-a1" && outcome.FromSignIn?.FindFirst(AccountClaims.KeyFingerprint)?.Value == "fp-a1");
-                because.ItsTrue("marked as a passkey authentication with its time", outcome.FromSignIn?.FindFirst(AccountClaims.AuthenticationMethod)?.Value == "passkey" && long.TryParse(outcome.FromSignIn.FindFirst(AccountClaims.AuthenticationTime)?.Value, out long _));
+                because.ItsTrue($"marked as a passkey authentication, its time the one the caller passed ({outcome.FromSignIn?.FindFirst(AccountClaims.AuthenticationTime)?.Value})", outcome.FromSignIn?.FindFirst(AccountClaims.AuthenticationMethod)?.Value == "passkey"
+                    && outcome.FromSignIn.FindFirst(AccountClaims.AuthenticationTime)?.Value == SignedInAt.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    && outcome.FromSignUp?.FindFirst(AccountClaims.AuthenticationTime)?.Value == SignedInAt.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
                 because.ItsTrue("the handle stands in for a display name that is not known", AccountPrincipal.DisplayName(outcome.FromSignIn) == "alice");
                 because.ItsTrue("a completed sign-up carries the person's display name", AccountPrincipal.Handle(outcome.FromSignUp) == "bob" && AccountPrincipal.DisplayName(outcome.FromSignUp) == "Bob Example");
                 because.ItsTrue($"the identity's name is the handle, never the name the person typed ({outcome.FromSignUp?.Identity?.Name}, {outcome.FromSignIn?.Identity?.Name})",
@@ -195,6 +197,8 @@ public class AccountOptionsShould : UnitTestMenuContainer
     }
 
     private sealed record DefaultsOutcome(AccountSiteOptions Site, string DefaultStyle, string ThemedStyle, AccountClientConfig Client);
+
+    private static readonly DateTimeOffset SignedInAt = new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
 
     private sealed record PrincipalOutcome(ClaimsPrincipal? FromSignIn, ClaimsPrincipal? FromSignUp, ClaimsPrincipal? FromFailure, ClaimsPrincipal? FromFailedSignUp, ClaimsPrincipal? WithoutCredential, string? OtherSchemeHandle, string? UnauthenticatedHandle);
 

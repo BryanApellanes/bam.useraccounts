@@ -125,15 +125,79 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void FollowTheHostsClockForMaxAgeWithoutWaiting()
+    {
+        When.A<string>("moves the host's clock a day ahead of real time, signs up, moves it an hour on, then authorizes with max_age=3000 and max_age=4000, with the clock bound in the services and then in the registry", () => Authorize(), (path) =>
+        {
+            Dictionary<string, SignInOutcome> outcomes = new Dictionary<string, SignInOutcome>();
+            foreach (bool inRegistry in new[] { false, true })
+            {
+                ManualClock clock = new ManualClock();
+                clock.Advance(TimeSpan.FromDays(1));
+                using AccountHost host = OidcHost(approve: true, clock: clock, clockInRegistry: inRegistry);
+                string cookie = host.SignUp("gus", "Gus", new SyntheticAuthenticator()).SessionCookie!;
+                clock.Advance(TimeSpan.FromHours(1));
+                outcomes[inRegistry ? "registry" : "services"] = new SignInOutcome(path, host.Get(path + "&max_age=3000", cookie), host.Get(path + "&max_age=4000", cookie));
+            }
+            return new ClockOutcome(outcomes);
+        })
+        .TheTest
+        .ShouldPass<ClockOutcome>((because, outcome) =>
+        {
+            foreach (KeyValuePair<string, SignInOutcome> one in outcome.ByBinding)
+            {
+                // A system-clock auth_time would be a day older than the host's clock, so max_age=4000 would ask again too.
+                because.ItsTrue($"with the clock in the {one.Key}, an hour on the host's clock is past max_age=3000, so it asks for the passkey again ({one.Value.First.Location})", IsSignIn(one.Value.First));
+                because.ItsTrue($"and within max_age=4000, so the code is issued: auth_time came from the host's clock ({one.Value.Silent.Location})", Params(one.Value.Silent.Location).ContainsKey("code"));
+            }
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RecheckTheSessionsPasskeyOnlyOncePerIntervalOnTheHostsClock()
+    {
+        When.A<string>("removes the passkey a session was opened with, then opens the account page inside the recheck interval and after it, on a clock a day ahead", () => "/account", (page) =>
+        {
+            ManualClock clock = new ManualClock();
+            clock.Advance(TimeSpan.FromDays(1));
+            using AccountHost host = OidcHost(approve: true, clock: clock, configure: site => site.Cookie.RevalidateEvery = TimeSpan.FromMinutes(5));
+            SyntheticAuthenticator first = new SyntheticAuthenticator();
+            SyntheticAuthenticator second = new SyntheticAuthenticator();
+            string firstSession = host.SignUp("hal", "Hal", first).SessionCookie!;
+            AccountReply begun = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), firstSession);
+            byte[] challenge = Base64UrlEncoder.Default.Decode(begun.As<CreationOptionsResponse>().Options.Challenge);
+            host.Post("/account/passkey/additional/complete", new AdditionalCompleteRequest { CeremonyId = begun.As<CreationOptionsResponse>().CeremonyId, Credential = second.Register(challenge) }, firstSession);
+            string secondSession = host.SignIn(second, "hal").SessionCookie!;
+            host.Delete("/account/passkeys/" + first.CredentialIdBase64Url, secondSession);
+            clock.Advance(TimeSpan.FromMinutes(4));
+            AccountReply inside = host.Get(page, firstSession);
+            clock.Advance(TimeSpan.FromMinutes(2));
+            AccountReply after = host.Get(page, firstSession);
+            return new RecheckOutcome(inside, after);
+        })
+        .TheTest
+        .ShouldPass<RecheckOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"four minutes on the host's clock is inside the interval: no recheck yet, the session stands ({outcome.Inside.Status})", outcome.Inside.Status == HttpStatusCode.OK && !outcome.Inside.ClearsSession);
+            because.ItsTrue($"six minutes is past it: the passkey is rechecked and the session ends ({outcome.After.Status} {outcome.After.Location})", outcome.After.ClearsSession);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void AskForThePasskeyAgainWhenMaxAgeIsZeroAndComeBackOnlyOnce()
     {
         When.A<string>("signs up, waits, authorizes with max_age=0, signs in again and returns", () => Authorize() + "&max_age=0", (path) =>
         {
-            using AccountHost host = OidcHost(approve: true);
+            ManualClock clock = new ManualClock();
+            using AccountHost host = OidcHost(approve: true, clock: clock);
             SyntheticAuthenticator passkey = new SyntheticAuthenticator();
             string oldCookie = host.SignUp("erin", "Erin", passkey).SessionCookie!;
-            // auth_time is in whole seconds: make the old session clearly older than the ticket.
-            Thread.Sleep(TimeSpan.FromMilliseconds(1100));
+            // auth_time is in whole seconds: make the old session clearly older than the ticket, on the host's clock (bam.useraccounts#131).
+            clock.Advance(TimeSpan.FromSeconds(2));
             AccountReply forced = host.Get(path, oldCookie);
             string back = ReturnUrl(forced.Location);
             AccountReply oldSessionBack = host.Get(back, oldCookie);
@@ -393,10 +457,11 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     {
         When.A<string>("signs up, waits, authorizes with max_age=0, signs in again, approves and follows the way back", () => Authorize() + "&max_age=0", (path) =>
         {
-            using AccountHost host = OidcHost(approve: false);
+            ManualClock clock = new ManualClock();
+            using AccountHost host = OidcHost(approve: false, clock: clock);
             SyntheticAuthenticator passkey = new SyntheticAuthenticator();
             string oldCookie = host.SignUp("kai", "Kai", passkey).SessionCookie!;
-            Thread.Sleep(TimeSpan.FromMilliseconds(1100));
+            clock.Advance(TimeSpan.FromSeconds(2));
             string back = ReturnUrl(host.Get(path, oldCookie).Location);
             string cookie = host.SignIn(passkey, "kai", back).SessionCookie!;
             AccountReply toConsent = host.Get(back, cookie);
@@ -464,7 +529,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(Resource);
     }
 
-    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10, Action<WebApplication>? routes = null, Action<PasskeyOptions>? passkeys = null)
+    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10, Action<WebApplication>? routes = null, Action<PasskeyOptions>? passkeys = null, TimeProvider? clock = null, bool clockInRegistry = false)
     {
         INamedKeyStorage storage = new MemoryNamedKeyStorage();
         OidcIssuerOptions options = new OidcIssuerOptions
@@ -483,9 +548,20 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
         return new AccountHost(
             configure: configure,
             passkeys: passkeys,
-            bind: registry => registry.For<INamedKeyStorage>().UseSingleton(storage),
+            bind: registry =>
+            {
+                registry.For<INamedKeyStorage>().UseSingleton(storage);
+                if (clock is not null && clockInRegistry)
+                {
+                    registry.For<TimeProvider>().UseSingleton(clock);
+                }
+            },
             services: (services, registry) =>
             {
+                if (clock is not null && !clockInRegistry)
+                {
+                    services.AddSingleton(clock);
+                }
                 services.AddOidcProvider(registry, options);
                 if (approve)
                 {
@@ -528,6 +604,10 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     private sealed record DenyOutcome(AccountReply Page, string Next, AccountReply Afterwards);
 
     private sealed record RefusalOutcome(Dictionary<string, AccountReply> Replies, AccountReply Afterwards);
+
+    private sealed record ClockOutcome(Dictionary<string, SignInOutcome> ByBinding);
+
+    private sealed record RecheckOutcome(AccountReply Inside, AccountReply After);
 
     private sealed record FreshSignInOutcome(AccountReply Forced, string Back, AccountReply OldSessionBack, AccountReply FreshBack, AccountReply Moved, AccountReply Forged);
 

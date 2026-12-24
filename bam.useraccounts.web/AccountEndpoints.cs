@@ -161,7 +161,7 @@ public static class AccountEndpoints
         }
         PasskeySignUpRequest request = new PasskeySignUpRequest { Handle = body.Handle, DisplayName = body.DisplayName, Email = body.Email, InviteCode = body.InviteCode };
         PasskeySignUpResult result = signUp.Complete(request, WithCeremony(body.Credential, body.CeremonyId));
-        ClaimsPrincipal? principal = AccountPrincipal.From(result);
+        ClaimsPrincipal? principal = AccountPrincipal.From(result, session.Now);
         if (principal is null)
         {
             return SignUpRefused(result.Refusal, site);
@@ -209,7 +209,7 @@ public static class AccountEndpoints
         }
         PasskeyAssertionResponse response = body.Credential with { CeremonyId = string.IsNullOrEmpty(body.CeremonyId) ? body.Credential.CeremonyId : body.CeremonyId };
         PasskeySignInResult result = ceremony.CompleteAssertion(response);
-        ClaimsPrincipal? principal = AccountPrincipal.From(result);
+        ClaimsPrincipal? principal = AccountPrincipal.From(result, session.Now);
         if (principal is null)
         {
             // One code and one message for every cause: the response never says which check failed.

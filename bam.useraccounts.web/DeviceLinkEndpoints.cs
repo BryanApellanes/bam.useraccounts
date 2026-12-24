@@ -187,7 +187,7 @@ public static class DeviceLinkEndpoints
             return AccountEndpoints.BadRequest(site);
         }
         DeviceLinkFinished finished = linking.Finish(body.LinkId, body.LinkSecret, body.Credential, body.Name);
-        ClaimsPrincipal? principal = AccountPrincipal.From(finished);
+        ClaimsPrincipal? principal = AccountPrincipal.From(finished, session.Now);
         if (principal is null)
         {
             return Refused(finished.Refusal, site, TimeSpan.Zero);
