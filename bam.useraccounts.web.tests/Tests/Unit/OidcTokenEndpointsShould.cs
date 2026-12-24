@@ -40,9 +40,10 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         {
             using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using AccountHost host = OidcHost();
+            // Stubbed after sign-up: a profile found for the handle beforehand would make sign-up see it as taken.
+            string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
             host.Fixture.Profiles.FindProfileByHandle(handle).Returns(new ProfileData { Name = "Alice A" });
             host.Fixture.Profiles.FindPersonByHandle(handle).Returns(new PersonData { Handle = handle, Email = "alice@example.test" });
-            string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
             string code = CodeFor(host, cookie, key, "openid profile");
             AccountReply token = host.Send(TokenRequest(Form(code), Proof(key, "POST", TokenUrl)));
             string accessToken = token.Status == HttpStatusCode.OK ? JObject.Parse(token.Body)["access_token"]!.ToString() : string.Empty;
