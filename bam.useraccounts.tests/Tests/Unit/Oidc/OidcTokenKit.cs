@@ -336,3 +336,34 @@ internal sealed class RefusingAddStore : IRefreshTokenStore
 
     public Task RevokeGrantAsync(string grantId, DateTimeOffset now) => _inner.RevokeGrantAsync(grantId, now);
 }
+
+/// <summary>A refresh store whose next add also reports a family as shed, as a concurrent fill between the room check and the add would (#159 review r2).</summary>
+internal sealed class ShedOnAddStore : IRefreshTokenStore
+{
+    private readonly IRefreshTokenStore _inner;
+
+    public ShedOnAddStore(IRefreshTokenStore inner)
+    {
+        _inner = inner;
+    }
+
+    public RefreshTokenRecord? ShedNext { get; set; }
+
+    public Task<RefreshTake> FindAsync(string tokenHash, DateTimeOffset now) => _inner.FindAsync(tokenHash, now);
+
+    public Task<RefreshRoomResult> RoomAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.RoomAsync(record, now);
+
+    public async Task<RefreshAddResult> AddAsync(RefreshTokenRecord record, DateTimeOffset now)
+    {
+        RefreshAddResult added = await _inner.AddAsync(record, now).ConfigureAwait(false);
+        RefreshTokenRecord? shed = ShedNext;
+        ShedNext = null;
+        return shed is null ? added : added with { Shed = new[] { shed } };
+    }
+
+    public Task<RefreshTake> TakeAsync(string tokenHash, DateTimeOffset now) => _inner.TakeAsync(tokenHash, now);
+
+    public Task RevokeFamilyAsync(string familyId, DateTimeOffset now) => _inner.RevokeFamilyAsync(familyId, now);
+
+    public Task RevokeGrantAsync(string grantId, DateTimeOffset now) => _inner.RevokeGrantAsync(grantId, now);
+}

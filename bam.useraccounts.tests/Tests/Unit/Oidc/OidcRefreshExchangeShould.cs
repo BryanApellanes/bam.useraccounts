@@ -334,13 +334,14 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             store.AddAsync(Record("late", "fam-late", now), now).GetAwaiter().GetResult();
             RefreshTake justBefore = store.TakeAsync("early", now + RefreshTokens.Lifetime - TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
             RefreshTake atExpiry = store.TakeAsync("late", now + RefreshTokens.Lifetime).GetAwaiter().GetResult();
-            return new ExpiredTakeOutcome(justBefore, atExpiry);
+            return new ExpiredTakeOutcome(justBefore, atExpiry, store.Count);
         })
         .TheTest
         .ShouldPass<ExpiredTakeOutcome>((because, outcome) =>
         {
             because.ItsTrue("a token is taken a second before its expiry", outcome.JustBefore.Outcome == RefreshTakeOutcome.Taken);
             because.ItsTrue("and is invalid at its expiry, whatever its grant says", outcome.AtExpiry.Outcome == RefreshTakeOutcome.Invalid);
+            because.ItsTrue($"and expired tokens leave the store ({outcome.Left} held)", outcome.Left == 0);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -550,7 +551,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             TokenResult other = kit.Redeem(OidcTokenKit.Form(otherCode, "other", OidcTokenKit.OtherRedirect), kit.ProofNow(key));
             bool firstLiveAfterOther = kit.Grants.FindAsync(firstGrant).GetAwaiter().GetResult()?.LiveAt(kit.Clock.GetUtcNow()) == true;
             TokenSet second = kit.RedeemOffline(key);
-            bool firstGoneAfterSame = kit.Grants.FindAsync(firstGrant).GetAwaiter().GetResult() is null;
+            bool firstGoneAfterSame = kit.Grants.FindAsync(firstGrant).GetAwaiter().GetResult() is null && kit.RefreshStore.Count == 1;
             TokenResult oldRefresh = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
             TokenResult newRefresh = kit.UseRefresh(OidcTokenKit.RefreshForm(second.RefreshToken!), kit.ProofNow(key));
             return new PersonGrantOutcome(other, firstLiveAfterOther, firstGoneAfterSame, oldRefresh, newRefresh);
@@ -560,7 +561,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
         {
             because.ItsTrue($"another client's grant is refused for now, not made by dropping the first ({outcome.Other.Status} {outcome.Other.Error})", outcome.Other.Status == 503 && outcome.Other.Error == TokenErrors.TemporarilyUnavailable);
             because.ItsTrue("and the first client's grant stays live", outcome.FirstLiveAfterOther);
-            because.ItsTrue("a new grant to the same client replaces its oldest", outcome.FirstGoneAfterSame);
+            because.ItsTrue("a new grant to the same client replaces its oldest, and drops its refresh tokens", outcome.FirstGoneAfterSame);
             because.ItsTrue($"whose refresh token no longer works ({outcome.OldRefresh.Status} {outcome.OldRefresh.Error})", outcome.OldRefresh.Status == 400);
             because.ItsTrue($"while the new one does ({outcome.NewRefresh.Status} {outcome.NewRefresh.Error})", outcome.NewRefresh.Status == 200);
         })
@@ -588,6 +589,83 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             because.ItsTrue("the second sign-in gets a refresh token", outcome.SecondHasToken);
             because.ItsTrue("the first grant, whose family was shed, is ended rather than left live without tokens", !outcome.FirstLive);
             because.ItsTrue("and the second is live", outcome.SecondLive);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void EndTheGrantOfAFamilyShedByARefresh()
+    {
+        When.A<string>("refreshes one grant while the same person and client's other, larger family fills their limit (#159 review r2)", () => "shed at refresh", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit(refreshStore: new InMemoryRefreshTokenStore(maxTokensPerOwner: 3));
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            string firstGrant = kit.Keys.Verify(first.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            TokenSet second = kit.RedeemOffline(key);
+            TokenResult refreshed = kit.UseRefresh(OidcTokenKit.RefreshForm(second.RefreshToken!), kit.ProofNow(key));
+            bool firstLive = kit.Grants.FindAsync(firstGrant).GetAwaiter().GetResult()!.LiveAt(kit.Clock.GetUtcNow());
+            return new ShedAtRefreshOutcome(refreshed, firstLive);
+        })
+        .TheTest
+        .ShouldPass<ShedAtRefreshOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the lighter family's refresh succeeds ({outcome.Refreshed.Status} {outcome.Refreshed.Error})", outcome.Refreshed.Status == 200);
+            because.ItsTrue("and the larger family's grant, which was shed, is ended", !outcome.FirstLive);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void EndAGrantShedWhenTheRotatedTokenIsStored()
+    {
+        When.A<string>("refreshes where storing the rotated token sheds another grant's family, as a concurrent fill between the room check and the add would (#159 review r2)", () => "shed at add", (_) =>
+        {
+            ShedOnAddStore? shedding = null;
+            OidcTokenKit kit = new OidcTokenKit(wrapRefreshStore: inner => shedding = new ShedOnAddStore(inner));
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet victim = kit.RedeemOffline(key);
+            string victimGrant = kit.Keys.Verify(victim.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            TokenSet mine = kit.RedeemOffline(key);
+            shedding!.ShedNext = Record("x", "victim-family", kit.Clock.GetUtcNow()) with { GrantId = victimGrant };
+            TokenResult refreshed = kit.UseRefresh(OidcTokenKit.RefreshForm(mine.RefreshToken!), kit.ProofNow(key));
+            bool victimLive = kit.Grants.FindAsync(victimGrant).GetAwaiter().GetResult()!.LiveAt(kit.Clock.GetUtcNow());
+            return new ShedAtRefreshOutcome(refreshed, victimLive);
+        })
+        .TheTest
+        .ShouldPass<ShedAtRefreshOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the refresh succeeds ({outcome.Refreshed.Status} {outcome.Refreshed.Error})", outcome.Refreshed.Status == 200);
+            because.ItsTrue("and the grant whose family the add shed is ended", !outcome.FirstLive);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void EndANewGrantWhoseRefreshTokenCantBeStored()
+    {
+        When.A<string>("signs in with offline_access while the store refuses the token, then signs in to another client with a limit of one grant (#159 review r2)", () => "mint refused", (_) =>
+        {
+            RefusingAddStore? refusing = null;
+            OidcTokenKit kit = new OidcTokenKit(wrapRefreshStore: inner => refusing = new RefusingAddStore(inner), maxGrantsPerPerson: 1);
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            refusing!.Refuse = true;
+            string code = kit.Code(scopes: new[] { OidcScopes.OpenId, OidcScopes.OfflineAccess });
+            TokenResult refused = kit.Redeem(OidcTokenKit.Form(code), kit.ProofNow(key));
+            refusing.Refuse = false;
+            string otherCode = kit.Code("other", new[] { OidcScopes.OpenId }, redirect: OidcTokenKit.OtherRedirect);
+            TokenResult other = kit.Redeem(OidcTokenKit.Form(otherCode, "other", OidcTokenKit.OtherRedirect), kit.ProofNow(key));
+            return new MintRefusedOutcome(refused, other);
+        })
+        .TheTest
+        .ShouldPass<MintRefusedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the sign-in is told to try again ({outcome.Refused.Status} {outcome.Refused.Error})", outcome.Refused.Status == 503 && outcome.Refused.Error == TokenErrors.TemporarilyUnavailable);
+            because.ItsTrue($"and leaves no live grant behind: the next sign-in, to another client, has room ({outcome.Other.Status} {outcome.Other.Error})", outcome.Other.Status == 200);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -752,6 +830,10 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
 
     private sealed record PersonGrantOutcome(TokenResult Other, bool FirstLiveAfterOther, bool FirstGoneAfterSame, TokenResult OldRefresh, TokenResult NewRefresh);
 
+    private sealed record ShedAtRefreshOutcome(TokenResult Refreshed, bool FirstLive);
+
+    private sealed record MintRefusedOutcome(TokenResult Refused, TokenResult Other);
+
     private sealed record TwoGrantsOutcome(bool SecondHasToken, bool FirstLive, bool SecondLive);
 
     private sealed record GrantLimitOutcome(bool OldestGone, bool OthersKept, bool ExtendedKept, bool ExpiredGone, bool ExtendedGoneLater);
@@ -776,7 +858,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
 
     private sealed record ActorOutcome(TokenResult Issued, TokenResult NoAssertion, TokenResult Refreshed);
 
-    private sealed record ExpiredTakeOutcome(RefreshTake JustBefore, RefreshTake AtExpiry);
+    private sealed record ExpiredTakeOutcome(RefreshTake JustBefore, RefreshTake AtExpiry, int Left);
 
     private sealed record StoreOutcome(bool AddedFirst, RefreshTake Taken, RefreshTake Again, bool AddedRotated, bool AddedOther, RefreshTake OtherAfterGrantRevoke);
 
