@@ -84,8 +84,9 @@ public static class AccountWebRegistration
         services.TryAddTransient<IPublicKeySetRegistrar>(_ => registry.Get<IPublicKeySetRegistrar>());
         services.AddTransient<IPasskeyCredentialRepository>(_ => registry.Get<IPasskeyCredentialRepository>());
         // One clock for sessions, the passkey services and the OpenID provider: the registry's TimeProvider when it binds one
-        // (as PasskeysServiceRegistration reads it), else the system clock.  A host that adds its own to the services first keeps it.
-        services.TryAddSingleton<TimeProvider>(_ => registry.Contains<TimeProvider>() ? registry.Get<TimeProvider>() : TimeProvider.System);
+        // (as PasskeysServiceRegistration reads it), else the system clock.  It replaces the framework's default System clock
+        // that an earlier AddAuthentication registers; a clock the host added itself is kept and checked at startup.
+        AccountClock.Register(services, registry);
         services.AddScoped<AccountSession>();
 
         services.AddAuthentication(options => options.DefaultScheme ??= AccountCookieOptions.Scheme)
@@ -147,6 +148,7 @@ public static class AccountWebRegistration
                 RequireResolvable<IDeviceLinking>(registry, problems);
             }
         }
+        AccountClock.Check(services, registry, problems);
         if (problems.Count > 0)
         {
             throw new InvalidOperationException("The passkey account template cannot start. " + string.Join(" ", problems));

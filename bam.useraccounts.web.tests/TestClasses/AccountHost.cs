@@ -27,7 +27,7 @@ public sealed class AccountHost : IDisposable
     private readonly HttpClient _client;
     private volatile CountingReadStream? _lastBody;
 
-    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null, Action<PasskeyOptions>? passkeys = null, Action<IServiceCollection, ServiceRegistry>? services = null, Action<WebApplication>? routes = null)
+    public AccountHost(Action<AccountSiteOptions>? configure = null, Action<ServiceRegistry>? bind = null, ServiceRegistry? store = null, Action<PasskeyOptions>? passkeys = null, Action<IServiceCollection, ServiceRegistry>? services = null, Action<WebApplication>? routes = null, Action<IServiceCollection>? beforeAccounts = null)
     {
         Fixture = new SignUpFixture();
         Site = new AccountSiteOptions { ProductName = "Lumberjack" };
@@ -46,6 +46,8 @@ public sealed class AccountHost : IDisposable
         builder.Services.AddRazorComponents();
         PasskeyOptions passkeyOptions = PasskeyFixture.DefaultOptions();
         passkeys?.Invoke(passkeyOptions);
+        // What a host registers before the template, such as its own AddAuthentication (bam.useraccounts#141).
+        beforeAccounts?.Invoke(builder.Services);
         builder.Services.AddPasskeyAccounts(Registry, Site, passkeyOptions);
         // A test's own services (the OpenID provider) on top of the template.
         services?.Invoke(builder.Services, Registry);

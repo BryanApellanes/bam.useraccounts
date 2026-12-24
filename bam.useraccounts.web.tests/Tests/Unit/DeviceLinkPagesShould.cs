@@ -5,6 +5,7 @@ using Bam.Test;
 using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
 using Bam.UserAccounts.Web.Tests.TestClasses;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bam.UserAccounts.Web.Tests.Unit;
 
@@ -138,30 +139,45 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
     [UnitTest]
     public void TimeTheLinkedNoticeOnTheHostsClock()
     {
-        When.A<ManualClock>("on a host clock eight days ahead of real time, links a phone, reads the manage page, then lets the host clock pass the notice window", () => new ManualClock(), (clock) =>
-        {
-            // Ahead, not behind: a clock behind real time issues session cookies the test client already treats as expired.
-            clock.Advance(TimeSpan.FromDays(8));
-            using AccountHost host = new AccountHost(site => site.DeviceLinking.Enabled = true, bind: registry => registry.For<TimeProvider>().UseSingleton(clock));
-            SyntheticAuthenticator laptop = new SyntheticAuthenticator();
-            string session = host.SignUp("alice", "Alice", laptop).SessionCookie!;
-            AccountReply finished = LinkPhone(host, laptop, session);
-            AccountReply fresh = host.Get("/account", session);
-            clock.Advance(Bam.UserAccounts.Web.Pages.Manage.LinkedNoticeWindow + TimeSpan.FromMinutes(1));
-            AccountReply later = host.Get("/account", session);
-            return new LinkedClockOutcome(finished, fresh, later);
-        })
+        When.A<ManualClock>("on a host clock eight days ahead of real time, links a phone, reads the manage page, then lets the host clock pass the notice window", () => new ManualClock(), clock => LinkOnTheHostsClock(clock, null))
         .TheTest
-        .ShouldPass<LinkedClockOutcome>((because, outcome) =>
-        {
-            because.ItsTrue($"the phone finished linking ({outcome.Finished.Status} {outcome.Finished.ErrorCode})", outcome.Finished.Status == HttpStatusCode.OK);
-            because.ItsTrue($"just after linking, the manage page warns about it ({outcome.Fresh.Status})", outcome.Fresh.Body.Contains("account-linked-notice", StringComparison.Ordinal));
-            // On the system clock, still a week and more behind the link's EndedUtc, the warning would never end.
-            because.ItsFalse($"once the host's clock passes the window, the warning is gone ({outcome.Later.Status})", outcome.Later.Body.Contains("account-linked-notice", StringComparison.Ordinal));
-            because.ItsTrue("and the page still renders for the signed-in person", outcome.Later.Status == HttpStatusCode.OK && outcome.Later.Body.Contains("data-account-action", StringComparison.Ordinal));
-        })
+        .ShouldPass<LinkedClockOutcome>((because, outcome) => AssertTheNoticeFollowsTheHostsClock(because, outcome))
         .SoBeHappy()
         .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void TimeTheLinkedNoticeOnTheHostsClockWhenTheHostAddsAuthenticationFirst()
+    {
+        // ASP.NET's AddAuthentication registers TimeProvider.System; called ahead of the template, it used to win (bam.useraccounts#141).
+        When.A<ManualClock>("as above, on a host that calls AddAuthentication before AddPasskeyAccounts", () => new ManualClock(), clock => LinkOnTheHostsClock(clock, services => services.AddAuthentication()))
+        .TheTest
+        .ShouldPass<LinkedClockOutcome>((because, outcome) => AssertTheNoticeFollowsTheHostsClock(because, outcome))
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static LinkedClockOutcome LinkOnTheHostsClock(ManualClock clock, Action<IServiceCollection>? beforeAccounts)
+    {
+        // Ahead, not behind: a clock behind real time issues session cookies the test client already treats as expired.
+        clock.Advance(TimeSpan.FromDays(8));
+        using AccountHost host = new AccountHost(site => site.DeviceLinking.Enabled = true, bind: registry => registry.For<TimeProvider>().UseSingleton(clock), beforeAccounts: beforeAccounts);
+        SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+        string session = host.SignUp("alice", "Alice", laptop).SessionCookie!;
+        AccountReply finished = LinkPhone(host, laptop, session);
+        AccountReply fresh = host.Get("/account", session);
+        clock.Advance(Bam.UserAccounts.Web.Pages.Manage.LinkedNoticeWindow + TimeSpan.FromMinutes(1));
+        AccountReply later = host.Get("/account", session);
+        return new LinkedClockOutcome(finished, fresh, later);
+    }
+
+    private static void AssertTheNoticeFollowsTheHostsClock(Because because, LinkedClockOutcome outcome)
+    {
+        because.ItsTrue($"the phone finished linking ({outcome.Finished.Status} {outcome.Finished.ErrorCode})", outcome.Finished.Status == HttpStatusCode.OK);
+        because.ItsTrue($"just after linking, the manage page warns about it ({outcome.Fresh.Status})", outcome.Fresh.Body.Contains("account-linked-notice", StringComparison.Ordinal));
+        // On the system clock, still a week and more behind the link's EndedUtc, the warning would never end.
+        because.ItsFalse($"once the host's clock passes the window, the warning is gone ({outcome.Later.Status})", outcome.Later.Body.Contains("account-linked-notice", StringComparison.Ordinal));
+        because.ItsTrue("and the page still renders for the signed-in person", outcome.Later.Status == HttpStatusCode.OK && outcome.Later.Body.Contains("data-account-action", StringComparison.Ordinal));
     }
 
     // Links a phone to the session's account, approved with the laptop's passkey; returns the phone's finish reply.
