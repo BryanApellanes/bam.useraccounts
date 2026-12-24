@@ -139,7 +139,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["max_age in words"] = Check(validator, Query(extra: ("max_age", "ten"))),
                 ["huge max_age"] = Check(validator, Query(extra: ("max_age", "99999999999"))),
                 ["empty max_age"] = Check(validator, Query(extra: ("max_age", ""))),
-                ["prompt consent"] = Check(validator, Query(extra: ("prompt", "consent"))),
+                ["prompt select_account"] = Check(validator, Query(extra: ("prompt", "select_account"))),
+                ["prompt none and consent"] = Check(validator, Query(extra: ("prompt", "none consent"))),
                 ["prompt none and login"] = Check(validator, Query(extra: ("prompt", "none login"))),
                 ["request object"] = Check(validator, Query(extra: ("request", "eyJ"))),
                 ["request uri"] = Check(validator, Query(extra: ("request_uri", "urn:x"))),
@@ -161,8 +162,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 checks["unknown scope"].Error == AuthorizationErrors.InvalidScope && checks["another resource's scope"].Error == AuthorizationErrors.InvalidScope && checks["another resource's write scope"].Error == AuthorizationErrors.InvalidScope && checks["no scope"].Error == AuthorizationErrors.InvalidScope);
             because.ItsTrue("a missing or unknown resource is invalid_target", checks["no resource"].Error == AuthorizationErrors.InvalidTarget && checks["unknown resource"].Error == AuthorizationErrors.InvalidTarget);
             because.ItsTrue("request objects are refused by name", checks["request object"].Error == AuthorizationErrors.RequestNotSupported && checks["request uri"].Error == AuthorizationErrors.RequestUriNotSupported);
-            because.ItsTrue("tenant, bad max_age values, prompt=consent and none with login are refused, not ignored",
-                new[] { "tenant", "negative max_age", "max_age in words", "huge max_age", "empty max_age", "prompt consent", "prompt none and login" }.All(key => checks[key].Error == AuthorizationErrors.InvalidRequest));
+            because.ItsTrue("tenant, bad max_age values, prompt=select_account, and none with login or consent are refused, not ignored",
+                new[] { "tenant", "negative max_age", "max_age in words", "huge max_age", "empty max_age", "prompt select_account", "prompt none and login", "prompt none and consent" }.All(key => checks[key].Error == AuthorizationErrors.InvalidRequest));
         })
         .SoBeHappy()
         .UnlessItFailed();

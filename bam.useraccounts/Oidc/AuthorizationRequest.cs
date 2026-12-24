@@ -33,6 +33,9 @@ public sealed record AuthorizationRequest
     /// <summary>Whether the client asked the person to sign in again (<c>prompt=login</c>, bam.useraccounts#124).</summary>
     public bool PromptLogin { get; init; }
 
+    /// <summary>Whether the client asked to show the consent page even when consent was given before (<c>prompt=consent</c>, bam.useraccounts#134).</summary>
+    public bool PromptConsent { get; init; }
+
     /// <summary>
     /// The client's <c>max_age</c> in seconds, when it sent one: a sign-in older than this must be
     /// repeated.  Zero always asks again, like <see cref="PromptLogin"/> (OIDC Core §3.1.2.1).

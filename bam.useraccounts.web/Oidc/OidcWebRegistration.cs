@@ -51,6 +51,7 @@ public static class OidcWebRegistration
         AccountClock.Register(services, registry);
         services.AddSingleton(provider => new AuthorizationRequestValidator(provider.GetRequiredService<IOidcClientStore>(), provider.GetRequiredService<IProtectedResourceRegistry>()));
         services.AddSingleton(provider => new FreshSignInTickets(provider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), provider.GetRequiredService<TimeProvider>()));
+        services.AddSingleton(provider => new ConsentGivenTickets(provider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new AuthorizationCodes(provider.GetRequiredService<IAuthorizationCodeStore>(), options, provider.GetRequiredService<TimeProvider>()));
         // Token and userinfo (bam.useraccounts#111).  DPoP and client-assertion jtis get their own store, never the one
         // actor request proofs use: DPoP keys are made by clients, so they could fill a shared one (bam.protocol#318 spin-off).

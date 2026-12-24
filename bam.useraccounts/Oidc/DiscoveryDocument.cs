@@ -55,7 +55,7 @@ public sealed record DiscoveryDocument
             TokenEndpointAuthMethodsSupported = new[] { "none", "private_key_jwt" },
             TokenEndpointAuthSigningAlgValuesSupported = new[] { "ES256" },
             CodeChallengeMethodsSupported = new[] { "S256" },
-            PromptValuesSupported = new[] { "none", "login" },
+            PromptValuesSupported = new[] { "none", "login", "consent" },
             DpopSigningAlgValuesSupported = new[] { "ES256" },
             ClaimsSupported = new[] { "sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "name", "email" }
         };

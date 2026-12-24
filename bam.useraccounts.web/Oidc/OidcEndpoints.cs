@@ -62,7 +62,7 @@ public static class OidcEndpoints
 
     // GET /oauth/authorize (bam.useraccounts#110): validate, make sure the person is signed in
     // with a passkey, ask the consent decision, then send a single-use code back to the client.
-    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options, FreshSignInTickets fresh, TimeProvider clock, OidcRequestLimits limits)
+    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options, FreshSignInTickets fresh, ConsentGivenTickets consentGiven, TimeProvider clock, OidcRequestLimits limits)
     {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -115,15 +115,18 @@ public static class OidcEndpoints
             }
             return SignInAgain(context, query, fresh, ticket: true);
         }
-        if (await consent.DecideAsync(handle!, request) != ConsentAnswer.Approved)
+        // prompt=consent asks again whatever the store holds, unless this person approved this very
+        // request just now on the consent page (bam.useraccounts#134); prompt=none can't be combined with it.
+        bool askAgain = request.PromptConsent && !consentGiven.GivenFor(query, handle!);
+        if (askAgain || await consent.DecideAsync(handle!, request) != ConsentAnswer.Approved)
         {
             if (request.PromptNone)
             {
                 return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.ConsentRequired), ("error_description", "The person has not approved this client yet."));
             }
-            // Ask on the consent page (bam.sites#193), carrying the query unchanged, fresh_signin
-            // included, so approving comes straight back here.
-            return Results.Redirect(OidcRoutes.Consent + context.Request.QueryString.Value);
+            // Ask on the consent page (bam.sites#193), carrying the query, fresh_signin included, so
+            // approving comes straight back here.  A stale consent ticket is left behind.
+            return Results.Redirect(OidcRoutes.Consent + AuthorizeQuery.Without(query, ConsentGivenTickets.Parameter));
         }
         if (!limits.TryPerson(handle!))
         {

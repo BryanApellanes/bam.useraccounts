@@ -49,9 +49,10 @@ public static class OidcConsentEndpoint
     /// <param name="site">The account site options.</param>
     /// <param name="passkeys">The passkey options, for the site's own origins.</param>
     /// <param name="options">The issuer options.</param>
+    /// <param name="consentGiven">The consent tickets, so a <c>prompt=consent</c> request comes back once.</param>
     /// <param name="clock">The clock.</param>
     /// <returns>The next URL, or a refusal.</returns>
-    public static async Task<IResult> DecideAsync(HttpContext context, AuthorizationRequestValidator validator, IConsentStore store, AccountSession session, AccountSiteOptions site, PasskeyOptions passkeys, OidcIssuerOptions options, TimeProvider clock)
+    public static async Task<IResult> DecideAsync(HttpContext context, AuthorizationRequestValidator validator, IConsentStore store, AccountSession session, AccountSiteOptions site, PasskeyOptions passkeys, OidcIssuerOptions options, ConsentGivenTickets consentGiven, TimeProvider clock)
     {
         context.Response.Headers.CacheControl = "no-store";
         if (!FromOwnSite(context.Request, passkeys))
@@ -89,7 +90,13 @@ public static class OidcConsentEndpoint
         }
         store.Approve(handle, request.Client.ClientId, request.Resource.Resource, request.Scopes, clock.GetUtcNow().UtcDateTime);
         Log.Info("OpenID consent: {0} approved client {1} for {2} ({3})", handle, request.Client.ClientId, request.Resource.Resource, string.Join(" ", request.Scopes));
-        return AccountEndpoints.Json(new ConsentDecisionResponse { NextUrl = OidcRoutes.Authorize + body.Query });
+        // prompt=consent would ask again on the way back; the ticket says this person just answered (bam.useraccounts#134).
+        string next = OidcRoutes.Authorize + AuthorizeQuery.Without(query, ConsentGivenTickets.Parameter);
+        if (request.PromptConsent)
+        {
+            next += (next.Contains('?', StringComparison.Ordinal) ? "&" : "?") + ConsentGivenTickets.Parameter + "=" + Uri.EscapeDataString(consentGiven.Issue(query, handle));
+        }
+        return AccountEndpoints.Json(new ConsentDecisionResponse { NextUrl = next });
     }
 
     // The account header (a cross-site page can't send it without a preflight this site never
