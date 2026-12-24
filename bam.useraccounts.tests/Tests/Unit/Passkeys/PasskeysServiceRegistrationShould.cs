@@ -64,6 +64,40 @@ public class PasskeysServiceRegistrationShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void BuildTheCeremonyOnTheRegistrysClock()
+    {
+        When.A<ManualClock>("binds a clock a day ahead in the registry, resolves the ceremony AddPasskeys registers, and completes a sign-up just inside and one just past the lifetime", () => new ManualClock(), (clock) =>
+        {
+            clock.Advance(TimeSpan.FromDays(1));
+            ServiceRegistry registry = HostRegistry();
+            registry.For<TimeProvider>().UseSingleton(clock);
+            registry.For<IConfirmationChallengeRepository>().UseSingleton(new InMemoryConfirmationChallengeRepository(InMemoryConfirmationChallengeRepository.DefaultCapacity, () => clock.GetUtcNow().UtcDateTime));
+            registry.For<IPasskeyCredentialRepository>().UseSingleton(new InMemoryPasskeyCredentialRepository());
+            registry.AddPasskeys(PasskeyFixture.DefaultOptions());
+            PasskeyCeremony ceremony = registry.Get<PasskeyCeremony>();
+            TimeSpan lifetime = registry.Get<PasskeyOptions>().ChallengeLifetime;
+            SyntheticAuthenticator inside = new SyntheticAuthenticator();
+            SyntheticAuthenticator past = new SyntheticAuthenticator();
+            PasskeyCreationOptions insideCreation = ceremony.BeginRegistration("ivy", "Ivy");
+            PasskeyCreationOptions pastCreation = ceremony.BeginRegistration("pat", "Pat");
+            clock.Advance(lifetime - TimeSpan.FromSeconds(1));
+            PasskeyRegistrationResult inTime = ceremony.CompleteRegistration("ivy", inside.Register(Base64UrlEncoder.Default.Decode(insideCreation.Challenge)) with { CeremonyId = insideCreation.CeremonyId });
+            clock.Advance(TimeSpan.FromSeconds(2));
+            PasskeyRegistrationResult late = ceremony.CompleteRegistration("pat", past.Register(Base64UrlEncoder.Default.Decode(pastCreation.Challenge)) with { CeremonyId = pastCreation.CeremonyId });
+            return new RegistryClockOutcome(inTime.Failure, late.Failure);
+        })
+        .TheTest
+        .ShouldPass<RegistryClockOutcome>((because, outcome) =>
+        {
+            // The registrar is a stub, so the sign-up inside the lifetime may stop later; what matters is that it isn't expired.
+            because.ItsTrue($"a sign-up just inside the lifetime on the registry's clock is not expired ({outcome.InTime})", outcome.InTime != PasskeyVerificationFailure.ChallengeExpired);
+            because.ItsTrue($"one just past it is ({outcome.Late})", outcome.Late == PasskeyVerificationFailure.ChallengeExpired);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RespectHostBindingsAndCoexistWithDeviceKeys()
     {
         After.Setup(reg =>
@@ -118,4 +152,6 @@ public class PasskeysServiceRegistrationShould : UnitTestMenuContainer
 
     private sealed record CoexistenceOutcome(IPasskeyCredentialRepository Credentials, IConfirmationChallengeRepository Challenges, IAccountConfirmation AccountConfirmation,
         IChallengeSignatureVerifier ChallengeVerifier, PasskeyAccountConfirmation PasskeyConfirmation, bool InvalidOptionsThrow);
+
+    private sealed record RegistryClockOutcome(PasskeyVerificationFailure InTime, PasskeyVerificationFailure Late);
 }

@@ -23,21 +23,39 @@ public sealed class PasskeyAccountConfirmation : IAccountConfirmation
     private readonly IProfileRepository _profileRepository;
     private readonly PasskeyChallengeSignatureVerifier _signatureVerifier;
     private readonly IConfirmationChallengeRepository _challengeRepository;
+    private readonly TimeProvider _clock;
 
-    /// <summary>Initializes the confirmation over its collaborators.</summary>
+    /// <summary>Initializes the confirmation over its collaborators, on the system clock.</summary>
     public PasskeyAccountConfirmation(
         PasskeyOptions options,
         ICertificateManager certificateManager,
         IProfileRepository profileRepository,
         PasskeyChallengeSignatureVerifier signatureVerifier,
         IConfirmationChallengeRepository challengeRepository)
+        : this(options, certificateManager, profileRepository, signatureVerifier, challengeRepository, TimeProvider.System)
     {
+    }
+
+    /// <summary>Initializes the confirmation over its collaborators and the host's clock.</summary>
+    /// <param name="clock">The host's clock: it sets and checks the challenge's lifetime (bam.useraccounts#136).</param>
+    public PasskeyAccountConfirmation(
+        PasskeyOptions options,
+        ICertificateManager certificateManager,
+        IProfileRepository profileRepository,
+        PasskeyChallengeSignatureVerifier signatureVerifier,
+        IConfirmationChallengeRepository challengeRepository,
+        TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        _clock = clock;
         _options = options;
         _certificateManager = certificateManager;
         _profileRepository = profileRepository;
         _signatureVerifier = signatureVerifier;
         _challengeRepository = challengeRepository;
     }
+
+    private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
     /// <inheritdoc />
     public ConfirmationChallenge CreateChallenge(string personHandle)
@@ -48,7 +66,7 @@ public sealed class PasskeyAccountConfirmation : IAccountConfirmation
         {
             PersonHandle = personHandle,
             ChallengeBytes = challengeBytes,
-            ExpiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime)
+            ExpiresUtc = Now.Add(_options.ChallengeLifetime)
         };
         _challengeRepository.Save(challenge);
         return challenge;
@@ -62,7 +80,7 @@ public sealed class PasskeyAccountConfirmation : IAccountConfirmation
         {
             return Failed("No pending challenge for this handle");
         }
-        if (DateTime.UtcNow > challenge.ExpiresUtc)
+        if (Now > challenge.ExpiresUtc)
         {
             return Failed("Challenge has expired");
         }

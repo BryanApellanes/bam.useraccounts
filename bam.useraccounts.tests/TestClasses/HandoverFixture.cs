@@ -23,7 +23,7 @@ public sealed class HandoverFixture
     {
         Options = PasskeyFixture.DefaultOptions();
         Clock = new ManualClock();
-        Challenges = new InMemoryConfirmationChallengeRepository();
+        Challenges = new InMemoryConfirmationChallengeRepository(InMemoryConfirmationChallengeRepository.DefaultCapacity, () => Clock.GetUtcNow().UtcDateTime);
         Credentials = new InMemoryPasskeyCredentialRepository();
         Recoveries = new FaultingKeySetRecoveryRepository();
         Proofs = KeySetRotationProofChain.DefaultProofs();
@@ -31,7 +31,7 @@ public sealed class HandoverFixture
         Store = store;
         KeySetRotationPolicy policy = minimumRotationInterval is TimeSpan interval ? new KeySetRotationPolicy(interval, Clock) : KeySetRotationPolicy.None;
         Registrar = new PublicKeySetRegistrar(store, new KeySetRotationProofChain(Proofs), new PublicKeySetResolver(store), policy);
-        Ceremony = new PasskeyCeremony(Options, Challenges, Credentials, new PasskeyRegistrationVerifier(Options), new PasskeyAssertionVerifier(Options, new DetachedSignatureVerifier()), Registrar);
+        Ceremony = new PasskeyCeremony(Options, Challenges, Credentials, new PasskeyRegistrationVerifier(Options), new PasskeyAssertionVerifier(Options, new DetachedSignatureVerifier()), Registrar, Clock);
         Proof = new PasskeyKeySetRotationProof(Credentials, Ceremony);
         RecoveryProof = new PasskeyRecoveryRotationProof(Recoveries, Credentials, new PasskeyAssertionVerifier(Options, new DetachedSignatureVerifier()), Clock, Options);
         if (trustPasskeyProof)
@@ -43,7 +43,7 @@ public sealed class HandoverFixture
             Proofs.Add(RecoveryProof);
         }
         Recovery = new KeySetRecovery(Credentials, Recoveries, Registrar, Proofs, Challenges, () => Ceremony, Options, Clock);
-        Handover = new KeySetHandover(Credentials, Registrar, Proofs, Challenges, Options, Recovery);
+        Handover = new KeySetHandover(Credentials, Registrar, Proofs, Challenges, Options, Recovery, Clock);
         Inventory = new PasskeyInventory(Credentials, Handover, Recoveries);
     }
 

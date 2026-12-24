@@ -10,6 +10,7 @@ namespace Bam.UserAccounts.Passkeys;
 public sealed class PersistedKeySetRecoveryRepository : IKeySetRecoveryRepository
 {
     private readonly IRepository _repository;
+    private readonly TimeProvider _clock;
     private readonly object _lock = new object();
 
     /// <summary>
@@ -18,7 +19,20 @@ public sealed class PersistedKeySetRecoveryRepository : IKeySetRecoveryRepositor
     /// </summary>
     /// <param name="repository">The durable store.</param>
     public PersistedKeySetRecoveryRepository(IRepository repository)
+        : this(repository, TimeProvider.System)
     {
+    }
+
+    /// <summary>
+    /// Initializes the repository over the backing store and the host's clock, which stamps when a
+    /// key was removed (bam.useraccounts#136).
+    /// </summary>
+    /// <param name="repository">The durable store.</param>
+    /// <param name="clock">The host's clock.</param>
+    public PersistedKeySetRecoveryRepository(IRepository repository, TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        _clock = clock;
         _repository = repository;
         _repository.AddType<PendingKeySetRecoveryData>();
         _repository.AddType<RemovedPasskeyKeyData>();
@@ -86,7 +100,7 @@ public sealed class PersistedKeySetRecoveryRepository : IKeySetRecoveryRepositor
             {
                 return;
             }
-            _repository.Create(new RemovedPasskeyKeyData { PersonHandle = personHandle, KeyFingerprint = keyFingerprint, CredentialId = credentialId ?? string.Empty, RemovedUtc = DateTime.UtcNow });
+            _repository.Create(new RemovedPasskeyKeyData { PersonHandle = personHandle, KeyFingerprint = keyFingerprint, CredentialId = credentialId ?? string.Empty, RemovedUtc = _clock.GetUtcNow().UtcDateTime });
         }
     }
 

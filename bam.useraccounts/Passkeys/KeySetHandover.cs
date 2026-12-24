@@ -36,6 +36,7 @@ public sealed class KeySetHandover : IKeySetHandover
     private readonly IConfirmationChallengeRepository _challenges;
     private readonly PasskeyOptions _options;
     private readonly IKeySetRecovery? _recovery;
+    private readonly TimeProvider _clock;
 
     /// <summary>Initializes the handover over its collaborators, on a host without lost-device recovery.</summary>
     /// <param name="credentials">Passkey custody.</param>
@@ -56,7 +57,22 @@ public sealed class KeySetHandover : IKeySetHandover
     /// <param name="options">The relying-party policy.</param>
     /// <param name="recovery">Lost-device recovery, or null; while a recovery waits, a handover is refused with <see cref="KeySetHandoverRefusal.RecoveryPending"/>.</param>
     public KeySetHandover(IPasskeyCredentialRepository credentials, IPublicKeySetRegistrar registrar, KeySetRotationProofs? proofs, IConfirmationChallengeRepository challenges, PasskeyOptions options, IKeySetRecovery? recovery)
+        : this(credentials, registrar, proofs, challenges, options, recovery, TimeProvider.System)
     {
+    }
+
+    /// <summary>Initializes the handover over its collaborators and the host's clock.</summary>
+    /// <param name="credentials">Passkey custody.</param>
+    /// <param name="registrar">The key-set registrar.</param>
+    /// <param name="proofs">The host's trusted rotation proofs, or null when the host has none; the handover is available only when they include a <see cref="PasskeyKeySetRotationProof"/>.</param>
+    /// <param name="challenges">Challenge custody; the handover state is kept there, one row per handover.</param>
+    /// <param name="options">The relying-party policy.</param>
+    /// <param name="recovery">Lost-device recovery, or null; while a recovery waits, a handover is refused with <see cref="KeySetHandoverRefusal.RecoveryPending"/>.</param>
+    /// <param name="clock">The host's clock: it sets and checks the handover's lifetime (bam.useraccounts#136).</param>
+    public KeySetHandover(IPasskeyCredentialRepository credentials, IPublicKeySetRegistrar registrar, KeySetRotationProofs? proofs, IConfirmationChallengeRepository challenges, PasskeyOptions options, IKeySetRecovery? recovery, TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        _clock = clock;
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(registrar);
         ArgumentNullException.ThrowIfNull(challenges);
@@ -68,6 +84,8 @@ public sealed class KeySetHandover : IKeySetHandover
         _options = options;
         _recovery = recovery;
     }
+
+    private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
     /// <inheritdoc />
     public bool IsAvailable => _proofs is not null && _proofs.All.Any(proof => proof is PasskeyKeySetRotationProof);
@@ -124,7 +142,7 @@ public sealed class KeySetHandover : IKeySetHandover
         {
             PersonHandle = HandoverPrefix + handoverId,
             ChallengeBytes = System.Text.Encoding.UTF8.GetBytes(PasskeyJson.Serialize(state)),
-            ExpiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime)
+            ExpiresUtc = Now.Add(_options.ChallengeLifetime)
         });
         Log.Info("Key-set handover begun for {0}: from passkey {1} to {2}", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removes.CredentialId), WebAuthnText.Printable(heir.CredentialId));
         List<string> transports = removes.TransportList();
@@ -155,7 +173,7 @@ public sealed class KeySetHandover : IKeySetHandover
         // Taken whatever happens next: a handover id works once.
         ConfirmationChallenge? row = _challenges.Take(HandoverPrefix + handoverId);
         HandoverState? state = Read(row);
-        if (row is null || state is null || DateTime.UtcNow > row.ExpiresUtc || !string.Equals(state.Handle, personHandle, StringComparison.Ordinal))
+        if (row is null || state is null || Now > row.ExpiresUtc || !string.Equals(state.Handle, personHandle, StringComparison.Ordinal))
         {
             return Failed(personHandle, KeySetHandoverRefusal.HandoverExpired, "the handover id is unknown, used, expired or another person's.");
         }

@@ -77,7 +77,7 @@ public sealed class PinnedPasskeyCredential
     }
 
     /// <summary>The credential as the assertion verifier reads it, with the given stored sign counter.</summary>
-    internal PasskeyCredentialData ToCredentialData(long signCount)
+    internal PasskeyCredentialData ToCredentialData(long signCount, DateTime createdUtc)
     {
         return new PasskeyCredentialData
         {
@@ -87,7 +87,7 @@ public sealed class PinnedPasskeyCredential
             PublicKeyPem = PublicKeyPem,
             Algorithm = (long)Algorithm,
             SignCount = signCount,
-            CreatedUtc = DateTime.UtcNow
+            CreatedUtc = createdUtc
         };
     }
 }

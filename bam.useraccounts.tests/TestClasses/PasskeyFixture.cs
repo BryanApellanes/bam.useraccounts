@@ -17,7 +17,8 @@ public sealed class PasskeyFixture
     public PasskeyFixture(PasskeyOptions? options = null, IPasskeyCredentialRepository? credentials = null)
     {
         Options = options ?? DefaultOptions();
-        Challenges = new InMemoryConfirmationChallengeRepository();
+        Clock = new ManualClock();
+        Challenges = new InMemoryConfirmationChallengeRepository(InMemoryConfirmationChallengeRepository.DefaultCapacity, () => Clock.GetUtcNow().UtcDateTime);
         Credentials = credentials ?? new InMemoryPasskeyCredentialRepository();
         Registrar = Substitute.For<IPublicKeySetRegistrar>();
         Registrar.Register(Arg.Any<PublicKeySetData>()).Returns(callInfo =>
@@ -51,10 +52,14 @@ public sealed class PasskeyFixture
             Credentials,
             new PasskeyRegistrationVerifier(Options),
             new PasskeyAssertionVerifier(Options, SignatureVerifier),
-            Registrar);
+            Registrar,
+            Clock);
     }
 
     public PasskeyOptions Options { get; }
+
+    /// <summary>The host's clock: challenge lifetimes follow it, so tests move it instead of waiting (bam.useraccounts#136).</summary>
+    public ManualClock Clock { get; }
     public InMemoryConfirmationChallengeRepository Challenges { get; }
     public IPasskeyCredentialRepository Credentials { get; }
     public IPublicKeySetRegistrar Registrar { get; }

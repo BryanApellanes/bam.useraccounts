@@ -240,6 +240,35 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void TimeTheChallengeOnTheHostsClock()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("on a clock a day ahead, answers one challenge just inside its lifetime and another just past it", (pinned, reg) =>
+        {
+            ManualClock clock = new ManualClock();
+            clock.Advance(TimeSpan.FromDays(1));
+            PasskeyOptions options = Options();
+            InMemoryConfirmationChallengeRepository challenges = new InMemoryConfirmationChallengeRepository(InMemoryConfirmationChallengeRepository.DefaultCapacity, () => clock.GetUtcNow().UtcDateTime);
+            PinnedPasskeySignIn signIn = new PinnedPasskeySignIn(options, Pin(pinned), challenges, new InMemoryPasskeyCounterStore(), new DetachedSignatureVerifier(), clock);
+            PasskeyRequestOptions first = signIn.Begin();
+            PasskeyRequestOptions second = signIn.Begin();
+            clock.Advance(options.ChallengeLifetime - TimeSpan.FromSeconds(1));
+            PasskeySignInResult inTime = signIn.Complete(pinned.Assert(Decode(first.Challenge), ceremonyId: first.CeremonyId));
+            clock.Advance(TimeSpan.FromSeconds(2));
+            PasskeySignInResult late = signIn.Complete(pinned.Assert(Decode(second.Challenge), ceremonyId: second.CeremonyId));
+            return new PinnedClockOutcome(inTime.Success, inTime.Failure, late.Failure);
+        })
+        .TheTest
+        .ShouldPass<PinnedClockOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a response just inside the lifetime on the host's clock signs in ({outcome.InTimeFailure})", outcome.InTime);
+            because.ItsTrue($"one just past it is refused as expired ({outcome.Late})", outcome.Late == PasskeyVerificationFailure.ChallengeExpired);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseAnExpiredChallenge()
     {
         After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
@@ -354,6 +383,8 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
     private sealed record FileOutcome(bool Seven, long Read, PasskeyVerificationFailure ReplayedCounter, string[] Files, string[] Leftovers, PasskeyVerificationFailure Emptied, PasskeyVerificationFailure Corrupt);
 
     private sealed record WriteFailureOutcome(bool First, PasskeyVerificationFailure Unwritable, bool WhileHeldThrows, PasskeyVerificationFailure SignInWhileHeld, bool AfterRelease, long Stored, string[] Leftovers);
+
+    private sealed record PinnedClockOutcome(bool InTime, PasskeyVerificationFailure InTimeFailure, PasskeyVerificationFailure Late);
 
     private sealed record ExpiryOutcome(bool Signed, PasskeyVerificationFailure Expired, PasskeyVerificationFailure Retried);
 

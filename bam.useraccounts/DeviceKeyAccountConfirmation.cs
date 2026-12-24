@@ -28,18 +28,36 @@ public class DeviceKeyAccountConfirmation : IAccountConfirmation
     private readonly IProfileRepository _profileRepository;
     private readonly IChallengeSignatureVerifier _signatureVerifier;
     private readonly IConfirmationChallengeRepository _challengeRepository;
+    private readonly TimeProvider _clock;
 
+    /// <summary>Initializes the confirmation over its collaborators, on the system clock.</summary>
     public DeviceKeyAccountConfirmation(
         ICertificateManager certificateManager,
         IProfileRepository profileRepository,
         IChallengeSignatureVerifier signatureVerifier,
         IConfirmationChallengeRepository challengeRepository)
+        : this(certificateManager, profileRepository, signatureVerifier, challengeRepository, TimeProvider.System)
     {
+    }
+
+    /// <summary>Initializes the confirmation over its collaborators and the host's clock.</summary>
+    /// <param name="clock">The host's clock: it sets and checks the challenge's lifetime (bam.useraccounts#136).</param>
+    public DeviceKeyAccountConfirmation(
+        ICertificateManager certificateManager,
+        IProfileRepository profileRepository,
+        IChallengeSignatureVerifier signatureVerifier,
+        IConfirmationChallengeRepository challengeRepository,
+        TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        _clock = clock;
         _certificateManager = certificateManager;
         _profileRepository = profileRepository;
         _signatureVerifier = signatureVerifier;
         _challengeRepository = challengeRepository;
     }
+
+    private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
     public ConfirmationChallenge CreateChallenge(string personHandle)
     {
@@ -50,7 +68,7 @@ public class DeviceKeyAccountConfirmation : IAccountConfirmation
         {
             PersonHandle = personHandle,
             ChallengeBytes = challengeBytes,
-            ExpiresUtc = DateTime.UtcNow.AddMinutes(10)
+            ExpiresUtc = Now.AddMinutes(10)
         };
 
         _challengeRepository.Save(challenge);
@@ -71,7 +89,7 @@ public class DeviceKeyAccountConfirmation : IAccountConfirmation
             };
         }
 
-        if (DateTime.UtcNow > challenge.ExpiresUtc)
+        if (Now > challenge.ExpiresUtc)
         {
             return new ConfirmationResult
             {

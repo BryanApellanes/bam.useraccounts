@@ -15,6 +15,50 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     public PasskeyCeremonyShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
 
     [UnitTest]
+    public void TimeChallengesOnTheHostsClock()
+    {
+        When.A<PasskeyFixture>("moves the host's clock a day ahead of real time, then completes a sign-up and a sign-in just inside their lifetimes and another of each just past", () => new PasskeyFixture(), (fixture) =>
+        {
+            fixture.Clock.Advance(TimeSpan.FromDays(1));
+            TimeSpan justInside = fixture.Options.ChallengeLifetime - TimeSpan.FromSeconds(1);
+            TimeSpan justPast = fixture.Options.ChallengeLifetime + TimeSpan.FromSeconds(1);
+            SyntheticAuthenticator inside = new SyntheticAuthenticator();
+            SyntheticAuthenticator past = new SyntheticAuthenticator();
+
+            PasskeyCreationOptions insideCreation = fixture.Ceremony.BeginRegistration("ivy", "Ivy");
+            PasskeyCreationOptions pastCreation = fixture.Ceremony.BeginRegistration("pat", "Pat");
+            fixture.Clock.Advance(justInside);
+            PasskeyRegistrationResult signedUp = fixture.Ceremony.CompleteRegistration("ivy", inside.Register(Base64UrlEncoder.Default.Decode(insideCreation.Challenge)) with { CeremonyId = insideCreation.CeremonyId });
+            fixture.Clock.Advance(justPast - justInside);
+            PasskeyRegistrationResult lateSignUp = fixture.Ceremony.CompleteRegistration("pat", past.Register(Base64UrlEncoder.Default.Decode(pastCreation.Challenge)) with { CeremonyId = pastCreation.CeremonyId });
+
+            PasskeyRequestOptions insideRequest = fixture.Ceremony.BeginAssertion("ivy");
+            PasskeyRequestOptions pastRequest = fixture.Ceremony.BeginAssertion("ivy");
+            fixture.Clock.Advance(justInside);
+            inside.SignCount++;
+            DateTime signedInAt = fixture.Clock.GetUtcNow().UtcDateTime;
+            PasskeySignInResult signedIn = fixture.Ceremony.CompleteAssertion(inside.Assert(Base64UrlEncoder.Default.Decode(insideRequest.Challenge), ceremonyId: insideRequest.CeremonyId));
+            fixture.Clock.Advance(justPast - justInside);
+            inside.SignCount++;
+            PasskeySignInResult lateSignIn = fixture.Ceremony.CompleteAssertion(inside.Assert(Base64UrlEncoder.Default.Decode(pastRequest.Challenge), ceremonyId: pastRequest.CeremonyId));
+            DateTime lastUsed = fixture.Credentials.FindByCredentialId(inside.CredentialIdBase64Url)!.LastUsedUtc ?? DateTime.MinValue;
+            return new ClockOutcome(signedUp, lateSignUp, signedIn, lateSignIn, lastUsed, signedInAt);
+        })
+        .TheTest
+        .ShouldPass<ClockOutcome>((because, outcome) =>
+        {
+            // A ceremony on the system clock would stamp or check a day off the host's clock and get one of each pair wrong.
+            because.ItsTrue($"a sign-up just inside its lifetime on the host's clock completes ({outcome.SignedUp.Failure})", outcome.SignedUp.Success);
+            because.ItsTrue($"one just past it is refused as expired ({outcome.LateSignUp.Failure})", outcome.LateSignUp.Failure == PasskeyVerificationFailure.ChallengeExpired);
+            because.ItsTrue($"a sign-in just inside its lifetime completes ({outcome.SignedIn.Failure})", outcome.SignedIn.Success);
+            because.ItsTrue($"one just past it is refused as expired ({outcome.LateSignIn.Failure})", outcome.LateSignIn.Failure == PasskeyVerificationFailure.ChallengeExpired);
+            because.ItsTrue($"the passkey's last use is the host's clock at the sign-in that completed ({outcome.LastUsed:o}, clock {outcome.SignedInAt:o})", outcome.LastUsed == outcome.SignedInAt);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void IssueCreationOptions()
     {
         After.Setup(reg => reg.Set(new PasskeyFixture()))
@@ -187,12 +231,9 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             PasskeyRegistrationResult wrongChallenge = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = pending.CeremonyId });
             PasskeyRegistrationResult consumed = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = pending.CeremonyId });
 
-            PasskeyFixture expiring = new PasskeyFixture(new PasskeyOptions
-            {
-                RpId = "lumberjack.live", RpName = "Lumberjack", AllowedOrigins = new List<string> { "https://lumberjack.live" }, ChallengeLifetime = TimeSpan.FromMilliseconds(1)
-            });
+            PasskeyFixture expiring = new PasskeyFixture();
             PasskeyCreationOptions expiringCreation = expiring.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Jane Doe");
-            Thread.Sleep(30);
+            expiring.Clock.Advance(expiring.Options.ChallengeLifetime + TimeSpan.FromSeconds(1));
             PasskeyRegistrationResult expired = expiring.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(Base64UrlEncoder.Default.Decode(expiringCreation.Challenge)) with { CeremonyId = expiringCreation.CeremonyId });
 
             fixture.RegistrarThrows = new PublicKeySetConflictException(PasskeyFixture.Handle);
@@ -961,4 +1002,5 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     private sealed record AssertionFailureOutcome(PasskeyRequestOptions Discoverable, PasskeySignInResult Discovered, PasskeySignInResult NullResponse, PasskeySignInResult UnknownCeremony,
         PasskeySignInResult UnknownCredential, PasskeySignInResult Regressed, bool Flagged, PasskeySignInResult Tampered, long SignCountAfterTamper);
     private sealed record RequestOutcome(ConfirmationChallenge Challenge, PasskeyRequestOptions Request, SyntheticAuthenticator Authenticator);
+    private sealed record ClockOutcome(PasskeyRegistrationResult SignedUp, PasskeyRegistrationResult LateSignUp, PasskeySignInResult SignedIn, PasskeySignInResult LateSignIn, DateTime LastUsed, DateTime SignedInAt);
 }

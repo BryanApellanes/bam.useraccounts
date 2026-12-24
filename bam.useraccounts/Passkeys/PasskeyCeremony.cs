@@ -71,8 +71,9 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     private readonly PasskeyRegistrationVerifier _registrationVerifier;
     private readonly PasskeyAssertionVerifier _assertionVerifier;
     private readonly IPublicKeySetRegistrar _registrar;
+    private readonly TimeProvider _clock;
 
-    /// <summary>Initializes the ceremony over its custody and verification collaborators.</summary>
+    /// <summary>Initializes the ceremony over its custody and verification collaborators, on the system clock.</summary>
     public PasskeyCeremony(
         PasskeyOptions options,
         IConfirmationChallengeRepository challenges,
@@ -80,7 +81,23 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         PasskeyRegistrationVerifier registrationVerifier,
         PasskeyAssertionVerifier assertionVerifier,
         IPublicKeySetRegistrar registrar)
+        : this(options, challenges, credentials, registrationVerifier, assertionVerifier, registrar, TimeProvider.System)
     {
+    }
+
+    /// <summary>Initializes the ceremony over its custody and verification collaborators and the host's clock.</summary>
+    /// <param name="clock">The host's clock: it sets and checks challenge lifetimes and stamps credential use (bam.useraccounts#136).</param>
+    public PasskeyCeremony(
+        PasskeyOptions options,
+        IConfirmationChallengeRepository challenges,
+        IPasskeyCredentialRepository credentials,
+        PasskeyRegistrationVerifier registrationVerifier,
+        PasskeyAssertionVerifier assertionVerifier,
+        IPublicKeySetRegistrar registrar,
+        TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        _clock = clock;
         _options = options;
         _challenges = challenges;
         _credentials = credentials;
@@ -88,6 +105,8 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         _assertionVerifier = assertionVerifier;
         _registrar = registrar;
     }
+
+    private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
     /// <inheritdoc />
     public PasskeyCreationOptions BeginRegistration(string personHandle, string displayName)
@@ -121,7 +140,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     {
         byte[] challenge = RandomBytes(32);
         string ceremonyId = Base64UrlEncoder.Default.Encode(RandomBytes(16));
-        DateTime expiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime);
+        DateTime expiresUtc = Now.Add(_options.ChallengeLifetime);
         _challenges.Save(new ConfirmationChallenge { PersonHandle = AssertionPrefix + ceremonyId, ChallengeBytes = challenge, ExpiresUtc = expiresUtc });
         // The handle binding row is always written (WebAuthn 7.2 step 6): a marker byte, then the
         // handle's UTF-8 bytes for a handle-scoped ceremony.  Completion refuses a credential
@@ -155,7 +174,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         {
             return SignInFailed(response.Id, PasskeyVerificationFailure.NoPendingChallenge, "the ceremony's handle binding is missing.");
         }
-        if (DateTime.UtcNow > challenge.ExpiresUtc)
+        if (Now > challenge.ExpiresUtc)
         {
             return SignInFailed(response.Id, PasskeyVerificationFailure.ChallengeExpired, "the assertion challenge has expired.");
         }
@@ -200,7 +219,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
             }
             return SignInFailed(credential.CredentialId, verification.Failure, verification.Detail);
         }
-        _credentials.RecordUse(credential.CredentialId, verification.AuthenticatorData.SignCount, DateTime.UtcNow, verification.AuthenticatorData.Flags.HasFlag(AuthenticatorFlags.BackedUp));
+        _credentials.RecordUse(credential.CredentialId, verification.AuthenticatorData.SignCount, Now, verification.AuthenticatorData.Flags.HasFlag(AuthenticatorFlags.BackedUp));
         return new PasskeySignInResult
         {
             Success = true,
@@ -222,7 +241,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
             : RandomBytes(32);
         byte[] challenge = RandomBytes(32);
         string ceremonyId = Base64UrlEncoder.Default.Encode(RandomBytes(16));
-        DateTime expiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime);
+        DateTime expiresUtc = Now.Add(_options.ChallengeLifetime);
         // Sign-up and additional registration keep separate rows, and every ceremony its own: the key
         // carries the ceremony id and the handle, so no begin (anonymous or not) for a handle replaces the
         // pending ceremony of anyone already registering it (bam.useraccounts#23).
@@ -277,7 +296,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         {
             return RegistrationFailed(personHandle, PasskeyVerificationFailure.NoPendingChallenge, "no registration is pending for the ceremony and handle.");
         }
-        if (DateTime.UtcNow > challenge.ExpiresUtc)
+        if (Now > challenge.ExpiresUtc)
         {
             return RegistrationFailed(personHandle, PasskeyVerificationFailure.ChallengeExpired, "the registration challenge has expired.");
         }
@@ -467,7 +486,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     /// </summary>
     private void SettleStalePending(string personHandle, string credentialId)
     {
-        DateTime cutoff = DateTime.UtcNow.Subtract(PendingCredentialGrace);
+        DateTime cutoff = Now.Subtract(PendingCredentialGrace);
         List<PasskeyCredentialData> candidates = _credentials.FindByHandle(personHandle).ToList();
         PasskeyCredentialData? sameId = _credentials.FindByCredentialId(credentialId);
         if (sameId is not null && !candidates.Any(row => string.Equals(row.CredentialId, sameId.CredentialId, StringComparison.Ordinal)))
@@ -531,7 +550,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         return true;
     }
 
-    private static PasskeyCredentialData BuildCredential(string personHandle, ParsedPasskeyCredential credential, string pem, string userHandle, bool isRegisteredKeySet)
+    private PasskeyCredentialData BuildCredential(string personHandle, ParsedPasskeyCredential credential, string pem, string userHandle, bool isRegisteredKeySet)
     {
         return new PasskeyCredentialData
         {
@@ -545,7 +564,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
             Transports = string.Join(",", credential.Transports),
             BackupEligible = credential.Flags.HasFlag(AuthenticatorFlags.BackupEligible),
             BackedUp = credential.Flags.HasFlag(AuthenticatorFlags.BackedUp),
-            CreatedUtc = DateTime.UtcNow,
+            CreatedUtc = Now,
             IsRegisteredKeySet = isRegisteredKeySet
         };
     }

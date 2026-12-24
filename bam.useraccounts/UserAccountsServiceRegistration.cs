@@ -1,5 +1,7 @@
 using Bam.DependencyInjection;
 using Bam.Encryption;
+using Bam.Protocol;
+using Bam.Protocol.Data;
 
 namespace Bam.UserAccounts;
 
@@ -32,8 +34,9 @@ public static class UserAccountsServiceRegistration
 
         registry
             .For<IChallengeSignatureVerifier>().UseSingleton<RsaChallengeSignatureVerifier>()
-            .For<IConfirmationChallengeRepository>().UseSingleton<PersistedConfirmationChallengeRepository>()
-            .For<IAccountConfirmation>().Use<DeviceKeyAccountConfirmation>();
+            .For<IConfirmationChallengeRepository>().Use<PersistedConfirmationChallengeRepository>(RegistryClock.SingleChallengeRepository())
+            .For<IAccountConfirmation>().Use<DeviceKeyAccountConfirmation>(reg => new DeviceKeyAccountConfirmation(
+                reg.Get<ICertificateManager>(), reg.Get<IProfileRepository>(), reg.Get<IChallengeSignatureVerifier>(), reg.Get<IConfirmationChallengeRepository>(), RegistryClock.From(reg)));
 
         return registry;
     }
