@@ -38,7 +38,10 @@ public sealed class OidcRequestLimits : IDisposable
         return !_limits.Enabled || Acquire(_byAddress, ClientAddressPartition.For(context.Connection.RemoteIpAddress));
     }
 
-    /// <summary>Counts a code issued to a person.</summary>
+    /// <summary>
+    /// Counts an authorize attempt that would issue a person a code.  It is spent before the code store
+    /// is asked, so an attempt refused there still counts: it limits attempts, not codes issued.
+    /// </summary>
     /// <param name="handle">The person's handle.</param>
     /// <returns>Whether it's within the limit.</returns>
     public bool TryPerson(string handle)

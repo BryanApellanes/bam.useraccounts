@@ -89,8 +89,8 @@ public sealed class AccountRateLimitOptions
     public int OidcPermitLimit { get; set; } = 60;
 
     /// <summary>
-    /// OpenID authorization codes one signed-in person may be issued per window (bam.useraccounts#111, the #129
-    /// review).  Defaults to 30.  Redeemed codes are remembered to catch reuse, so this, not
+    /// OpenID authorization attempts that would issue one signed-in person a code, per window
+    /// (bam.useraccounts#111, the #129 review); an attempt the code store refuses still counts.  Defaults to 30.  Redeemed codes are remembered to catch reuse, so this, not
     /// <c>MaxLiveCodesPerPerson</c>, bounds a person who redeems every code.
     /// </summary>
     public int OidcAuthorizePermitLimitPerPerson { get; set; } = 30;
