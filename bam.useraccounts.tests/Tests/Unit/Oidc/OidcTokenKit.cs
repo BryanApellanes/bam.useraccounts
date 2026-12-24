@@ -4,6 +4,7 @@ using Bam.Encryption;
 using Bam.Protocol;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
+using Bam.Protocol.Profile;
 using Bam.UserAccounts.Oidc;
 using Bam.UserAccounts.Passkeys;
 
@@ -216,7 +217,7 @@ internal sealed class KitKeySetResolver : IPublicKeySetResolver
 
     public PublicKeySetData? ResolveByKeyMaterial(string publicKeyPem) => null;
 
-    public IReadOnlyList<PublicKeySetData> FindKeyMaterialClaims(PublicKeySetData candidate) => Array.Empty<PublicKeySetData>();
+    public IEnumerable<PublicKeySetData> FindKeyMaterialClaims(PublicKeySetData candidate) => Array.Empty<PublicKeySetData>();
 }
 
 internal sealed class KitPeople : IOidcPersonClaims
