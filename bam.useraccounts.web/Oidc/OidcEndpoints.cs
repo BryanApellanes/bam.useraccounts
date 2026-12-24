@@ -31,6 +31,8 @@ public static class OidcEndpoints
         routes.MapGet(OidcRoutes.Jwks, Jwks).WithMetadata(new AnonymousAccessAttribute());
         routes.MapGet(OidcRoutes.Authorize, AuthorizeAsync).WithMetadata(new AnonymousAccessAttribute());
         routes.MapPost(OidcRoutes.ConsentDecision, OidcConsentEndpoint.DecideAsync).WithMetadata(new AnonymousAccessAttribute());
+        routes.MapPost(OidcRoutes.Token, OidcTokenEndpoints.TokenAsync).WithMetadata(new AnonymousAccessAttribute());
+        routes.MapMethods(OidcRoutes.UserInfo, new[] { HttpMethods.Get, HttpMethods.Post }, OidcTokenEndpoints.UserInfoAsync).WithMetadata(new AnonymousAccessAttribute());
         return routes;
     }
 
@@ -60,7 +62,7 @@ public static class OidcEndpoints
 
     // GET /oauth/authorize (bam.useraccounts#110): validate, make sure the person is signed in
     // with a passkey, ask the consent decision, then send a single-use code back to the client.
-    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options, FreshSignInTickets fresh, TimeProvider clock)
+    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options, FreshSignInTickets fresh, TimeProvider clock, OidcRequestLimits limits)
     {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -122,6 +124,12 @@ public static class OidcEndpoints
             // Ask on the consent page (bam.sites#193), carrying the query unchanged, fresh_signin
             // included, so approving comes straight back here.
             return Results.Redirect(OidcRoutes.Consent + context.Request.QueryString.Value);
+        }
+        if (!limits.TryPerson(handle!))
+        {
+            // Redeemed codes are remembered to catch reuse, so a person looping authorize and token is bounded here (bam.useraccounts#129 review).
+            Log.Warn("OpenID authorization for {0} refused: over the per-person code limit", handle!);
+            return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.TemporarilyUnavailable), ("error_description", "Too many sign-ins for this person; wait a minute."));
         }
         string? code = await codes.IssueAsync(new AuthorizationCodeContext
         {
