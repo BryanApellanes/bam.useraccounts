@@ -123,6 +123,8 @@ public sealed class OidcTokenIssuer
         if (wantsEmail && !string.IsNullOrEmpty(person?.Email))
         {
             claims["email"] = person.Email;
+            // Nothing verifies an account's email yet, so say so: an RP must not link accounts by it (OIDC Core §5.1; #148 review).
+            claims["email_verified"] = false;
         }
 
         return _keys.Sign("JWT", claims);

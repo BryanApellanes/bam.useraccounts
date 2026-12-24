@@ -1,0 +1,382 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using Bam.DependencyInjection;
+using Bam.Encryption;
+using Bam.Protocol;
+using Bam.Protocol.Data.Profile;
+using Bam.Protocol.Profile;
+using Bam.Test;
+using Bam.UserAccounts.Oidc;
+using Bam.UserAccounts.Tests.TestClasses;
+using Bam.UserAccounts.Web.Oidc;
+using Bam.UserAccounts.Web.Tests.TestClasses;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Primitives;
+using Newtonsoft.Json.Linq;
+using NSubstitute;
+
+namespace Bam.UserAccounts.Web.Tests.Unit;
+
+/// <summary>The token and userinfo routes over HTTP (bam.useraccounts#111).</summary>
+[UnitTestMenu("OIDC token endpoints Should", Selector = "oidct")]
+public class OidcTokenEndpointsShould : UnitTestMenuContainer
+{
+    private const string Issuer = "https://test.whoiam.is";
+    private const string Redirect = "https://test.bamapps.net/samples/oidc/callback";
+    private const string Resource = "https://test.whoiam.is/oauth/userinfo";
+    private const string McpResource = "https://test.bambot.net/mcp";
+    private const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    private const string Verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    private const string TokenUrl = Issuer + "/oauth/token";
+
+    public OidcTokenEndpointsShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
+
+    [UnitTest]
+    public void IssueTokensAndAnswerUserInfoForADpopBoundCode()
+    {
+        When.A<string>("signs up, authorizes with a dpop_jkt, redeems the code, then reads userinfo with GET and POST", () => "alice", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = OidcHost();
+            // Stubbed after sign-up: a profile found for the handle beforehand would make sign-up see it as taken.
+            string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
+            host.Fixture.Profiles.FindProfileByHandle(handle).Returns(new ProfileData { Name = "Alice A" });
+            host.Fixture.Profiles.FindPersonByHandle(handle).Returns(new PersonData { Handle = handle, Email = "alice@example.test" });
+            string code = CodeFor(host, cookie, key, "openid profile");
+            AccountReply token = host.Send(TokenRequest(Form(code), Proof(key, "POST", TokenUrl)));
+            string accessToken = token.Status == HttpStatusCode.OK ? JObject.Parse(token.Body)["access_token"]!.ToString() : string.Empty;
+            AccountReply get = host.Send(UserInfo(HttpMethod.Get, accessToken, Proof(key, "GET", Resource, accessToken)));
+            AccountReply post = host.Send(UserInfo(HttpMethod.Post, accessToken, Proof(key, "POST", Resource, accessToken)));
+            string withEmail = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid email")), Proof(key, "POST", TokenUrl))).Body)["access_token"]!.ToString();
+            AccountReply email = host.Send(UserInfo(HttpMethod.Get, withEmail, Proof(key, "GET", Resource, withEmail)));
+            return new FlowOutcome(token, get, post, email);
+        })
+        .TheTest
+        .ShouldPass<FlowOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the token endpoint answers 200 ({outcome.Token.Status} {outcome.Token.Body})", outcome.Token.Status == HttpStatusCode.OK);
+            JObject body = JObject.Parse(outcome.Token.Body);
+            because.ItsTrue($"with a DPoP access token, an ID token, the lifetime and the scope ({outcome.Token.Body})",
+                body["token_type"]?.ToString() == "DPoP" && body["access_token"] is not null && body["id_token"] is not null
+                && body["expires_in"]?.ToObject<int>() == 600 && body["scope"]?.ToString() == "openid profile");
+            because.ItsTrue($"and isn't cached ({outcome.Token.CacheControl} {outcome.Token.Pragma})", outcome.Token.CacheControl == "no-store" && outcome.Token.Pragma == "no-cache");
+            because.ItsTrue($"userinfo by GET answers 200 ({outcome.Get.Status} {outcome.Get.Body})", outcome.Get.Status == HttpStatusCode.OK);
+            JObject claims = JObject.Parse(outcome.Get.Status == HttpStatusCode.OK ? outcome.Get.Body : "{}");
+            because.ItsTrue($"with sub and, for profile, the name ({outcome.Get.Body})", claims["sub"]?.ToString() == "alice" && claims["name"]?.ToString() == "Alice A");
+            because.ItsTrue("but not the email, which wasn't asked for", claims["email"] is null);
+            because.ItsTrue($"and by POST too ({outcome.Post.Status})", outcome.Post.Status == HttpStatusCode.OK && outcome.Post.CacheControl == "no-store");
+            JObject email = JObject.Parse(outcome.Email.Status == HttpStatusCode.OK ? outcome.Email.Body : "{}");
+            because.ItsTrue($"with the email scope it gives the email, marked unverified, and no name ({outcome.Email.Body})",
+                email["email"]?.ToString() == "alice@example.test" && email["email_verified"]?.Type == JTokenType.Boolean && (bool?)email["email_verified"] == false && email["name"] is null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseMalformedTokenRequests()
+    {
+        When.A<string>("sends the token endpoint JSON, a repeated parameter, no proof, two proofs, and a code twice", () => "bob", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = OidcHost();
+            string cookie = host.SignUp(handle, "Bob", new SyntheticAuthenticator()).SessionCookie!;
+            Dictionary<string, AccountReply> replies = new Dictionary<string, AccountReply>();
+            HttpRequestMessage json = new HttpRequestMessage(HttpMethod.Post, OidcRoutes.Token) { Content = new StringContent("{\"grant_type\":\"authorization_code\"}", Encoding.UTF8, "application/json") };
+            json.Headers.Add("DPoP", Proof(key, "POST", TokenUrl));
+            replies["json"] = host.Send(json);
+            List<KeyValuePair<string, string>> repeated = Form(CodeFor(host, cookie, key, "openid"));
+            repeated.Add(new KeyValuePair<string, string>("client_id", "sample"));
+            replies["repeated"] = host.Send(TokenRequest(repeated, Proof(key, "POST", TokenUrl)));
+            replies["noProof"] = host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid")), null));
+            HttpRequestMessage twice = TokenRequest(Form(CodeFor(host, cookie, key, "openid")), Proof(key, "POST", TokenUrl));
+            twice.Headers.Add("DPoP", Proof(key, "POST", TokenUrl));
+            replies["twoProofs"] = host.Send(twice);
+            replies["wrongHtu"] = host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid")), Proof(key, "POST", "https://elsewhere.test/oauth/token")));
+            string code = CodeFor(host, cookie, key, "openid");
+            replies["first"] = host.Send(TokenRequest(Form(code), Proof(key, "POST", TokenUrl)));
+            replies["again"] = host.Send(TokenRequest(Form(code), Proof(key, "POST", TokenUrl)));
+            return replies;
+        })
+        .TheTest
+        .ShouldPass<Dictionary<string, AccountReply>>((because, replies) =>
+        {
+            because.ItsTrue($"a JSON body is invalid_request ({Answer(replies["json"])})", Answer(replies["json"]) == "400 invalid_request");
+            because.ItsTrue($"a repeated parameter is invalid_request ({Answer(replies["repeated"])})", Answer(replies["repeated"]) == "400 invalid_request");
+            because.ItsTrue($"no proof is invalid_dpop_proof ({Answer(replies["noProof"])})", Answer(replies["noProof"]) == "400 invalid_dpop_proof");
+            because.ItsTrue($"two proofs are invalid_dpop_proof ({Answer(replies["twoProofs"])})", Answer(replies["twoProofs"]) == "400 invalid_dpop_proof");
+            because.ItsTrue($"a proof for another URL is invalid_dpop_proof ({Answer(replies["wrongHtu"])})", Answer(replies["wrongHtu"]) == "400 invalid_dpop_proof");
+            because.ItsTrue($"a code works once ({replies["first"].Status})", replies["first"].Status == HttpStatusCode.OK);
+            because.ItsTrue($"and the second time is invalid_grant ({Answer(replies["again"])})", Answer(replies["again"]) == "400 invalid_grant");
+            because.ItsTrue("every refusal is uncached", replies.Values.All(reply => reply.CacheControl == "no-store"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseUserInfoWithoutAValidBoundToken()
+    {
+        When.A<string>("calls userinfo with no token, the Bearer scheme, an ID token, no proof, a proof from another key, a proof without ath, a token lacking openid, a token for another resource, and a token whose grant was revoked", () => "carol", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using ECDsa other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = OidcHost();
+            string cookie = host.SignUp(handle, "Carol", new SyntheticAuthenticator()).SessionCookie!;
+            JObject tokens = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid")), Proof(key, "POST", TokenUrl))).Body);
+            string access = tokens["access_token"]!.ToString();
+            string id = tokens["id_token"]!.ToString();
+            JObject noOpenId = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "profile")), Proof(key, "POST", TokenUrl))).Body);
+            string narrow = noOpenId["access_token"]!.ToString();
+            JObject forMcp = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid mcp:read", McpResource)), Proof(key, "POST", TokenUrl))).Body);
+            string mcp = forMcp["access_token"]!.ToString();
+            string reused = CodeFor(host, cookie, key, "openid");
+            string revoked = JObject.Parse(host.Send(TokenRequest(Form(reused), Proof(key, "POST", TokenUrl))).Body)["access_token"]!.ToString();
+            AccountReply beforeRevoke = host.Send(UserInfo(HttpMethod.Get, revoked, Proof(key, "GET", Resource, revoked)));
+            host.Send(TokenRequest(Form(reused), Proof(key, "POST", TokenUrl)));
+            Dictionary<string, AccountReply> replies = new Dictionary<string, AccountReply>
+            {
+                ["none"] = host.Send(new HttpRequestMessage(HttpMethod.Get, OidcRoutes.UserInfo)),
+                ["bearer"] = host.Send(UserInfo(HttpMethod.Get, access, Proof(key, "GET", Resource, access), scheme: "Bearer")),
+                ["idToken"] = host.Send(UserInfo(HttpMethod.Get, id, Proof(key, "GET", Resource, id))),
+                ["noProof"] = host.Send(UserInfo(HttpMethod.Get, access, null)),
+                ["otherKey"] = host.Send(UserInfo(HttpMethod.Get, access, Proof(other, "GET", Resource, access))),
+                ["noAth"] = host.Send(UserInfo(HttpMethod.Get, access, Proof(key, "GET", Resource))),
+                ["noOpenId"] = host.Send(UserInfo(HttpMethod.Get, narrow, Proof(key, "GET", Resource, narrow))),
+                ["otherResource"] = host.Send(UserInfo(HttpMethod.Get, mcp, Proof(key, "GET", Resource, mcp))),
+                ["beforeRevoke"] = beforeRevoke,
+                ["revoked"] = host.Send(UserInfo(HttpMethod.Get, revoked, Proof(key, "GET", Resource, revoked))),
+            };
+            return replies;
+        })
+        .TheTest
+        .ShouldPass<Dictionary<string, AccountReply>>((because, replies) =>
+        {
+            because.ItsTrue($"no token is 401 with a DPoP challenge ({replies["none"].Status} {replies["none"].WwwAuthenticate})",
+                replies["none"].Status == HttpStatusCode.Unauthorized && replies["none"].WwwAuthenticate?.StartsWith("DPoP", StringComparison.Ordinal) == true);
+            because.ItsTrue($"a token works before its code is reused ({replies["beforeRevoke"].Status})", replies["beforeRevoke"].Status == HttpStatusCode.OK);
+            foreach (string name in new[] { "bearer", "idToken", "otherKey", "otherResource", "revoked" })
+            {
+                because.ItsTrue($"{name} is 401 invalid_token ({replies[name].Status} {replies[name].WwwAuthenticate})",
+                    replies[name].Status == HttpStatusCode.Unauthorized && replies[name].WwwAuthenticate?.Contains("error=\"invalid_token\"", StringComparison.Ordinal) == true);
+            }
+
+            foreach (string name in new[] { "noProof", "noAth" })
+            {
+                because.ItsTrue($"{name} is 401 invalid_dpop_proof ({replies[name].Status} {replies[name].WwwAuthenticate})",
+                    replies[name].Status == HttpStatusCode.Unauthorized && replies[name].WwwAuthenticate?.Contains("error=\"invalid_dpop_proof\"", StringComparison.Ordinal) == true);
+            }
+
+            because.ItsTrue($"a token without openid is 403 insufficient_scope ({replies["noOpenId"].Status} {replies["noOpenId"].WwwAuthenticate})",
+                replies["noOpenId"].Status == HttpStatusCode.Forbidden && replies["noOpenId"].WwwAuthenticate?.Contains("insufficient_scope", StringComparison.Ordinal) == true);
+            because.ItsTrue("no refusal carries claims", replies.Where(pair => pair.Key != "beforeRevoke").All(pair => !pair.Value.Body.Contains("\"sub\"", StringComparison.Ordinal)));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void LimitTokenRequestsPerAddressAndCodesPerPerson()
+    {
+        When.A<string>("sets the OpenID limits to 2 per address and 1 code per person, then goes over each", () => "dave", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = OidcHost(site =>
+            {
+                site.RateLimits.OidcPermitLimit = 2;
+                site.RateLimits.OidcAuthorizePermitLimitPerPerson = 1;
+            });
+            string cookie = host.SignUp(handle, "Dave", new SyntheticAuthenticator()).SessionCookie!;
+            string? code = Code(host.Get(Authorize(key), cookie).Location);
+            AccountReply secondAuthorize = host.Get(Authorize(key), cookie);
+            List<AccountReply> token = new List<AccountReply>();
+            for (int i = 0; i < 3; i++)
+            {
+                token.Add(host.Send(TokenRequest(Form(code ?? "none"), Proof(key, "POST", TokenUrl))));
+            }
+
+            return new LimitOutcome(code, Params(secondAuthorize.Location), token);
+        })
+        .TheTest
+        .ShouldPass<LimitOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the first authorization gets a code", outcome.FirstCode is not null);
+            because.ItsTrue($"the second goes back with temporarily_unavailable and no code ({string.Join("&", outcome.Second.Select(pair => pair.Key + "=" + pair.Value))})",
+                outcome.Second.TryGetValue("error", out StringValues error) && error == "temporarily_unavailable" && !outcome.Second.ContainsKey("code"));
+            because.ItsTrue($"two token requests are answered ({outcome.Token[0].Status} {outcome.Token[1].Status})",
+                outcome.Token[0].Status == HttpStatusCode.OK && outcome.Token[1].Status == HttpStatusCode.BadRequest);
+            because.ItsTrue($"the third is 429 with Retry-After ({Answer(outcome.Token[2])} {outcome.Token[2].RetryAfter})",
+                Answer(outcome.Token[2]) == "429 invalid_request" && outcome.Token[2].RetryAfter == "60");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void PartitionClientAddressesSoIpv6CantRotate()
+    {
+        When.A<string>("partitions IPv4, IPv4-mapped IPv6, IPv6 in one /64 and in another, and no address (#148 review)", () => "addresses", (_) => new Dictionary<string, string>
+        {
+            ["v4"] = ClientAddressPartition.For(IPAddress.Parse("203.0.113.7")),
+            ["mapped"] = ClientAddressPartition.For(IPAddress.Parse("::ffff:203.0.113.7")),
+            ["a"] = ClientAddressPartition.For(IPAddress.Parse("2001:db8:1:2::1")),
+            ["b"] = ClientAddressPartition.For(IPAddress.Parse("2001:db8:1:2:ffff:abcd:1234:5678")),
+            ["other"] = ClientAddressPartition.For(IPAddress.Parse("2001:db8:1:3::1")),
+            ["none"] = ClientAddressPartition.For(null),
+        })
+        .TheTest
+        .ShouldPass<Dictionary<string, string>>((because, keys) =>
+        {
+            because.ItsTrue($"IPv4 is itself ({keys["v4"]})", keys["v4"] == "203.0.113.7");
+            because.ItsTrue($"IPv4-mapped IPv6 is the IPv4 address ({keys["mapped"]})", keys["mapped"] == keys["v4"]);
+            because.ItsTrue($"two addresses in one /64 share a partition ({keys["a"]} {keys["b"]})", keys["a"] == keys["b"] && keys["a"] == "2001:db8:1:2::/64");
+            because.ItsTrue($"another /64 is its own ({keys["other"]})", keys["other"] != keys["a"]);
+            because.ItsTrue($"no address is 'unknown' ({keys["none"]})", keys["none"] == "unknown");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void AdvertiseTheUserInfoEndpoint()
+    {
+        When.A<string>("reads the discovery document", () => "/.well-known/openid-configuration", (path) =>
+        {
+            using AccountHost host = OidcHost();
+            return host.Get(path);
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, reply) =>
+        {
+            JObject document = JObject.Parse(reply.Body);
+            because.ItsTrue($"it names the userinfo endpoint ({document["userinfo_endpoint"]})", document["userinfo_endpoint"]?.ToString() == Resource);
+            because.ItsTrue($"and the token endpoint ({document["token_endpoint"]})", document["token_endpoint"]?.ToString() == TokenUrl);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static string CodeFor(AccountHost host, string cookie, ECDsa key, string scope, string resource = Resource)
+    {
+        AccountReply reply = host.Get(Authorize(key, scope, resource), cookie);
+        return Code(reply.Location) ?? throw new InvalidOperationException($"no code: {reply.Status} {reply.Location}");
+    }
+
+    private static string? Code(string? location) => Params(location).TryGetValue("code", out StringValues code) ? code.ToString() : null;
+
+    private static string Authorize(ECDsa key, string scope = "openid profile", string resource = Resource)
+    {
+        return OidcRoutes.Authorize + "?client_id=sample&redirect_uri=" + Uri.EscapeDataString(Redirect) + "&response_type=code&scope=" + Uri.EscapeDataString(scope) + "&state=s-1&nonce=n-1"
+            + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(resource) + "&dpop_jkt=" + Jkt(key);
+    }
+
+    private static List<KeyValuePair<string, string>> Form(string code) => new List<KeyValuePair<string, string>>
+    {
+        new KeyValuePair<string, string>("grant_type", "authorization_code"),
+        new KeyValuePair<string, string>("code", code),
+        new KeyValuePair<string, string>("redirect_uri", Redirect),
+        new KeyValuePair<string, string>("code_verifier", Verifier),
+        new KeyValuePair<string, string>("client_id", "sample"),
+    };
+
+    private static HttpRequestMessage TokenRequest(List<KeyValuePair<string, string>> form, string? proof)
+    {
+        HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, OidcRoutes.Token) { Content = new FormUrlEncodedContent(form) };
+        if (proof is not null)
+        {
+            request.Headers.Add("DPoP", proof);
+        }
+
+        return request;
+    }
+
+    private static HttpRequestMessage UserInfo(HttpMethod method, string accessToken, string? proof, string scheme = "DPoP")
+    {
+        HttpRequestMessage request = new HttpRequestMessage(method, OidcRoutes.UserInfo);
+        request.Headers.TryAddWithoutValidation("Authorization", scheme + " " + accessToken);
+        if (proof is not null)
+        {
+            request.Headers.Add("DPoP", proof);
+        }
+
+        return request;
+    }
+
+    private static string Jkt(ECDsa key) => Jwk.FromPem(key.ExportSubjectPublicKeyInfoPem()).Thumbprint();
+
+    private static string Proof(ECDsa key, string method, string htu, string? accessToken = null)
+    {
+        Dictionary<string, object> jwk = new Dictionary<string, object>();
+        foreach (KeyValuePair<string, string> member in Jwk.FromPem(key.ExportSubjectPublicKeyInfoPem()).ToMembers())
+        {
+            jwk[member.Key] = member.Value;
+        }
+
+        Dictionary<string, object> claims = new Dictionary<string, object>
+        {
+            ["htm"] = method,
+            ["htu"] = htu,
+            ["iat"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["jti"] = Guid.NewGuid().ToString("N"),
+        };
+        if (accessToken is not null)
+        {
+            claims["ath"] = Base64UrlTextEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(accessToken)));
+        }
+
+        Dictionary<string, object> header = new Dictionary<string, object> { ["typ"] = DpopProofVerifier.ProofType, ["alg"] = Es256CompactJws.Algorithm, ["jwk"] = jwk };
+        return Es256CompactJws.Sign(header, claims, key.ExportPkcs8PrivateKeyPem().PemToKey());
+    }
+
+    private static string Answer(AccountReply reply)
+    {
+        string error = reply.MediaType == "application/json" ? JObject.Parse(reply.Body)["error"]?.ToString() ?? "-" : "-";
+        return $"{(int)reply.Status} {error}";
+    }
+
+    private static Dictionary<string, StringValues> Params(string? location)
+    {
+        if (location is null || !location.Contains('?'))
+        {
+            return new Dictionary<string, StringValues>();
+        }
+
+        return QueryHelpers.ParseQuery(location.Substring(location.IndexOf('?'))).ToDictionary(pair => pair.Key, pair => pair.Value);
+    }
+
+    private static AccountHost OidcHost(Action<AccountSiteOptions>? configure = null)
+    {
+        INamedKeyStorage storage = new MemoryNamedKeyStorage();
+        OidcIssuerOptions options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            CreateSigningKeyIfMissing = true,
+            Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } },
+            Resources = new[]
+            {
+                new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" },
+                new ProtectedResourceRecord { Resource = McpResource, Name = "bambot MCP", Scopes = new Dictionary<string, BamAccess> { ["mcp:read"] = BamAccess.Read } }
+            }
+        };
+        return new AccountHost(
+            configure: configure,
+            bind: registry => registry.For<INamedKeyStorage>().UseSingleton(storage),
+            services: (services, registry) =>
+            {
+                services.AddOidcProvider(registry, options);
+                services.AddSingleton<IConsentDecision>(new ApproveAll());
+            },
+            routes: app => app.MapOidc());
+    }
+
+    private sealed class ApproveAll : IConsentDecision
+    {
+        public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
+    }
+
+    private sealed record FlowOutcome(AccountReply Token, AccountReply Get, AccountReply Post, AccountReply Email);
+
+    private sealed record LimitOutcome(string? FirstCode, Dictionary<string, StringValues> Second, List<AccountReply> Token);
+}

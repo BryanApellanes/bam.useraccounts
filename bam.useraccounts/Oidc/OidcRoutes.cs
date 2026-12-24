@@ -27,4 +27,7 @@ public static class OidcRoutes
 
     /// <summary>The token endpoint (bam.useraccounts#111).</summary>
     public const string Token = "/oauth/token";
+
+    /// <summary>The userinfo endpoint (bam.useraccounts#111).</summary>
+    public const string UserInfo = "/oauth/userinfo";
 }

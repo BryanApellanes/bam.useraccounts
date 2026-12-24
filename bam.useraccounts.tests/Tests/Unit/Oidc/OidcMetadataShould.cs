@@ -215,8 +215,9 @@ public class OidcMetadataShould : UnitTestMenuContainer
             because.ItsTrue("subjects are public and the iss response parameter is promised",
                 Only(json, "subject_types_supported", "public") && (bool?)json["authorization_response_iss_parameter_supported"] == true);
             because.ItsTrue("openid is a supported scope", json["scopes_supported"]!.Values<string>().Contains("openid"));
+            because.ItsTrue($"userinfo is advertised under the issuer ({json["userinfo_endpoint"]})", (string?)json["userinfo_endpoint"] == Issuer + OidcRoutes.UserInfo);
             because.ItsTrue("endpoints not served yet are not advertised",
-                json["userinfo_endpoint"] is null && json["registration_endpoint"] is null && json["introspection_endpoint"] is null && json["revocation_endpoint"] is null);
+                json["registration_endpoint"] is null && json["introspection_endpoint"] is null && json["revocation_endpoint"] is null);
         })
         .SoBeHappy()
         .UnlessItFailed();

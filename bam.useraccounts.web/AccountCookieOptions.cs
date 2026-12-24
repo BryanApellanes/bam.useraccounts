@@ -82,6 +82,19 @@ public sealed class AccountRateLimitOptions
     /// </summary>
     public int DeviceClaimPermitLimit { get; set; } = 30;
 
+    /// <summary>
+    /// OpenID token and userinfo requests allowed per client address per window (bam.useraccounts#111).  Defaults to
+    /// 60.  Counted before any proof is verified, so making DPoP keys isn't free.
+    /// </summary>
+    public int OidcPermitLimit { get; set; } = 60;
+
+    /// <summary>
+    /// OpenID authorization attempts that would issue one signed-in person a code, per window
+    /// (bam.useraccounts#111, the #129 review); an attempt the code store refuses still counts.  Defaults to 30.  Redeemed codes are remembered to catch reuse, so this, not
+    /// <c>MaxLiveCodesPerPerson</c>, bounds a person who redeems every code.
+    /// </summary>
+    public int OidcAuthorizePermitLimitPerPerson { get; set; } = 30;
+
     /// <summary>The window.  Defaults to one minute.</summary>
     public TimeSpan Window { get; set; } = TimeSpan.FromMinutes(1);
 
@@ -99,6 +112,14 @@ public sealed class AccountRateLimitOptions
         if (DeviceClaimPermitLimit < 1)
         {
             throw new InvalidOperationException("AccountRateLimitOptions.DeviceClaimPermitLimit must be at least 1.");
+        }
+        if (OidcPermitLimit < 1)
+        {
+            throw new InvalidOperationException("AccountRateLimitOptions.OidcPermitLimit must be at least 1.");
+        }
+        if (OidcAuthorizePermitLimitPerPerson < 1)
+        {
+            throw new InvalidOperationException("AccountRateLimitOptions.OidcAuthorizePermitLimitPerPerson must be at least 1.");
         }
         if (Window <= TimeSpan.Zero)
         {

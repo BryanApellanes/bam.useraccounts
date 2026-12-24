@@ -125,6 +125,13 @@ public sealed class AccountHost : IDisposable
         return Read(request);
     }
 
+    /// <summary>Sends a request as built: for routes that take forms and their own headers, such as the token endpoint.</summary>
+    public AccountReply Send(HttpRequestMessage request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return Read(request);
+    }
+
     /// <summary>The bytes the endpoints read from the most recent request's body.</summary>
     public long LastBodyBytesRead => _lastBody?.BytesRead ?? 0;
 
@@ -221,7 +228,10 @@ public sealed class AccountHost : IDisposable
         {
             FrameOptions = Header(response, "X-Frame-Options"),
             ContentSecurityPolicy = Header(response, "Content-Security-Policy"),
-            ReferrerPolicy = Header(response, "Referrer-Policy")
+            ReferrerPolicy = Header(response, "Referrer-Policy"),
+            WwwAuthenticate = response.Headers.WwwAuthenticate.Count == 0 ? null : response.Headers.WwwAuthenticate.ToString(),
+            RetryAfter = Header(response, "Retry-After"),
+            Pragma = Header(response, "Pragma")
         };
     }
 
@@ -242,6 +252,15 @@ public sealed record AccountReply(HttpStatusCode Status, string Body, string? Se
 
     /// <summary>The Referrer-Policy header, if any.</summary>
     public string? ReferrerPolicy { get; init; }
+
+    /// <summary>The WWW-Authenticate header, if any.</summary>
+    public string? WwwAuthenticate { get; init; }
+
+    /// <summary>The Retry-After header, if any.</summary>
+    public string? RetryAfter { get; init; }
+
+    /// <summary>The Pragma header, if any.</summary>
+    public string? Pragma { get; init; }
 
     /// <summary>The session cookie as a <c>Cookie</c> header value, or null when none was issued (or it was cleared).</summary>
     public string? SessionCookie
