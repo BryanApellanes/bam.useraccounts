@@ -41,6 +41,12 @@ public sealed class AccountStrings
     /// <summary>Any other scope; {0} is the scope and {1} the access it grants.</summary>
     public string ConsentScopeOther { get; set; } = "{0} ({1} access)";
 
+    /// <summary>
+    /// A scope the resource describes: {0} its description, {1} the scope, {2} its access.  The derived
+    /// scope and access stay beside the resource's words, so the words can't hide what is granted.
+    /// </summary>
+    public string ConsentScopeDescribed { get; set; } = "{0} ({1}, {2} access)";
+
     /// <summary>Who is signed in; {0} is the handle.</summary>
     public string ConsentSignedInAs { get; set; } = "Signed in as {0}.";
 

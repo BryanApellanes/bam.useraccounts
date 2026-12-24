@@ -147,7 +147,7 @@ public sealed record OidcIssuerOptions
                 {
                     problems.Add($"Resource '{resource.Resource}' describes scope '{description.Key}', which it doesn't have.");
                 }
-                if (string.IsNullOrWhiteSpace(description.Value) || description.Value.Length > ProtectedResourceRecord.MaxScopeDescriptionLength || description.Value.Any(char.IsControl))
+                if (string.IsNullOrWhiteSpace(description.Value) || description.Value.Length > ProtectedResourceRecord.MaxScopeDescriptionLength || description.Value.Any(IsHiddenCharacter))
                 {
                     problems.Add($"Resource '{resource.Resource}' scope '{description.Key}' needs a description of 1 to {ProtectedResourceRecord.MaxScopeDescriptionLength} characters on one line.");
                 }
@@ -172,5 +172,14 @@ public sealed record OidcIssuerOptions
             && uri.Query.Length == 0
             && uri.Fragment.Length == 0
             && string.Equals(uri.GetLeftPart(UriPartial.Authority), issuer, StringComparison.Ordinal);
+    }
+
+    // Control characters, and the invisible ones that reorder or break text (right-to-left overrides,
+    // zero-width marks, line and paragraph separators): a description must read as what it says.
+    private static bool IsHiddenCharacter(char character)
+    {
+        System.Globalization.UnicodeCategory category = char.GetUnicodeCategory(character);
+        return char.IsControl(character) || category == System.Globalization.UnicodeCategory.Format
+            || category == System.Globalization.UnicodeCategory.LineSeparator || category == System.Globalization.UnicodeCategory.ParagraphSeparator;
     }
 }

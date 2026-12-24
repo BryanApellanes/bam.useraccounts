@@ -390,6 +390,8 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             because.ItsTrue($"the page names the resource ({page.Status})", page.Status == HttpStatusCode.OK && page.Body.Contains("bambot MCP", StringComparison.Ordinal));
             because.ItsTrue("the write scope reads in the resource's own words, as text",
                 page.Body.Contains("Change files in your bambot folder &lt;each change still asks you first&gt;", StringComparison.Ordinal) && !page.Body.Contains("<each change", StringComparison.Ordinal));
+            because.ItsTrue("beside the scope and the access it grants, which the words can't hide",
+                page.Body.Contains("&lt;each change still asks you first&gt; (mcp:write, write access)", StringComparison.Ordinal));
             because.ItsTrue("a scope without a description keeps the access line", page.Body.Contains("mcp:read (read access)", StringComparison.Ordinal));
         })
         .SoBeHappy()

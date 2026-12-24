@@ -303,6 +303,9 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["description for a scope it lacks"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:admin"] = "Run anything" } } } }),
                 ["blank description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "  " } } } }),
                 ["long description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = new string('w', ProtectedResourceRecord.MaxScopeDescriptionLength + 1) } } } }),
+                ["right-to-left override in a description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Read files\u202E ,etirw dna" } } } }),
+                ["line separator in a description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Change files\u2028and more" } } } }),
+                ["zero-width space in a description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Change\u200Bfiles" } } } }),
                 ["two-line description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Change files\nand more" } } } }),
                 ["openid as resource scope"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "https://x.example/", Name = "x", Scopes = new Dictionary<string, BamAccess> { ["openid"] = BamAccess.Read } } } })
             };
