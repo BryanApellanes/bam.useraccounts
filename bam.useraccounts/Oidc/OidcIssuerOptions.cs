@@ -42,7 +42,9 @@ public sealed record OidcIssuerOptions
 
     /// <summary>
     /// How many live, unredeemed codes one person may hold at once (bam.useraccounts#128), from 1 to
-    /// 100.  It bounds what a signed-in person can make the provider hold; a real sign-in needs one.
+    /// 100.  It bounds only live, unredeemed codes: redeemed codes are still remembered for about 16
+    /// minutes to catch reuse, and they don't count, so a person who redeems every code is bounded by
+    /// the host's rate limit on authorize and token instead (bam.useraccounts#111).  A real sign-in needs one.
     /// </summary>
     public int MaxLiveCodesPerPerson { get; init; } = 10;
 

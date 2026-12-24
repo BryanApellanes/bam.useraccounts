@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using Bam.Encryption;
 using Bam.Logging;
+using Bam.Protocol;
+using Org.BouncyCastle.Crypto;
 
 namespace Bam.UserAccounts.Oidc;
 
@@ -156,6 +158,108 @@ public sealed class OidcSigningKeys
             throw new InvalidOperationException($"The key stored under '{name}' has no private part, so it can't sign; store the key pair, not only its public key.");
         }
         return jwk;
+    }
+
+    /// <summary>
+    /// Signs a JWT with the current key through <see cref="Es256CompactJws"/> (raw r‖s, RFC 7518):
+    /// the header gets <c>alg</c> ES256 and <c>kid</c> the key's thumbprint, so a client picks the
+    /// right JWKS entry during a rotation (bam.useraccounts#111).  Reads storage once per call and
+    /// derives both the <c>kid</c> and the signing key from those bytes, so a rotation takes effect at
+    /// once and can never pair one key's <c>kid</c> with another's signature.
+    /// </summary>
+    /// <param name="type">The header's <c>typ</c>, such as <c>at+jwt</c> or <c>JWT</c>.</param>
+    /// <param name="claims">The claims.</param>
+    /// <returns>The compact JWS.</returns>
+    /// <exception cref="InvalidOperationException">No usable current key is stored.</exception>
+    public string Sign(string type, IReadOnlyDictionary<string, object> claims)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(type);
+        ArgumentNullException.ThrowIfNull(claims);
+        byte[]? stored = _keys.GetNamedKey(_options.SigningKeyName);
+        if (stored is null || stored.Length == 0)
+        {
+            throw new InvalidOperationException($"No OpenID signing key is stored under '{_options.SigningKeyName}'.");
+        }
+
+        string kid;
+        AsymmetricKeyParameter privateKey;
+        try
+        {
+            using ECDsa key = ECDsa.Create();
+            key.ImportFromPem(Encoding.UTF8.GetString(stored));
+            if (!HasPrivatePart(key))
+            {
+                throw new InvalidOperationException($"The key stored under '{_options.SigningKeyName}' has no private part, so it can't sign.");
+            }
+
+            kid = OidcJwk.For(key).Kid;
+            privateKey = stored.PemToKey();
+        }
+        catch (Exception e) when (e is ArgumentException || e is CryptographicException || e is InvalidCastException || e is IOException)
+        {
+            throw new InvalidOperationException($"The key stored under '{_options.SigningKeyName}' is not a P-256 EC key PEM.");
+        }
+
+        Dictionary<string, object> header = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["alg"] = Es256CompactJws.Algorithm,
+            ["typ"] = type,
+            ["kid"] = kid,
+        };
+        return Es256CompactJws.Sign(header, claims, privateKey);
+    }
+
+    /// <summary>
+    /// Verifies a JWT this issuer signed: it must parse, carry <paramref name="expectedType"/> as its
+    /// <c>typ</c> exactly, name a <c>kid</c> that is the current or previous key's, and carry a valid
+    /// ES256 signature from that key.  Access and ID tokens share the key, so the type is required:
+    /// an ID token is never accepted where an access token is expected (RFC 9068 §4; bam.useraccounts#144
+    /// review).  Checks no claims.
+    /// </summary>
+    /// <param name="jws">The compact JWS.</param>
+    /// <param name="expectedType">The <c>typ</c> it must carry, such as <see cref="OidcTokenIssuer.AccessTokenType"/>.</param>
+    /// <returns>The parsed token when its type and signature are right, otherwise null.</returns>
+    public CompactJws? Verify(string? jws, string expectedType)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(expectedType);
+        if (!Es256CompactJws.TryParse(jws, out CompactJws? parsed)
+            || parsed!.HeaderString("typ") != expectedType
+            || parsed.HeaderString("kid") is not string kid)
+        {
+            return null;
+        }
+
+        foreach (string name in new[] { _options.SigningKeyName, _options.PreviousSigningKeyName })
+        {
+            AsymmetricKeyParameter? publicKey = PublicKey(name, kid);
+            if (publicKey is not null)
+            {
+                return Es256CompactJws.Verify(parsed, publicKey) ? parsed : null;
+            }
+        }
+
+        return null;
+    }
+
+    // The public key stored under a name when its thumbprint is the kid; null when nothing usable is stored or it's another key.
+    private AsymmetricKeyParameter? PublicKey(string name, string kid)
+    {
+        byte[]? stored = _keys.GetNamedKey(name);
+        if (stored is null || stored.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using ECDsa key = ECDsa.Create();
+            key.ImportFromPem(Encoding.UTF8.GetString(stored));
+            return OidcJwk.For(key).Kid == kid ? key.ExportSubjectPublicKeyInfoPem().PemToKey() : null;
+        }
+        catch (Exception e) when (e is ArgumentException || e is CryptographicException || e is InvalidCastException || e is IOException)
+        {
+            return null;
+        }
     }
 
     private static bool HasPrivatePart(ECDsa key)
