@@ -1,0 +1,37 @@
+name: CI
+
+# Builds bam.useraccounts against the sibling commits bamtk records and runs both test suites with --ut
+# (bam.useraccounts#145). A suite fails the job when it reports a failure, prints no "Test Summary" line, runs no
+# passing test, or exits non-zero (bamtk's framework-test.yml).
+#
+# It runs on GitHub-hosted runners only: bam.useraccounts is public, so a fork's pull request must never reach a
+# self-hosted runner. Hosted minutes are free for public repos.
+
+on:
+  pull_request:
+    branches: [bam_useraccounts]
+  push:
+    branches: [bam_useraccounts]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: BryanApellanes/bamtk/.github/workflows/framework-test.yml@bamtk
+
+  # The one check a ruleset should require. It stands for every job above, so the required check name stays the same
+  # when jobs are added.
+  ci-ok:
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every required job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || { echo "::error::a required job ended $result"; exit 1; }
+          done
