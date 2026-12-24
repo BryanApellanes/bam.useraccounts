@@ -37,8 +37,14 @@ public sealed record GrantRecord
     /// <summary>When the grant was made.</summary>
     public required DateTimeOffset Created { get; init; }
 
-    /// <summary>When the grant stops being needed and may be forgotten: its last access token's expiry, until refresh (#112) extends it.</summary>
+    /// <summary>
+    /// When the grant ends unless refreshed: its access token's expiry, or, with <c>offline_access</c>,
+    /// its refresh token's, which each refresh moves forward (bam.useraccounts#112).
+    /// </summary>
     public required DateTimeOffset ExpiresAt { get; init; }
+
+    /// <summary>When the person signed in for it, so a refreshed ID token keeps the real <c>auth_time</c>.</summary>
+    public DateTimeOffset AuthTime { get; init; }
 
     /// <summary>When the grant was revoked, or null while it's live.</summary>
     public DateTimeOffset? RevokedAt { get; init; }
@@ -87,6 +93,22 @@ public interface IGrantStore
     /// <param name="now">When it's revoked.</param>
     /// <returns>Whether a grant was found and revoked; false when only the code was remembered.</returns>
     Task<bool> RevokeByCodeAsync(string codeHash, DateTimeOffset now);
+
+    /// <summary>
+    /// Moves a live grant's expiry forward, for a refresh (bam.useraccounts#112).  Atomic with respect
+    /// to <see cref="RevokeAsync"/>: a revoked or expired grant is never extended.
+    /// </summary>
+    /// <param name="grantId">The grant.</param>
+    /// <param name="expiresAt">Its new expiry; an earlier one is ignored.</param>
+    /// <param name="now">The current time.</param>
+    /// <returns>The extended grant, or null when it isn't live.</returns>
+    Task<GrantRecord?> ExtendAsync(string grantId, DateTimeOffset expiresAt, DateTimeOffset now);
+
+    /// <summary>Revokes a grant (a reused refresh token now; revocation in #112's second part).</summary>
+    /// <param name="grantId">The grant.</param>
+    /// <param name="now">When it's revoked.</param>
+    /// <returns>Whether a grant was found; an already revoked one counts.</returns>
+    Task<bool> RevokeAsync(string grantId, DateTimeOffset now);
 }
 
 /// <summary>
@@ -146,6 +168,47 @@ public sealed class InMemoryGrantStore : IGrantStore
             if (!_byCode.TryGetValue(codeHash, out string? grantId) || !_grants.TryGetValue(grantId, out GrantRecord? grant))
             {
                 _revokedCodes[codeHash] = now + IGrantStore.RevokedCodeMemory;
+                return Task.FromResult(false);
+            }
+
+            if (grant.RevokedAt is null)
+            {
+                _grants[grantId] = grant with { RevokedAt = now };
+            }
+
+            return Task.FromResult(true);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<GrantRecord?> ExtendAsync(string grantId, DateTimeOffset expiresAt, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(grantId);
+        lock (_lock)
+        {
+            if (!_grants.TryGetValue(grantId, out GrantRecord? grant) || !grant.LiveAt(now))
+            {
+                return Task.FromResult<GrantRecord?>(null);
+            }
+
+            if (expiresAt > grant.ExpiresAt)
+            {
+                grant = grant with { ExpiresAt = expiresAt };
+                _grants[grantId] = grant;
+            }
+
+            return Task.FromResult<GrantRecord?>(grant);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<bool> RevokeAsync(string grantId, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(grantId);
+        lock (_lock)
+        {
+            if (!_grants.TryGetValue(grantId, out GrantRecord? grant))
+            {
                 return Task.FromResult(false);
             }
 

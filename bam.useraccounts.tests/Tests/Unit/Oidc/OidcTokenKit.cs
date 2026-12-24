@@ -56,16 +56,18 @@ internal sealed class OidcTokenKit
         ActorKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         KeySetResolver = new KitKeySetResolver(actorKeysRegistered ? ActorKey.ExportSubjectPublicKeyInfoPem() : null);
         People = new KitPeople();
-        Exchange = new TokenExchange(
-            new ClientAuthentication(new ConfiguredOidcClients(Options.Clients), KeySetResolver, AssertionNonces, Options, Clock),
-            new DpopProofVerifier(DpopNonces, Clock),
-            Codes,
-            Grants,
-            Credentials,
-            new OidcTokenIssuer(Keys, Options, People, Clock),
-            Options,
-            Clock);
+        RefreshStore = new InMemoryRefreshTokenStore();
+        RefreshTokens refresh = new RefreshTokens(RefreshStore);
+        OidcTokenIssuer issuer = new OidcTokenIssuer(Keys, Options, People, Clock);
+        ClientAuthentication clients = new ClientAuthentication(new ConfiguredOidcClients(Options.Clients), KeySetResolver, AssertionNonces, Options, Clock);
+        DpopProofVerifier dpop = new DpopProofVerifier(DpopNonces, Clock);
+        Exchange = new TokenExchange(clients, dpop, Codes, Grants, Credentials, issuer, refresh, Options, Clock);
+        Refresh = new RefreshExchange(clients, dpop, refresh, Grants, Credentials, issuer, Options, Clock);
     }
+
+    public InMemoryRefreshTokenStore RefreshStore { get; }
+
+    public RefreshExchange Refresh { get; }
 
     public FixedClock Clock { get; }
 
@@ -169,16 +171,41 @@ internal sealed class OidcTokenKit
     };
 
     public TokenResult Redeem(TokenRequest form, string? proof) => Exchange.ExchangeAsync(form, proof).GetAwaiter().GetResult();
+
+    /// <summary>The form for the refresh grant as the public client (bam.useraccounts#112).</summary>
+    public static TokenRequest RefreshForm(string refreshToken, string clientId = "sample", string? scope = null) => new TokenRequest
+    {
+        GrantType = TokenRequest.RefreshTokenGrant,
+        RefreshToken = refreshToken,
+        ClientId = clientId,
+        Scope = scope,
+    };
+
+    /// <summary>Uses a refresh token, with a fresh proof made at the kit clock's current time.</summary>
+    public TokenResult UseRefresh(TokenRequest form, string? proof) => Refresh.RefreshAsync(form, proof).GetAwaiter().GetResult();
+
+    /// <summary>A DPoP proof at the clock's current time.</summary>
+    public string ProofNow(ECDsa key) => Proof(key, iat: Clock.GetUtcNow().ToUnixTimeSeconds());
+
+    /// <summary>Redeems a code with <c>offline_access</c> and returns its tokens.</summary>
+    public TokenSet RedeemOffline(ECDsa key, IReadOnlyList<string>? scopes = null)
+    {
+        string code = Code(scopes: scopes ?? new[] { OidcScopes.OpenId, OidcScopes.Profile, OidcScopes.OfflineAccess });
+        return Redeem(Form(code), ProofNow(key)).Tokens ?? throw new InvalidOperationException("no tokens");
+    }
 }
 
 internal sealed class FixedClock : TimeProvider
 {
-    private readonly DateTimeOffset _now;
+    private DateTimeOffset _now;
 
     public FixedClock(DateTimeOffset now)
     {
         _now = now;
     }
+
+    /// <summary>Moves the clock on (refresh tests need time to pass).</summary>
+    public void Advance(TimeSpan by) => _now += by;
 
     public override DateTimeOffset GetUtcNow() => _now;
 }

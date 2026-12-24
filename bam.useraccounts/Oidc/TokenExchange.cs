@@ -19,13 +19,15 @@ public sealed class TokenExchange
     private readonly IGrantStore _grants;
     private readonly IPasskeyCredentialRepository _credentials;
     private readonly OidcTokenIssuer _issuer;
+    private readonly RefreshTokens _refresh;
     private readonly OidcIssuerOptions _options;
     private readonly TimeProvider _clock;
 
     /// <summary>Creates the exchange.</summary>
     public TokenExchange(ClientAuthentication clients, DpopProofVerifier dpop, AuthorizationCodes codes, IGrantStore grants,
-        IPasskeyCredentialRepository credentials, OidcTokenIssuer issuer, OidcIssuerOptions options, TimeProvider clock)
+        IPasskeyCredentialRepository credentials, OidcTokenIssuer issuer, RefreshTokens refresh, OidcIssuerOptions options, TimeProvider clock)
     {
+        ArgumentNullException.ThrowIfNull(refresh);
         ArgumentNullException.ThrowIfNull(clients);
         ArgumentNullException.ThrowIfNull(dpop);
         ArgumentNullException.ThrowIfNull(codes);
@@ -40,6 +42,7 @@ public sealed class TokenExchange
         _grants = grants;
         _credentials = credentials;
         _issuer = issuer;
+        _refresh = refresh;
         _options = options;
         _clock = clock;
     }
@@ -59,7 +62,8 @@ public sealed class TokenExchange
 
         if (request.GrantType != TokenRequest.AuthorizationCodeGrant)
         {
-            return TokenResult.Failed(400, TokenErrors.UnsupportedGrantType, "Only authorization_code is supported.");
+            // The host sends refresh_token to RefreshExchange; anything else is unsupported.
+            return TokenResult.Failed(400, TokenErrors.UnsupportedGrantType, "Only authorization_code and refresh_token are supported.");
         }
 
         if (string.IsNullOrEmpty(request.Code) || string.IsNullOrEmpty(request.RedirectUri) || string.IsNullOrEmpty(request.CodeVerifier) || string.IsNullOrEmpty(request.ClientId))
@@ -129,14 +133,25 @@ public sealed class TokenExchange
             Tenant = context.Tenant,
             CodeHash = AuthorizationCodes.Hash(request.Code),
             Created = now,
-            ExpiresAt = now + OidcTokenIssuer.AccessTokenLifetime,
+            AuthTime = context.AuthTime,
+            // With offline_access the grant lives as long as its refresh token, and each refresh moves both on (#112).
+            ExpiresAt = now + (context.Scopes.Contains(OidcScopes.OfflineAccess) ? RefreshTokens.Lifetime : OidcTokenIssuer.AccessTokenLifetime),
         };
         if (!await _grants.AddAsync(grant, now).ConfigureAwait(false))
         {
             // The code was reported reused while this redemption was being checked: no tokens (RFC 6749 §4.1.2).
             return TokenResult.Failed(400, TokenErrors.InvalidGrant, "The code isn't valid for this request.");
         }
-        return TokenResult.Issued(_issuer.Issue(grant, binding, context.Nonce, context.AuthTime));
+        TokenSet tokens = _issuer.Issue(grant, binding, context.Nonce, context.AuthTime);
+        if (!grant.Scopes.Contains(OidcScopes.OfflineAccess))
+        {
+            return TokenResult.Issued(tokens);
+        }
+
+        string? refreshToken = await _refresh.MintAsync(grant, Guid.NewGuid().ToString("N"), now).ConfigureAwait(false);
+        return refreshToken is null
+            ? TokenResult.Failed(400, TokenErrors.InvalidGrant, "The code isn't valid for this request.")
+            : TokenResult.Issued(tokens with { RefreshToken = refreshToken });
     }
 
     /// <summary>Maps a refused proof to the answer RFC 9449 and the #318 statuses call for; null when the proof is valid.</summary>

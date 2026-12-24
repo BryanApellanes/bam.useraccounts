@@ -9,8 +9,11 @@ public sealed record TokenRequest
     /// <summary>The <c>client_assertion_type</c> an actor client must send.</summary>
     public const string JwtBearerAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
-    /// <summary>The grant type this story serves.</summary>
+    /// <summary>The authorization code grant (RFC 6749 §4.1.3).</summary>
     public const string AuthorizationCodeGrant = "authorization_code";
+
+    /// <summary>The refresh token grant (RFC 6749 §6; bam.useraccounts#112).</summary>
+    public const string RefreshTokenGrant = "refresh_token";
 
     /// <summary><c>grant_type</c>.</summary>
     public string? GrantType { get; init; }
@@ -27,6 +30,12 @@ public sealed record TokenRequest
     /// <summary><c>client_id</c>.</summary>
     public string? ClientId { get; init; }
 
+    /// <summary><c>refresh_token</c>, for the refresh grant.</summary>
+    public string? RefreshToken { get; init; }
+
+    /// <summary><c>scope</c>, which the refresh grant accepts only when it names no more than was granted.</summary>
+    public string? Scope { get; init; }
+
     /// <summary><c>client_assertion_type</c>.</summary>
     public string? ClientAssertionType { get; init; }
 
@@ -39,7 +48,8 @@ public sealed record TokenRequest
 /// <param name="IdToken">The ID token, when <c>openid</c> was granted.</param>
 /// <param name="ExpiresIn">The access token's lifetime in seconds.</param>
 /// <param name="Scope">The granted scopes, space separated.</param>
-public sealed record TokenSet(string AccessToken, string? IdToken, int ExpiresIn, string Scope);
+/// <param name="RefreshToken">The refresh token, when <c>offline_access</c> was granted (bam.useraccounts#112).</param>
+public sealed record TokenSet(string AccessToken, string? IdToken, int ExpiresIn, string Scope, string? RefreshToken = null);
 
 /// <summary>
 /// The outcome of a token request: tokens, or an HTTP status and OAuth error.  The description is
@@ -90,6 +100,9 @@ public static class TokenErrors
 
     /// <summary>A grant type this endpoint doesn't serve.</summary>
     public const string UnsupportedGrantType = "unsupported_grant_type";
+
+    /// <summary>A refresh asked for scopes the grant doesn't have (RFC 6749 §5.2).</summary>
+    public const string InvalidScope = "invalid_scope";
 
     /// <summary>A missing or bad DPoP proof (RFC 9449 §5).</summary>
     public const string InvalidDpopProof = "invalid_dpop_proof";
