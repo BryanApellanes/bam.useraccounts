@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\bam.base\bam.base\bam.base.csproj" />
     <ProjectReference Include="..\..\bam.data.repositories\bam.data.repositories\bam.data.repositories.csproj" />
     <ProjectReference Include="..\..\bam.data\bam.data\bam.data.csproj" />
+    <ProjectReference Include="..\..\bam.protocol\bam.protocol\bam.protocol.csproj" />
     <ProjectReference Include="..\..\bam.protocol\bam.protocol.data\bam.protocol.data.csproj" />
     <ProjectReference Include="..\..\bam.protocol\bam.protocol.profile\bam.protocol.profile.csproj" />
     <ProjectReference Include="..\..\bam.encryption\bam.encryption\bam.encryption.csproj" />

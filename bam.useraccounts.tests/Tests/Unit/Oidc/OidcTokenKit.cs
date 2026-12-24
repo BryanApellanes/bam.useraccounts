@@ -1,0 +1,226 @@
+using System.Security.Cryptography;
+using System.Text;
+using Bam.Encryption;
+using Bam.Protocol;
+using Bam.Protocol.Data;
+using Bam.Protocol.Data.Profile;
+using Bam.Protocol.Jose;
+using Bam.UserAccounts.Oidc;
+using Bam.UserAccounts.Passkeys;
+
+namespace Bam.UserAccounts.Tests.Unit.Oidc;
+
+/// <summary>
+/// Builds a token exchange with in-memory stores, a fixed clock, a public client ("sample"), an actor
+/// client ("bambot") and one signed-in person, for the bam.useraccounts#111 tests.
+/// </summary>
+internal sealed class OidcTokenKit
+{
+    public const string Issuer = "https://test.whoiam.is";
+    public const string Handle = "alice";
+    public const string CredentialId = "cred-1";
+    public const string Verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    public const string ActorHandle = "bambot";
+    public const string OtherRedirect = "https://test.bamapps.net/samples/other/callback";
+
+    public static readonly DateTimeOffset Now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
+
+    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true)
+    {
+        Clock = new FixedClock(Now);
+        Options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            Clients = new[]
+            {
+                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { OidcAuthorizationShould.Redirect } },
+                new OidcClientRecord { ClientId = "other", Name = "Other", RedirectUris = new[] { OtherRedirect } },
+                new OidcClientRecord { ClientId = "blocked", Name = "Blocked", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, Blocked = true },
+                new OidcClientRecord { ClientId = ActorHandle, Name = "bambot", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient },
+            },
+        };
+        Storage = new MemoryNamedKeyStorage();
+        using (ECDsa issuerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+        {
+            Storage.SaveNamedKey(Options.SigningKeyName, Encoding.UTF8.GetBytes(issuerKey.ExportPkcs8PrivateKeyPem()));
+        }
+
+        Keys = new OidcSigningKeys(Storage, Options, Clock);
+        CodeStore = new InMemoryAuthorizationCodeStore();
+        Codes = new AuthorizationCodes(CodeStore, Options, Clock);
+        Grants = new InMemoryGrantStore();
+        Credentials = new InMemoryPasskeyCredentialRepository();
+        Credentials.Save(new PasskeyCredentialData { PersonHandle = Handle, CredentialId = CredentialId, UserHandle = "u-1", PublicKeyPem = "pem" });
+        DpopNonces = new KitNonceStore { Forced = forcedDpopClaim };
+        AssertionNonces = new KitNonceStore();
+        ActorKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        KeySetResolver = new KitKeySetResolver(actorKeysRegistered ? ActorKey.ExportSubjectPublicKeyInfoPem() : null);
+        People = new KitPeople();
+        Exchange = new TokenExchange(
+            new ClientAuthentication(new ConfiguredOidcClients(Options.Clients), KeySetResolver, AssertionNonces, Options, Clock),
+            new DpopProofVerifier(DpopNonces, Clock),
+            Codes,
+            Grants,
+            Credentials,
+            new OidcTokenIssuer(Keys, Options, People, Clock),
+            Options,
+            Clock);
+    }
+
+    public FixedClock Clock { get; }
+
+    public OidcIssuerOptions Options { get; }
+
+    public MemoryNamedKeyStorage Storage { get; }
+
+    public OidcSigningKeys Keys { get; }
+
+    public InMemoryAuthorizationCodeStore CodeStore { get; }
+
+    public AuthorizationCodes Codes { get; }
+
+    public InMemoryGrantStore Grants { get; }
+
+    public InMemoryPasskeyCredentialRepository Credentials { get; }
+
+    public KitNonceStore DpopNonces { get; }
+
+    public KitNonceStore AssertionNonces { get; }
+
+    public ECDsa ActorKey { get; }
+
+    public KitKeySetResolver KeySetResolver { get; }
+
+    public KitPeople People { get; }
+
+    public TokenExchange Exchange { get; }
+
+    public string TokenEndpoint => Options.Url(OidcRoutes.Token);
+
+    /// <summary>Issues a code for the signed-in person.</summary>
+    public string Code(string clientId = "sample", IReadOnlyList<string>? scopes = null, string? dpopJkt = null, string? nonce = "n-1", string? tenant = null, string redirect = OidcAuthorizationShould.Redirect)
+    {
+        AuthorizationCodeContext context = new AuthorizationCodeContext
+        {
+            ClientId = clientId,
+            RedirectUri = redirect,
+            CodeChallenge = PkceVerifier.Challenge(Verifier),
+            DpopJkt = dpopJkt,
+            Nonce = nonce,
+            Scopes = scopes ?? new[] { OidcScopes.OpenId, OidcScopes.Profile, OidcScopes.Email },
+            Resource = OidcAuthorizationShould.Resource,
+            Tenant = tenant,
+            Handle = Handle,
+            CredentialId = CredentialId,
+            AuthTime = Now.AddMinutes(-3),
+        };
+        return Codes.IssueAsync(context).GetAwaiter().GetResult() ?? throw new InvalidOperationException("no code");
+    }
+
+    /// <summary>The form for redeeming a code as the public client.</summary>
+    public static TokenRequest Form(string code, string clientId = "sample", string redirect = OidcAuthorizationShould.Redirect, string verifier = Verifier) => new TokenRequest
+    {
+        GrantType = TokenRequest.AuthorizationCodeGrant,
+        Code = code,
+        RedirectUri = redirect,
+        CodeVerifier = verifier,
+        ClientId = clientId,
+    };
+
+    /// <summary>A DPoP proof for the token endpoint, signed by <paramref name="key"/>.</summary>
+    public string Proof(ECDsa key, string? htu = null, long? iat = null)
+    {
+        Dictionary<string, object> jwk = new Dictionary<string, object>();
+        foreach (KeyValuePair<string, string> member in Jwk.FromPem(key.ExportSubjectPublicKeyInfoPem()).ToMembers())
+        {
+            jwk[member.Key] = member.Value;
+        }
+
+        Dictionary<string, object> header = new Dictionary<string, object> { ["typ"] = DpopProofVerifier.ProofType, ["alg"] = Es256CompactJws.Algorithm, ["jwk"] = jwk };
+        Dictionary<string, object> claims = new Dictionary<string, object>
+        {
+            ["htm"] = "POST",
+            ["htu"] = htu ?? TokenEndpoint,
+            ["iat"] = iat ?? Now.ToUnixTimeSeconds(),
+            ["jti"] = Guid.NewGuid().ToString("N"),
+        };
+        return Es256CompactJws.Sign(header, claims, key.ExportPkcs8PrivateKeyPem().PemToKey());
+    }
+
+    /// <summary>An RFC 7523 client assertion signed by <paramref name="key"/>.</summary>
+    public string Assertion(ECDsa key, string? audience = null, long? exp = null, string? jti = null, string issuer = ActorHandle)
+    {
+        Dictionary<string, object> claims = new Dictionary<string, object>
+        {
+            ["iss"] = issuer,
+            ["sub"] = issuer,
+            ["aud"] = audience ?? TokenEndpoint,
+            ["exp"] = exp ?? Now.AddMinutes(1).ToUnixTimeSeconds(),
+            ["jti"] = jti ?? Guid.NewGuid().ToString("N"),
+        };
+        return Es256CompactJws.Sign(new Dictionary<string, object> { ["alg"] = Es256CompactJws.Algorithm, ["typ"] = "JWT" }, claims, key.ExportPkcs8PrivateKeyPem().PemToKey());
+    }
+
+    /// <summary>Redeems as the actor client with an assertion.</summary>
+    public static TokenRequest ActorForm(string code, string assertion) => Form(code, ActorHandle) with
+    {
+        ClientAssertionType = TokenRequest.JwtBearerAssertionType,
+        ClientAssertion = assertion,
+    };
+
+    public TokenResult Redeem(TokenRequest form, string? proof) => Exchange.ExchangeAsync(form, proof).GetAwaiter().GetResult();
+}
+
+internal sealed class FixedClock : TimeProvider
+{
+    private readonly DateTimeOffset _now;
+
+    public FixedClock(DateTimeOffset now)
+    {
+        _now = now;
+    }
+
+    public override DateTimeOffset GetUtcNow() => _now;
+}
+
+internal sealed class KitNonceStore : IRequestProofNonceStore
+{
+    private readonly HashSet<string> _used = new HashSet<string>(StringComparer.Ordinal);
+
+    public NonceClaimResult? Forced { get; set; }
+
+    public List<string> Scopes { get; } = new List<string>();
+
+    public NonceClaimResult TryClaim(string scope, string nonce, DateTimeOffset expiresAt, DateTimeOffset now)
+    {
+        if (Forced is NonceClaimResult forced)
+        {
+            return forced;
+        }
+
+        Scopes.Add(scope);
+        return _used.Add(scope + "|" + nonce) ? NonceClaimResult.Claimed : NonceClaimResult.AlreadyUsed;
+    }
+}
+
+internal sealed class KitKeySetResolver : IPublicKeySetResolver
+{
+    private readonly string? _eccPem;
+
+    public KitKeySetResolver(string? eccPem)
+    {
+        _eccPem = eccPem;
+    }
+
+    public PublicKeySetData? ResolveByHandle(string keySetHandle) =>
+        _eccPem is not null && keySetHandle == OidcTokenKit.ActorHandle ? new PublicKeySetData { KeySetHandle = keySetHandle, PublicEccKey = _eccPem, PublicRsaKey = string.Empty } : null;
+
+    public PublicKeySetData? ResolveByKeyMaterial(string publicKeyPem) => null;
+
+    public IReadOnlyList<PublicKeySetData> FindKeyMaterialClaims(PublicKeySetData candidate) => Array.Empty<PublicKeySetData>();
+}
+
+internal sealed class KitPeople : IOidcPersonClaims
+{
+    public OidcPersonClaims? Find(string handle) => handle == OidcTokenKit.Handle ? new OidcPersonClaims("Alice A", "alice@example.test") : null;
+}
