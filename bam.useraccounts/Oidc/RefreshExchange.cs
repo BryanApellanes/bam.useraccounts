@@ -135,15 +135,13 @@ public sealed class RefreshExchange
             scopes = grant.Scopes.Where(asked.Contains).ToList();
         }
 
-        RefreshRoom room = await _refresh.Store.RoomAsync(record, now).ConfigureAwait(false);
-        if (room == RefreshRoom.StoreFull)
+        // Limits land on whoever filled them: this family, this person with this client, or the store's
+        // heaviest holder (#159 reviews).  Families shed to make room lose their grants too.
+        RefreshRoomResult room = await _refresh.Store.RoomAsync(record, now).ConfigureAwait(false);
+        await RefreshTokens.EndShedAsync(_grants, room.Shed, now).ConfigureAwait(false);
+        if (room.Room == RefreshRoom.OwnerFull)
         {
-            return TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "Try again shortly.", TimeSpan.FromSeconds(30));
-        }
-
-        if (room == RefreshRoom.OwnerFull)
-        {
-            await RevokeAsync(record, now, "a refresh token family or its person reached the store's limit", client.Client.ClientId).ConfigureAwait(false);
+            await RevokeAsync(record, now, "this grant's refresh tokens filled a limit of the store", client.Client.ClientId).ConfigureAwait(false);
             return Invalid();
         }
 
@@ -160,15 +158,23 @@ public sealed class RefreshExchange
         }
 
         GrantRecord? extended = take.Outcome == RefreshTakeOutcome.Taken ? await _grants.ExtendAsync(grant.GrantId, now + RefreshTokens.Lifetime, now).ConfigureAwait(false) : null;
-        string? rotated = extended is null ? null : await _refresh.StoreAsync(next, extended, record.FamilyId, now).ConfigureAwait(false);
-        if (extended is null || rotated is null)
+        if (extended is null)
         {
-            // Revoked while this refresh was being checked (a reuse elsewhere, or the owner), or its family
-            // reached its limit: no tokens.
+            // Revoked while this refresh was being checked (a reuse elsewhere, or the owner): no tokens.
             return Invalid();
         }
 
-        return TokenResult.Issued(tokens with { RefreshToken = rotated });
+        RefreshMint rotated = await _refresh.StoreAsync(next, extended, record.FamilyId, now).ConfigureAwait(false);
+        await RefreshTokens.EndShedAsync(_grants, rotated.Shed, now).ConfigureAwait(false);
+        if (rotated.Token is null)
+        {
+            // The family was revoked meanwhile, or filled a limit since the room check: the grant was just
+            // extended, so end it rather than leave it live without a token (#159 review).
+            await RevokeAsync(record, now, "the rotated refresh token couldn't be stored", client.Client.ClientId).ConfigureAwait(false);
+            return Invalid();
+        }
+
+        return TokenResult.Issued(tokens with { RefreshToken = rotated.Token });
     }
 
     private async Task RevokeAsync(RefreshTokenRecord record, DateTimeOffset now, string why, string clientId)

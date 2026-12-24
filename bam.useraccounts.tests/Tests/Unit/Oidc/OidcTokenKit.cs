@@ -25,7 +25,7 @@ internal sealed class OidcTokenKit
 
     public static readonly DateTimeOffset Now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
 
-    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false, InMemoryRefreshTokenStore? refreshStore = null, Func<IRefreshTokenStore, IRefreshTokenStore>? wrapRefreshStore = null)
+    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false, InMemoryRefreshTokenStore? refreshStore = null, Func<IRefreshTokenStore, IRefreshTokenStore>? wrapRefreshStore = null, int maxGrantsPerPerson = InMemoryGrantStore.DefaultMaxGrantsPerPerson)
     {
         Clock = new FixedClock(Now);
         Options = new OidcIssuerOptions
@@ -48,7 +48,7 @@ internal sealed class OidcTokenKit
         Keys = new OidcSigningKeys(Storage, Options, Clock);
         CodeStore = new InMemoryAuthorizationCodeStore();
         Codes = new AuthorizationCodes(CodeStore, Options, Clock);
-        Grants = new InMemoryGrantStore();
+        Grants = new InMemoryGrantStore(maxGrantsPerPerson);
         Credentials = new InMemoryPasskeyCredentialRepository();
         Credentials.Save(new PasskeyCredentialData { PersonHandle = Handle, CredentialId = CredentialId, UserHandle = "u-1", PublicKeyPem = "pem" });
         DpopNonces = new KitNonceStore { Forced = forcedDpopClaim };
@@ -300,9 +300,35 @@ internal sealed class RacingRefreshStore : IRefreshTokenStore
         return found;
     }
 
-    public Task<RefreshRoom> RoomAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.RoomAsync(record, now);
+    public Task<RefreshRoomResult> RoomAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.RoomAsync(record, now);
 
-    public Task<bool> AddAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.AddAsync(record, now);
+    public Task<RefreshAddResult> AddAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.AddAsync(record, now);
+
+    public Task<RefreshTake> TakeAsync(string tokenHash, DateTimeOffset now) => _inner.TakeAsync(tokenHash, now);
+
+    public Task RevokeFamilyAsync(string familyId, DateTimeOffset now) => _inner.RevokeFamilyAsync(familyId, now);
+
+    public Task RevokeGrantAsync(string grantId, DateTimeOffset now) => _inner.RevokeGrantAsync(grantId, now);
+}
+
+/// <summary>A refresh store that refuses adds once told to, as a store that filled a limit since the room check would (#159 review r2).</summary>
+internal sealed class RefusingAddStore : IRefreshTokenStore
+{
+    private readonly IRefreshTokenStore _inner;
+
+    public RefusingAddStore(IRefreshTokenStore inner)
+    {
+        _inner = inner;
+    }
+
+    public bool Refuse { get; set; }
+
+    public Task<RefreshTake> FindAsync(string tokenHash, DateTimeOffset now) => _inner.FindAsync(tokenHash, now);
+
+    public Task<RefreshRoomResult> RoomAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.RoomAsync(record, now);
+
+    public Task<RefreshAddResult> AddAsync(RefreshTokenRecord record, DateTimeOffset now) =>
+        Refuse ? Task.FromResult(new RefreshAddResult(false, Array.Empty<RefreshTokenRecord>())) : _inner.AddAsync(record, now);
 
     public Task<RefreshTake> TakeAsync(string tokenHash, DateTimeOffset now) => _inner.TakeAsync(tokenHash, now);
 

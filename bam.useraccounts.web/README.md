@@ -204,7 +204,12 @@ app.MapOidc();
   - **Every refresh rotates the token.** Keep the new one and drop the old. A spent token presented again means two parties hold it, so the provider revokes the whole token family and the grant, and the person has to sign in again. So does a token presented by another client or with another key.
   - **Serialize refreshes.** Two refreshes at once with the same token, from two tabs or two workers, look like reuse and end the grant. A response lost on the network has the same effect; that's the cost of strict rotation.
   - A refresh that fails before it's committed doesn't spend the token: a 503 (`Retry-After`), `invalid_scope` or a wrong actor key can be retried with the same token. Each refresh checks that the person still holds the passkey they signed in with.
-  - Tokens are 32 random bytes, stored only as a SHA-256 hash. The in-memory stores are bounded: one person's grants (default 100), one token family (default 10,000 tokens) and one person's tokens (default 20,000). Reaching a family or person limit ends that grant whole. When the store as a whole is full (default 250,000), refreshes get 503 until tokens expire. Persistent stores are bam.useraccounts#153.
+  - Tokens are 32 random bytes, stored only as a SHA-256 hash. The in-memory stores are bounded, and a limit lands on whoever filled it:
+    - **One token family** (default 10,000 tokens): a family that fills it ends its own grant.
+    - **One person with one client** (default 20,000 tokens, about two always-on devices at the 10-minute access-token lifetime): when full, that pair's largest family is ended, never another app's.
+    - **The whole store** (default 250,000): when full, the heaviest person-and-client's largest family is ended, so other people's refreshes go on.
+    - **One person's grants** (default 100): a new grant first drops ended ones, then replaces the oldest grant to the same client. Another app's live grant is never dropped; the sign-in gets 503 instead.
+  - Every grant ended this way is logged with its grant, client and family ids, never a token. Persistent stores are bam.useraccounts#153.
 - `MapOidc` refuses to start without the account template, an `INamedKeyStorage` binding, or a usable P-256 key pair, and logs a warning whenever it creates a key. If the key is damaged after start, the JWKS answers 503 `no-store` once its cached copy expires.
 
 ## Known states and limits

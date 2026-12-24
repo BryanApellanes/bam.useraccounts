@@ -18,8 +18,11 @@ public sealed record RefreshTokenRecord
     /// <summary>The grant the token refreshes.</summary>
     public required string GrantId { get; init; }
 
-    /// <summary>The person the grant is for, so the store can bound what one person holds.</summary>
+    /// <summary>The person the grant is for.</summary>
     public required string Handle { get; init; }
+
+    /// <summary>The client the grant was made to: limits count a person's tokens per client, so one app can't end another's grant.</summary>
+    public required string ClientId { get; init; }
 
     /// <summary>The RFC 7638 thumbprint of the DPoP key the token is bound to.</summary>
     public required string Jkt { get; init; }
@@ -59,15 +62,26 @@ public sealed record RefreshTake(RefreshTakeOutcome Outcome, RefreshTokenRecord?
 /// <summary>Whether a family may take one more token (<see cref="IRefreshTokenStore.RoomAsync"/>).</summary>
 public enum RefreshRoom
 {
-    /// <summary>There's room.</summary>
+    /// <summary>There's room (perhaps after shedding a heavier holder's family).</summary>
     Available,
 
-    /// <summary>The store as a whole is full: refuse for now (503), spending nothing, so a retry can work.</summary>
-    StoreFull,
-
-    /// <summary>The family or its person holds as many tokens as one may: end the grant.</summary>
+    /// <summary>The family, or its person and client, filled the limit itself: its grant must end.</summary>
     OwnerFull,
 }
+
+/// <summary>
+/// What a limit check did.  <paramref name="Shed"/> holds one record from each family the store revoked
+/// to make room, taken from the heaviest holder, never from a holder lighter than the one asking.  The
+/// caller must end those families' grants too, so none is left live without tokens (#159 review).
+/// </summary>
+/// <param name="Room">The room there is for the family asking.</param>
+/// <param name="Shed">Families revoked to make room.</param>
+public sealed record RefreshRoomResult(RefreshRoom Room, IReadOnlyList<RefreshTokenRecord> Shed);
+
+/// <summary>The result of adding a token.</summary>
+/// <param name="Added">Whether it was added.</param>
+/// <param name="Shed">Families revoked to make room, whose grants the caller must end.</param>
+public sealed record RefreshAddResult(bool Added, IReadOnlyList<RefreshTokenRecord> Shed);
 
 /// <summary>Where refresh tokens are kept (design A7).</summary>
 public interface IRefreshTokenStore
@@ -82,22 +96,26 @@ public interface IRefreshTokenStore
     /// <returns>What was found.</returns>
     Task<RefreshTake> FindAsync(string tokenHash, DateTimeOffset now);
 
-    /// <summary>Whether the family, its person and the store have room for one more token.</summary>
+    /// <summary>
+    /// Makes room for one more token in the record's family, as <see cref="AddAsync"/> would, without
+    /// adding it: called before a token is spent, so a refresh that must end does so first.
+    /// </summary>
     /// <param name="record">The record the next token would be rotated from.</param>
     /// <param name="now">The current time.</param>
-    /// <returns>The room there is.</returns>
-    Task<RefreshRoom> RoomAsync(RefreshTokenRecord record, DateTimeOffset now);
+    /// <returns>The room there is, and any families shed for it.</returns>
+    Task<RefreshRoomResult> RoomAsync(RefreshTokenRecord record, DateTimeOffset now);
 
     /// <summary>
     /// Adds a token, unless its family was revoked: a reuse reported while a rotation was being
     /// checked must stop the rotated token too (the same race #144 closed for codes).  The family
-    /// check and the insert must be atomic with respect to <see cref="RevokeFamilyAsync"/>.  A family or
-    /// person already at its limit is revoked instead, ending the grant, never evicting one spent token.
+    /// check and the insert must be atomic with respect to <see cref="RevokeFamilyAsync"/>.  Limits never
+    /// evict one spent token: a family that filled its own limit, or whose person and client did, is
+    /// revoked whole; when the store is full, the heaviest holder's largest family is.
     /// </summary>
     /// <param name="record">The token's record.</param>
     /// <param name="now">The current time, for pruning.</param>
-    /// <returns>Whether it was added; false when its family is revoked or was revoked for its limit.</returns>
-    Task<bool> AddAsync(RefreshTokenRecord record, DateTimeOffset now);
+    /// <returns>Whether it was added (false when its family is revoked, or was for its own limit), and any families shed for it.</returns>
+    Task<RefreshAddResult> AddAsync(RefreshTokenRecord record, DateTimeOffset now);
 
     /// <summary>
     /// Takes a token by hash, once and atomically: a live unused token becomes used and is returned as
@@ -122,13 +140,13 @@ public interface IRefreshTokenStore
 }
 
 /// <summary>
-/// An in-memory <see cref="IRefreshTokenStore"/>, bounded (#159 review).  A used token is kept until it
-/// would have expired, so a replay of it is still recognized as reuse.  Tokens leave in expiry order
-/// through a queue, never by scanning.  A family and a person may each hold only so many tokens;
-/// reaching either limit revokes the family, so a grant ends whole rather than losing the spent record
-/// that would detect a replay.  A revoked family's records are dropped at once and only its id is
-/// remembered: any of its tokens is refused either way.  When the store as a whole is full, a refresh
-/// is refused before anything is spent.
+/// An in-memory <see cref="IRefreshTokenStore"/>, bounded (#159 reviews).  A used token is kept until it
+/// would have expired, so a replay of it is still recognized as reuse, even days later.  Tokens leave in
+/// expiry order through a queue, never by scanning.  Limits are counted per family and per person and
+/// client, so the party that fills a limit is the one that pays: its family is revoked whole.  When the
+/// store as a whole is full, the heaviest person-and-client's largest family goes, so a few heavy holders
+/// can't stop everyone's refreshes.  A revoked family's records are dropped at once and only its id is
+/// remembered: any of its tokens is refused either way.
 /// </summary>
 public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
 {
@@ -138,40 +156,43 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
     /// <summary>The default limit on one family: a client refreshing every 5 minutes for 30 days holds about 8,640.</summary>
     public const int DefaultMaxTokensPerFamily = 10_000;
 
-    /// <summary>The default limit on one person, across their grants.</summary>
-    public const int DefaultMaxTokensPerPerson = 20_000;
+    /// <summary>The default limit on one person with one client, across their grants: two always-on devices at the 10-minute access-token lifetime hold about 8,640.</summary>
+    public const int DefaultMaxTokensPerOwner = 20_000;
+
+    private static readonly IReadOnlyList<RefreshTokenRecord> NoneShed = Array.Empty<RefreshTokenRecord>();
 
     private readonly object _lock = new object();
     private readonly Dictionary<string, RefreshTokenRecord> _tokens = new Dictionary<string, RefreshTokenRecord>(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _families = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _grantFamilies = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _perPerson = new Dictionary<string, int>(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _ownerFamilies = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _perOwner = new Dictionary<string, int>(StringComparer.Ordinal);
     private readonly PriorityQueue<string, DateTimeOffset> _expiry = new PriorityQueue<string, DateTimeOffset>();
     private readonly Dictionary<string, DateTimeOffset> _revokedFamilies = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
     private readonly PriorityQueue<string, DateTimeOffset> _forget = new PriorityQueue<string, DateTimeOffset>();
 
     /// <summary>Creates the store.</summary>
-    /// <param name="maxTokens">Tokens held in all before refreshes are refused for now.</param>
+    /// <param name="maxTokens">Tokens held in all before the heaviest holder's largest family is shed.</param>
     /// <param name="maxTokensPerFamily">Tokens one family may hold before its grant ends.</param>
-    /// <param name="maxTokensPerPerson">Tokens one person may hold, across grants, before the refreshing grant ends.</param>
-    public InMemoryRefreshTokenStore(int maxTokens = DefaultMaxTokens, int maxTokensPerFamily = DefaultMaxTokensPerFamily, int maxTokensPerPerson = DefaultMaxTokensPerPerson)
+    /// <param name="maxTokensPerOwner">Tokens one person may hold with one client before the largest of those families is shed.</param>
+    public InMemoryRefreshTokenStore(int maxTokens = DefaultMaxTokens, int maxTokensPerFamily = DefaultMaxTokensPerFamily, int maxTokensPerOwner = DefaultMaxTokensPerOwner)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxTokens, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxTokensPerFamily, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxTokensPerPerson, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxTokensPerOwner, 1);
         MaxTokens = maxTokens;
         MaxTokensPerFamily = maxTokensPerFamily;
-        MaxTokensPerPerson = maxTokensPerPerson;
+        MaxTokensPerOwner = maxTokensPerOwner;
     }
 
-    /// <summary>Tokens held in all before refreshes are refused for now.</summary>
+    /// <summary>Tokens held in all before the heaviest holder's largest family is shed.</summary>
     public int MaxTokens { get; }
 
     /// <summary>Tokens one family may hold before its grant ends.</summary>
     public int MaxTokensPerFamily { get; }
 
-    /// <summary>Tokens one person may hold before the refreshing grant ends.</summary>
-    public int MaxTokensPerPerson { get; }
+    /// <summary>Tokens one person may hold with one client before the largest of those families is shed.</summary>
+    public int MaxTokensPerOwner { get; }
 
     /// <inheritdoc />
     public Task<RefreshTake> FindAsync(string tokenHash, DateTimeOffset now)
@@ -192,18 +213,20 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
     }
 
     /// <inheritdoc />
-    public Task<RefreshRoom> RoomAsync(RefreshTokenRecord record, DateTimeOffset now)
+    public Task<RefreshRoomResult> RoomAsync(RefreshTokenRecord record, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(record);
         lock (_lock)
         {
             Prune(now);
-            return Task.FromResult(Room(record));
+            List<RefreshTokenRecord> shed = new List<RefreshTokenRecord>();
+            RefreshRoom room = MakeRoom(record, now, shed);
+            return Task.FromResult(new RefreshRoomResult(room, shed.Count == 0 ? NoneShed : shed));
         }
     }
 
     /// <inheritdoc />
-    public Task<bool> AddAsync(RefreshTokenRecord record, DateTimeOffset now)
+    public Task<RefreshAddResult> AddAsync(RefreshTokenRecord record, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(record);
         lock (_lock)
@@ -211,19 +234,17 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
             Prune(now);
             if (_revokedFamilies.ContainsKey(record.FamilyId))
             {
-                return Task.FromResult(false);
+                return Task.FromResult(new RefreshAddResult(false, NoneShed));
             }
 
-            if (Room(record) == RefreshRoom.OwnerFull)
+            List<RefreshTokenRecord> shed = new List<RefreshTokenRecord>();
+            if (MakeRoom(record, now, shed) == RefreshRoom.OwnerFull)
             {
-                RevokeFamily(record.FamilyId, now);
-                return Task.FromResult(false);
+                return Task.FromResult(new RefreshAddResult(false, shed));
             }
 
-            // The store-wide limit is checked before a token is spent (RoomAsync); a few concurrent
-            // refreshes may pass it together, which is why it isn't enforced here.
             Insert(record);
-            return Task.FromResult(true);
+            return Task.FromResult(new RefreshAddResult(true, shed.Count == 0 ? NoneShed : shed));
         }
     }
 
@@ -292,37 +313,89 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
         }
     }
 
-    private RefreshRoom Room(RefreshTokenRecord record)
+    private static string Owner(RefreshTokenRecord record) => record.Handle + "\n" + record.ClientId;
+
+    private int FamilySize(string familyId) => _families.TryGetValue(familyId, out HashSet<string>? hashes) ? hashes.Count : 0;
+
+    /// <summary>
+    /// Frees room for one more token in the record's family.  Who pays: the family itself when it filled
+    /// its own limit; the largest family of the record's person and client when that pair is full; the
+    /// heaviest person-and-client's largest family when the store is full.  When the family that would
+    /// go is the record's own, nothing else is shed and the answer is <see cref="RefreshRoom.OwnerFull"/>.
+    /// </summary>
+    private RefreshRoom MakeRoom(RefreshTokenRecord record, DateTimeOffset now, List<RefreshTokenRecord> shed)
     {
-        int family = _families.TryGetValue(record.FamilyId, out HashSet<string>? hashes) ? hashes.Count : 0;
-        int person = _perPerson.TryGetValue(record.Handle, out int held) ? held : 0;
-        if (family >= MaxTokensPerFamily || person >= MaxTokensPerPerson)
+        if (FamilySize(record.FamilyId) >= MaxTokensPerFamily)
         {
+            RevokeFamily(record.FamilyId, now);
             return RefreshRoom.OwnerFull;
         }
 
-        return _tokens.Count >= MaxTokens ? RefreshRoom.StoreFull : RefreshRoom.Available;
+        string owner = Owner(record);
+        while ((_perOwner.TryGetValue(owner, out int held) ? held : 0) >= MaxTokensPerOwner)
+        {
+            if (!ShedLargestFamily(owner, record.FamilyId, now, shed))
+            {
+                return RefreshRoom.OwnerFull;
+            }
+        }
+
+        while (_tokens.Count >= MaxTokens && _perOwner.Count > 0)
+        {
+            // Rare: the scan for the heaviest holder runs only when the store is full.
+            string heaviest = _perOwner.MaxBy(entry => entry.Value).Key;
+            if (!ShedLargestFamily(heaviest, record.FamilyId, now, shed))
+            {
+                return RefreshRoom.OwnerFull;
+            }
+        }
+
+        return RefreshRoom.Available;
+    }
+
+    /// <summary>Revokes the owner's largest family; false, revoking it, when that family is the one asking.</summary>
+    private bool ShedLargestFamily(string owner, string askingFamily, DateTimeOffset now, List<RefreshTokenRecord> shed)
+    {
+        string largest = _ownerFamilies[owner].MaxBy(FamilySize)!;
+        if (largest == askingFamily)
+        {
+            RevokeFamily(largest, now);
+            return false;
+        }
+
+        shed.Add(_tokens[_families[largest].First()]);
+        RevokeFamily(largest, now);
+        return true;
     }
 
     private void Insert(RefreshTokenRecord record)
     {
         _tokens[record.TokenHash] = record;
-        if (!_families.TryGetValue(record.FamilyId, out HashSet<string>? hashes))
-        {
-            hashes = new HashSet<string>(StringComparer.Ordinal);
-            _families[record.FamilyId] = hashes;
-        }
-
-        hashes.Add(record.TokenHash);
-        if (!_grantFamilies.TryGetValue(record.GrantId, out HashSet<string>? families))
-        {
-            families = new HashSet<string>(StringComparer.Ordinal);
-            _grantFamilies[record.GrantId] = families;
-        }
-
-        families.Add(record.FamilyId);
-        _perPerson[record.Handle] = (_perPerson.TryGetValue(record.Handle, out int held) ? held : 0) + 1;
+        Index(_families, record.FamilyId, record.TokenHash);
+        Index(_grantFamilies, record.GrantId, record.FamilyId);
+        string owner = Owner(record);
+        Index(_ownerFamilies, owner, record.FamilyId);
+        _perOwner[owner] = (_perOwner.TryGetValue(owner, out int held) ? held : 0) + 1;
         _expiry.Enqueue(record.TokenHash, record.ExpiresAt);
+    }
+
+    private static void Index(Dictionary<string, HashSet<string>> index, string key, string value)
+    {
+        if (!index.TryGetValue(key, out HashSet<string>? values))
+        {
+            values = new HashSet<string>(StringComparer.Ordinal);
+            index[key] = values;
+        }
+
+        values.Add(value);
+    }
+
+    private static void Unindex(Dictionary<string, HashSet<string>> index, string key, string value)
+    {
+        if (index.TryGetValue(key, out HashSet<string>? values) && values.Remove(value) && values.Count == 0)
+        {
+            index.Remove(key);
+        }
     }
 
     private void Remove(string tokenHash)
@@ -332,31 +405,22 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
             return;
         }
 
-        if (_families.TryGetValue(record.FamilyId, out HashSet<string>? hashes))
+        string owner = Owner(record);
+        Unindex(_families, record.FamilyId, tokenHash);
+        if (!_families.ContainsKey(record.FamilyId))
         {
-            hashes.Remove(tokenHash);
-            if (hashes.Count == 0)
-            {
-                _families.Remove(record.FamilyId);
-                if (_grantFamilies.TryGetValue(record.GrantId, out HashSet<string>? families))
-                {
-                    families.Remove(record.FamilyId);
-                    if (families.Count == 0)
-                    {
-                        _grantFamilies.Remove(record.GrantId);
-                    }
-                }
-            }
+            Unindex(_grantFamilies, record.GrantId, record.FamilyId);
+            Unindex(_ownerFamilies, owner, record.FamilyId);
         }
 
-        int left = _perPerson[record.Handle] - 1;
+        int left = _perOwner[owner] - 1;
         if (left == 0)
         {
-            _perPerson.Remove(record.Handle);
+            _perOwner.Remove(owner);
         }
         else
         {
-            _perPerson[record.Handle] = left;
+            _perOwner[owner] = left;
         }
     }
 
@@ -425,8 +489,8 @@ public sealed class RefreshTokens
     /// <param name="grant">The grant it refreshes.</param>
     /// <param name="familyId">The family: a new id for a grant's first token, the old one's when rotating.</param>
     /// <param name="now">The current time.</param>
-    /// <returns>The token to give the client, or null when its family was revoked in the meantime or reached its limit.</returns>
-    public Task<string?> MintAsync(GrantRecord grant, string familyId, DateTimeOffset now) => StoreAsync(NewToken(), grant, familyId, now);
+    /// <returns>The token to give the client (null when its family was revoked in the meantime or ended for its limit), and any families shed for it.</returns>
+    public Task<RefreshMint> MintAsync(GrantRecord grant, string familyId, DateTimeOffset now) => StoreAsync(NewToken(), grant, familyId, now);
 
     /// <summary>A new token, not yet stored: a refresh makes it before spending the old one, then stores it with <see cref="StoreAsync"/>.</summary>
     /// <returns>32 random bytes, base64url.</returns>
@@ -437,8 +501,8 @@ public sealed class RefreshTokens
     /// <param name="grant">The grant it refreshes.</param>
     /// <param name="familyId">The family.</param>
     /// <param name="now">The current time.</param>
-    /// <returns>The token, or null when its family was revoked in the meantime or reached its limit.</returns>
-    public async Task<string?> StoreAsync(string token, GrantRecord grant, string familyId, DateTimeOffset now)
+    /// <returns>The token (null when its family was revoked in the meantime or ended for its limit), and any families shed for it.</returns>
+    public async Task<RefreshMint> StoreAsync(string token, GrantRecord grant, string familyId, DateTimeOffset now)
     {
         ArgumentException.ThrowIfNullOrEmpty(token);
         ArgumentNullException.ThrowIfNull(grant);
@@ -449,11 +513,32 @@ public sealed class RefreshTokens
             FamilyId = familyId,
             GrantId = grant.GrantId,
             Handle = grant.Handle,
+            ClientId = grant.ClientId,
             Jkt = grant.Jkt,
             IssuedAt = now,
             ExpiresAt = now + Lifetime,
         };
-        return await _store.AddAsync(record, now).ConfigureAwait(false) ? token : null;
+        RefreshAddResult added = await _store.AddAsync(record, now).ConfigureAwait(false);
+        return new RefreshMint(added.Added ? token : null, added.Shed);
+    }
+
+    /// <summary>
+    /// Ends the grants of families a store shed to make room, and logs each (ids only): a shed family's
+    /// grant must not stay live without tokens (#159 review).
+    /// </summary>
+    /// <param name="grants">The grant store.</param>
+    /// <param name="shed">The shed families' records.</param>
+    /// <param name="now">The current time.</param>
+    /// <returns>A task.</returns>
+    public static async Task EndShedAsync(IGrantStore grants, IReadOnlyList<RefreshTokenRecord> shed, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(grants);
+        ArgumentNullException.ThrowIfNull(shed);
+        foreach (RefreshTokenRecord record in shed)
+        {
+            Bam.Logging.Log.Warn("OIDC refresh: the refresh token store reached a limit, so the largest family of its heaviest holder is shed; grant {0} (client {1}, family {2}) is revoked.", record.GrantId, record.ClientId, record.FamilyId);
+            await grants.RevokeAsync(record.GrantId, now).ConfigureAwait(false);
+        }
     }
 
     /// <summary>The stored form of a token: its SHA-256, base64url.</summary>
@@ -467,3 +552,8 @@ public sealed class RefreshTokens
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 }
+
+/// <summary>A minted refresh token.</summary>
+/// <param name="Token">The token to give the client, or null when none could be stored.</param>
+/// <param name="Shed">Families the store shed to make room, whose grants must end (<see cref="RefreshTokens.EndShedAsync"/>).</param>
+public sealed record RefreshMint(string? Token, IReadOnlyList<RefreshTokenRecord> Shed);

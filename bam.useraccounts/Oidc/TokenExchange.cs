@@ -137,21 +137,42 @@ public sealed class TokenExchange
             // With offline_access the grant lives as long as its refresh token, and each refresh moves both on (#112).
             ExpiresAt = now + (context.Scopes.Contains(OidcScopes.OfflineAccess) ? RefreshTokens.Lifetime : OidcTokenIssuer.AccessTokenLifetime),
         };
-        if (!await _grants.AddAsync(grant, now).ConfigureAwait(false))
+        GrantAddResult added = await _grants.AddAsync(grant, now).ConfigureAwait(false);
+        if (added.Outcome == GrantAddOutcome.CodeRevoked)
         {
             // The code was reported reused while this redemption was being checked: no tokens (RFC 6749 §4.1.2).
             return TokenResult.Failed(400, TokenErrors.InvalidGrant, "The code isn't valid for this request.");
         }
+
+        if (added.Outcome == GrantAddOutcome.PersonFull)
+        {
+            // Another client's live grant is never dropped to make room (#159 review).
+            return TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "This account is connected to as many apps as it may be; disconnect one first.", TimeSpan.FromSeconds(30));
+        }
+
+        if (added.Replaced is not null)
+        {
+            await _refresh.Store.RevokeGrantAsync(added.Replaced, now).ConfigureAwait(false);
+        }
+
         TokenSet tokens = _issuer.Issue(grant, binding, context.Nonce, context.AuthTime);
         if (!grant.Scopes.Contains(OidcScopes.OfflineAccess))
         {
             return TokenResult.Issued(tokens);
         }
 
-        string? refreshToken = await _refresh.MintAsync(grant, Guid.NewGuid().ToString("N"), now).ConfigureAwait(false);
-        return refreshToken is null
-            ? TokenResult.Failed(400, TokenErrors.InvalidGrant, "The code isn't valid for this request.")
-            : TokenResult.Issued(tokens with { RefreshToken = refreshToken });
+        RefreshMint refresh = await _refresh.MintAsync(grant, Guid.NewGuid().ToString("N"), now).ConfigureAwait(false);
+        await RefreshTokens.EndShedAsync(_grants, refresh.Shed, now).ConfigureAwait(false);
+        if (refresh.Token is null)
+        {
+            // The new family couldn't be stored: end the grant just added rather than leave it live without
+            // a token, counting against the person's grants (#159 review).
+            Bam.Logging.Log.Warn("OIDC token: a refresh token couldn't be stored for new grant {0} (client {1}); the grant is revoked.", grant.GrantId, grant.ClientId);
+            await _grants.RevokeAsync(grant.GrantId, now).ConfigureAwait(false);
+            return TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "Try again shortly.", TimeSpan.FromSeconds(30));
+        }
+
+        return TokenResult.Issued(tokens with { RefreshToken = refresh.Token });
     }
 
     /// <summary>Maps a refused proof to the answer RFC 9449 and the #318 statuses call for; null when the proof is valid.</summary>

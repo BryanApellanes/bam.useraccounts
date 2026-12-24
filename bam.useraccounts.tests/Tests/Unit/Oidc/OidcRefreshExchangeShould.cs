@@ -301,12 +301,12 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
         {
             DateTimeOffset now = OidcTokenKit.Now;
             RefreshTokenRecord first = Record("h1", "fam", now);
-            bool addedFirst = store.AddAsync(first, now).GetAwaiter().GetResult();
+            bool addedFirst = store.AddAsync(first, now).GetAwaiter().GetResult().Added;
             RefreshTake taken = store.TakeAsync("h1", now).GetAwaiter().GetResult();
             RefreshTake again = store.TakeAsync("h1", now).GetAwaiter().GetResult();
             store.RevokeFamilyAsync("fam", now).GetAwaiter().GetResult();
-            bool addedRotated = store.AddAsync(Record("h2", "fam", now), now).GetAwaiter().GetResult();
-            bool addedOther = store.AddAsync(Record("h3", "other", now), now).GetAwaiter().GetResult();
+            bool addedRotated = store.AddAsync(Record("h2", "fam", now), now).GetAwaiter().GetResult().Added;
+            bool addedOther = store.AddAsync(Record("h3", "other", now), now).GetAwaiter().GetResult().Added;
             store.RevokeGrantAsync("g-other", now).GetAwaiter().GetResult();
             RefreshTake otherAfterGrantRevoke = store.TakeAsync("h3", now).GetAwaiter().GetResult();
             return new StoreOutcome(addedFirst, taken, again, addedRotated, addedOther, otherAfterGrantRevoke);
@@ -407,13 +407,13 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
         When.A<InMemoryRefreshTokenStore>("fills a family to its limit of three, then replays a spent token (#159 review)", () => new InMemoryRefreshTokenStore(maxTokensPerFamily: 3), (store) =>
         {
             DateTimeOffset now = OidcTokenKit.Now;
-            bool[] added = new[] { "h1", "h2", "h3" }.Select(hash => store.AddAsync(Record(hash, "fam", now), now).GetAwaiter().GetResult()).ToArray();
+            bool[] added = new[] { "h1", "h2", "h3" }.Select(hash => store.AddAsync(Record(hash, "fam", now), now).GetAwaiter().GetResult().Added).ToArray();
             store.TakeAsync("h1", now).GetAwaiter().GetResult();
             RefreshTake replay = store.FindAsync("h1", now).GetAwaiter().GetResult();
-            RefreshRoom room = store.RoomAsync(Record("h3", "fam", now), now).GetAwaiter().GetResult();
-            bool addedFourth = store.AddAsync(Record("h4", "fam", now), now).GetAwaiter().GetResult();
+            RefreshRoom room = store.RoomAsync(Record("h3", "fam", now), now).GetAwaiter().GetResult().Room;
+            bool addedFourth = store.AddAsync(Record("h4", "fam", now), now).GetAwaiter().GetResult().Added;
             RefreshTake afterLimit = store.FindAsync("h3", now).GetAwaiter().GetResult();
-            bool other = store.AddAsync(Record("o1", "other", now), now).GetAwaiter().GetResult();
+            bool other = store.AddAsync(Record("o1", "other", now), now).GetAwaiter().GetResult().Added;
             return new FamilyLimitOutcome(added.All(ok => ok), replay, room, addedFourth, afterLimit, other, store.Count);
         })
         .TheTest
@@ -431,52 +431,163 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
-    public void BoundWhatOnePersonAndTheStoreHold()
+    public void CountAPersonsTokensPerClient()
     {
-        When.A<string>("fills one person's limit across two families, then the store's (#159 review)", () => "limits", (_) =>
+        When.A<InMemoryRefreshTokenStore>("fills one person's limit of three with one client, then asks for room for each of that client's families and for another client (#159 review r2)", () => new InMemoryRefreshTokenStore(maxTokensPerOwner: 3), (store) =>
         {
             DateTimeOffset now = OidcTokenKit.Now;
-            InMemoryRefreshTokenStore perPerson = new InMemoryRefreshTokenStore(maxTokensPerPerson: 2);
-            perPerson.AddAsync(Record("a1", "fa", now), now).GetAwaiter().GetResult();
-            perPerson.AddAsync(Record("b1", "fb", now), now).GetAwaiter().GetResult();
-            RefreshRoom personRoom = perPerson.RoomAsync(Record("b1", "fb", now), now).GetAwaiter().GetResult();
-            RefreshRoom someoneElse = perPerson.RoomAsync(Record("c1", "fc", now) with { Handle = "bob" }, now).GetAwaiter().GetResult();
-            InMemoryRefreshTokenStore whole = new InMemoryRefreshTokenStore(maxTokens: 2);
-            whole.AddAsync(Record("x1", "fx", now), now).GetAwaiter().GetResult();
-            whole.AddAsync(Record("y1", "fy", now) with { Handle = "bob" }, now).GetAwaiter().GetResult();
-            RefreshRoom storeRoom = whole.RoomAsync(Record("x1", "fx", now), now).GetAwaiter().GetResult();
-            RefreshRoom afterExpiry = whole.RoomAsync(Record("x1", "fx", now), now + RefreshTokens.Lifetime).GetAwaiter().GetResult();
-            return new PersonLimitOutcome(personRoom, someoneElse, storeRoom, afterExpiry, whole.Count);
+            store.AddAsync(Record("a1", "big", now), now).GetAwaiter().GetResult();
+            store.AddAsync(Record("a2", "big", now), now).GetAwaiter().GetResult();
+            store.AddAsync(Record("b1", "small", now), now).GetAwaiter().GetResult();
+            RefreshRoomResult otherClient = store.RoomAsync(Record("c1", "elsewhere", now) with { ClientId = "other" }, now).GetAwaiter().GetResult();
+            RefreshRoomResult small = store.RoomAsync(Record("b1", "small", now), now).GetAwaiter().GetResult();
+            RefreshTake bigAfter = store.FindAsync("a1", now).GetAwaiter().GetResult();
+            return new OwnerOutcome(otherClient, small, bigAfter);
         })
         .TheTest
-        .ShouldPass<PersonLimitOutcome>((because, outcome) =>
+        .ShouldPass<OwnerOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"a person at their limit must end the refreshing grant ({outcome.PersonRoom})", outcome.PersonRoom == RefreshRoom.OwnerFull);
-            because.ItsTrue($"someone else still has room ({outcome.SomeoneElse})", outcome.SomeoneElse == RefreshRoom.Available);
-            because.ItsTrue($"a full store refuses for now, spending nothing ({outcome.StoreRoom})", outcome.StoreRoom == RefreshRoom.StoreFull);
-            because.ItsTrue($"and has room again once tokens expire, through the queue ({outcome.AfterExpiry}, {outcome.Count} held)", outcome.AfterExpiry == RefreshRoom.Available && outcome.Count == 0);
+            because.ItsTrue($"another client of the same person has room and sheds nothing ({outcome.OtherClient.Room}, {outcome.OtherClient.Shed.Count})", outcome.OtherClient.Room == RefreshRoom.Available && outcome.OtherClient.Shed.Count == 0);
+            because.ItsTrue($"the lighter family gets room ({outcome.Small.Room})", outcome.Small.Room == RefreshRoom.Available);
+            because.ItsTrue("by shedding the same client's largest family, whose grant the caller ends", outcome.Small.Shed.Count == 1 && outcome.Small.Shed[0].FamilyId == "big" && outcome.BigAfter.Outcome == RefreshTakeOutcome.Invalid);
         })
         .SoBeHappy()
         .UnlessItFailed();
     }
 
     [UnitTest]
-    public void AnswerFullStoreWithoutSpendingTheToken()
+    public void ShedTheHeaviestHolderWhenTheStoreIsFull()
     {
-        When.A<string>("refreshes against a full store, then after room returns (#159 review)", () => "full", (_) =>
+        When.A<InMemoryRefreshTokenStore>("fills a store of four with three tokens of one holder and one of another, then asks for room for each (#159 review r2)", () => new InMemoryRefreshTokenStore(maxTokens: 4), (store) =>
         {
-            OidcTokenKit kit = new OidcTokenKit(refreshStore: new InMemoryRefreshTokenStore(maxTokens: 1));
-            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            TokenSet first = kit.RedeemOffline(key);
-            TokenResult full = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
-            RefreshTake still = kit.RefreshStore.FindAsync(RefreshTokens.Hash(first.RefreshToken!), kit.Clock.GetUtcNow()).GetAwaiter().GetResult();
-            return new FullOutcome(full, still);
+            DateTimeOffset now = OidcTokenKit.Now;
+            foreach (string hash in new[] { "m1", "m2", "m3" })
+            {
+                store.AddAsync(Record(hash, "heavy", now) with { Handle = "mallory" }, now).GetAwaiter().GetResult();
+            }
+
+            store.AddAsync(Record("l1", "light", now), now).GetAwaiter().GetResult();
+            RefreshRoomResult light = store.RoomAsync(Record("l1", "light", now), now).GetAwaiter().GetResult();
+            RefreshTake heavyAfter = store.FindAsync("m1", now).GetAwaiter().GetResult();
+            InMemoryRefreshTokenStore second = new InMemoryRefreshTokenStore(maxTokens: 2);
+            second.AddAsync(Record("x1", "own", now), now).GetAwaiter().GetResult();
+            second.AddAsync(Record("x2", "own", now), now).GetAwaiter().GetResult();
+            RefreshRoomResult heaviestAsks = second.RoomAsync(Record("x2", "own", now), now).GetAwaiter().GetResult();
+            return new ShedOutcome(light, heavyAfter, heaviestAsks, store.Count);
         })
         .TheTest
-        .ShouldPass<FullOutcome>((because, outcome) =>
+        .ShouldPass<ShedOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"a full store answers 503 ({outcome.Full.Status} {outcome.Full.Error})", outcome.Full.Status == 503 && outcome.Full.Error == TokenErrors.TemporarilyUnavailable);
-            because.ItsTrue("and the token is still unspent", outcome.Still.Outcome == RefreshTakeOutcome.Found);
+            because.ItsTrue($"a light holder's refresh still gets room in a full store ({outcome.Light.Room})", outcome.Light.Room == RefreshRoom.Available);
+            because.ItsTrue("because the heaviest holder's family is shed, and named for its grant to end", outcome.Light.Shed.Count == 1 && outcome.Light.Shed[0].Handle == "mallory" && outcome.HeavyAfter.Outcome == RefreshTakeOutcome.Invalid);
+            because.ItsTrue($"leaving the light holder's token ({outcome.Count} held)", outcome.Count == 1);
+            because.ItsTrue($"when the heaviest holder is the one asking, its own grant ends ({outcome.HeaviestAsks.Room})", outcome.HeaviestAsks.Room == RefreshRoom.OwnerFull && outcome.HeaviestAsks.Shed.Count == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void LetALightPersonRefreshWhenTheStoreIsFull()
+    {
+        When.A<string>("refreshes while another holder fills the store (#159 review r2)", () => "full", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit(refreshStore: new InMemoryRefreshTokenStore(maxTokens: 3));
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            DateTimeOffset now = kit.Clock.GetUtcNow();
+            kit.RefreshStore.AddAsync(Record("m1", "heavy", now) with { Handle = "mallory", GrantId = "g-mallory" }, now).GetAwaiter().GetResult();
+            kit.RefreshStore.AddAsync(Record("m2", "heavy", now) with { Handle = "mallory", GrantId = "g-mallory" }, now).GetAwaiter().GetResult();
+            TokenResult refreshed = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            RefreshTake heavy = kit.RefreshStore.FindAsync("m2", now).GetAwaiter().GetResult();
+            return new LightOutcome(refreshed, heavy);
+        })
+        .TheTest
+        .ShouldPass<LightOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the light person's refresh succeeds ({outcome.Refreshed.Status} {outcome.Refreshed.Error})", outcome.Refreshed.Status == 200);
+            because.ItsTrue("and the heavy holder's family is the one shed", outcome.Heavy.Outcome == RefreshTakeOutcome.Invalid);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void EndTheGrantWhenARotatedTokenCantBeStored()
+    {
+        When.A<string>("refreshes where the store refuses the rotated token after the room check passed (#159 review r2)", () => "refused", (_) =>
+        {
+            RefusingAddStore? refusing = null;
+            OidcTokenKit kit = new OidcTokenKit(wrapRefreshStore: inner => refusing = new RefusingAddStore(inner));
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            string grantId = kit.Keys.Verify(first.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            refusing!.Refuse = true;
+            TokenResult refreshed = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            GrantRecord grant = kit.Grants.FindAsync(grantId).GetAwaiter().GetResult()!;
+            return new EndedOutcome(refreshed, grant.LiveAt(kit.Clock.GetUtcNow()));
+        })
+        .TheTest
+        .ShouldPass<EndedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the refresh is refused ({outcome.Result.Status} {outcome.Result.Error})", outcome.Result.Status == 400 && outcome.Result.Error == TokenErrors.InvalidGrant);
+            because.ItsTrue("and the just-extended grant isn't left live without a token", !outcome.GrantLive);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReplaceOnlyTheSameClientsGrantAtThePersonLimit()
+    {
+        When.A<string>("redeems offline_access codes for one person with a limit of one grant, at one client and then another (#159 review r2)", () => "person limit", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit(maxGrantsPerPerson: 1);
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            string firstGrant = kit.Keys.Verify(first.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            string otherCode = kit.Code("other", new[] { OidcScopes.OpenId, OidcScopes.OfflineAccess }, redirect: OidcTokenKit.OtherRedirect);
+            TokenResult other = kit.Redeem(OidcTokenKit.Form(otherCode, "other", OidcTokenKit.OtherRedirect), kit.ProofNow(key));
+            bool firstLiveAfterOther = kit.Grants.FindAsync(firstGrant).GetAwaiter().GetResult()?.LiveAt(kit.Clock.GetUtcNow()) == true;
+            TokenSet second = kit.RedeemOffline(key);
+            bool firstGoneAfterSame = kit.Grants.FindAsync(firstGrant).GetAwaiter().GetResult() is null;
+            TokenResult oldRefresh = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            TokenResult newRefresh = kit.UseRefresh(OidcTokenKit.RefreshForm(second.RefreshToken!), kit.ProofNow(key));
+            return new PersonGrantOutcome(other, firstLiveAfterOther, firstGoneAfterSame, oldRefresh, newRefresh);
+        })
+        .TheTest
+        .ShouldPass<PersonGrantOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"another client's grant is refused for now, not made by dropping the first ({outcome.Other.Status} {outcome.Other.Error})", outcome.Other.Status == 503 && outcome.Other.Error == TokenErrors.TemporarilyUnavailable);
+            because.ItsTrue("and the first client's grant stays live", outcome.FirstLiveAfterOther);
+            because.ItsTrue("a new grant to the same client replaces its oldest", outcome.FirstGoneAfterSame);
+            because.ItsTrue($"whose refresh token no longer works ({outcome.OldRefresh.Status} {outcome.OldRefresh.Error})", outcome.OldRefresh.Status == 400);
+            because.ItsTrue($"while the new one does ({outcome.NewRefresh.Status} {outcome.NewRefresh.Error})", outcome.NewRefresh.Status == 200);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void EndTheOldGrantWhenANewSignInShedsItsFamily()
+    {
+        When.A<string>("signs in twice to one client with a per-person-and-client limit of one token (#159 review r2)", () => "owner limit", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit(refreshStore: new InMemoryRefreshTokenStore(maxTokensPerOwner: 1));
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            string firstGrant = kit.Keys.Verify(first.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            TokenSet second = kit.RedeemOffline(key);
+            string secondGrant = kit.Keys.Verify(second.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            DateTimeOffset now = kit.Clock.GetUtcNow();
+            return new TwoGrantsOutcome(second.RefreshToken is not null, kit.Grants.FindAsync(firstGrant).GetAwaiter().GetResult()!.LiveAt(now), kit.Grants.FindAsync(secondGrant).GetAwaiter().GetResult()!.LiveAt(now));
+        })
+        .TheTest
+        .ShouldPass<TwoGrantsOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the second sign-in gets a refresh token", outcome.SecondHasToken);
+            because.ItsTrue("the first grant, whose family was shed, is ended rather than left live without tokens", !outcome.FirstLive);
+            because.ItsTrue("and the second is live", outcome.SecondLive);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -608,6 +719,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
         FamilyId = family,
         GrantId = "g-" + family,
         Handle = OidcTokenKit.Handle,
+        ClientId = "sample",
         Jkt = "jkt",
         IssuedAt = now,
         ExpiresAt = now + RefreshTokens.Lifetime,
@@ -632,9 +744,15 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
 
     private sealed record FamilyLimitOutcome(bool AddedThree, RefreshTake Replay, RefreshRoom Room, bool AddedFourth, RefreshTake AfterLimit, bool Other, int Count);
 
-    private sealed record PersonLimitOutcome(RefreshRoom PersonRoom, RefreshRoom SomeoneElse, RefreshRoom StoreRoom, RefreshRoom AfterExpiry, int Count);
+    private sealed record OwnerOutcome(RefreshRoomResult OtherClient, RefreshRoomResult Small, RefreshTake BigAfter);
 
-    private sealed record FullOutcome(TokenResult Full, RefreshTake Still);
+    private sealed record ShedOutcome(RefreshRoomResult Light, RefreshTake HeavyAfter, RefreshRoomResult HeaviestAsks, int Count);
+
+    private sealed record LightOutcome(TokenResult Refreshed, RefreshTake Heavy);
+
+    private sealed record PersonGrantOutcome(TokenResult Other, bool FirstLiveAfterOther, bool FirstGoneAfterSame, TokenResult OldRefresh, TokenResult NewRefresh);
+
+    private sealed record TwoGrantsOutcome(bool SecondHasToken, bool FirstLive, bool SecondLive);
 
     private sealed record GrantLimitOutcome(bool OldestGone, bool OthersKept, bool ExtendedKept, bool ExpiredGone, bool ExtendedGoneLater);
 

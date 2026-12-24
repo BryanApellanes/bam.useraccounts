@@ -55,6 +55,24 @@ public sealed record GrantRecord
     public bool LiveAt(DateTimeOffset now) => RevokedAt is null && now < ExpiresAt;
 }
 
+/// <summary>What <see cref="IGrantStore.AddAsync"/> did.</summary>
+public enum GrantAddOutcome
+{
+    /// <summary>The grant was added.</summary>
+    Added,
+
+    /// <summary>Its code was reported reused: no grant, no tokens.</summary>
+    CodeRevoked,
+
+    /// <summary>The person holds as many live grants as one may, none of them to this client: refused for now.</summary>
+    PersonFull,
+}
+
+/// <summary>The result of adding a grant.</summary>
+/// <param name="Outcome">What happened.</param>
+/// <param name="Replaced">The person's oldest grant to the same client, dropped to make room, whose refresh tokens must end; else null.</param>
+public sealed record GrantAddResult(GrantAddOutcome Outcome, string? Replaced = null);
+
 /// <summary>Where grants are kept.</summary>
 public interface IGrantStore
 {
@@ -76,9 +94,13 @@ public interface IGrantStore
     /// </summary>
     /// <param name="grant">The grant.</param>
     /// <param name="now">The current time, for pruning.</param>
-    /// <returns>Whether it was added; false when its code is revoked.  A store may end the person's
-    /// oldest grant to keep what one person holds bounded (#159 review).</returns>
-    Task<bool> AddAsync(GrantRecord grant, DateTimeOffset now);
+    /// <returns>
+    /// Whether it was added.  A store that bounds what one person holds may make room by dropping a
+    /// grant that is no longer live, or the person's oldest grant to the <b>same</b> client, which it then
+    /// names so its tokens can be ended; it never drops another client's live grant, and refuses instead
+    /// (#159 reviews).
+    /// </returns>
+    Task<GrantAddResult> AddAsync(GrantRecord grant, DateTimeOffset now);
 
     /// <summary>Finds a grant by id, live or revoked.</summary>
     /// <param name="grantId">The grant id.</param>
@@ -116,8 +138,9 @@ public interface IGrantStore
 /// An in-memory <see cref="IGrantStore"/>, bounded (#159 review).  A revoked grant is kept until its
 /// expiry so tokens that name it still fail.  Grants leave in expiry order through a queue, never by
 /// scanning, and an extended grant is queued again at its new expiry.  One person may hold only so many
-/// grants; a new one beyond that drops their oldest, whole, and its tokens then fail as any unknown
-/// grant's do.
+/// grants.  A new one beyond that first drops the person's grants that are no longer live, then their
+/// oldest grant to the same client; another client's live grant is never dropped, and the new grant is
+/// refused instead (#159 reviews).
 /// </summary>
 public sealed class InMemoryGrantStore : IGrantStore
 {
@@ -144,7 +167,7 @@ public sealed class InMemoryGrantStore : IGrantStore
     public int MaxGrantsPerPerson { get; }
 
     /// <inheritdoc />
-    public Task<bool> AddAsync(GrantRecord grant, DateTimeOffset now)
+    public Task<GrantAddResult> AddAsync(GrantRecord grant, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(grant);
         lock (_lock)
@@ -152,7 +175,7 @@ public sealed class InMemoryGrantStore : IGrantStore
             Prune(now);
             if (_revokedCodes.ContainsKey(grant.CodeHash))
             {
-                return Task.FromResult(false);
+                return Task.FromResult(new GrantAddResult(GrantAddOutcome.CodeRevoked));
             }
 
             if (!_byPerson.TryGetValue(grant.Handle, out List<string>? held))
@@ -161,16 +184,32 @@ public sealed class InMemoryGrantStore : IGrantStore
                 _byPerson[grant.Handle] = held;
             }
 
-            while (held.Count >= MaxGrantsPerPerson)
+            string? replaced = null;
+            if (held.Count >= MaxGrantsPerPerson)
             {
-                Remove(held[0]);
+                foreach (string ended in held.Where(id => !_grants[id].LiveAt(now)).ToList())
+                {
+                    Remove(ended);
+                }
+
+                if (held.Count >= MaxGrantsPerPerson)
+                {
+                    replaced = held.FirstOrDefault(id => _grants[id].ClientId == grant.ClientId);
+                    if (replaced is null)
+                    {
+                        return Task.FromResult(new GrantAddResult(GrantAddOutcome.PersonFull));
+                    }
+
+                    Bam.Logging.Log.Warn("OIDC grants: person reached {0} grants, so their oldest grant {1} to client {2} is replaced.", MaxGrantsPerPerson, replaced, grant.ClientId);
+                    Remove(replaced);
+                }
             }
 
             _grants[grant.GrantId] = grant;
             _byCode[grant.CodeHash] = grant.GrantId;
             held.Add(grant.GrantId);
             _expiry.Enqueue(grant.GrantId, grant.ExpiresAt);
-            return Task.FromResult(true);
+            return Task.FromResult(new GrantAddResult(GrantAddOutcome.Added, replaced));
         }
     }
 
