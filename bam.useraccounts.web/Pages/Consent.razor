@@ -98,6 +98,14 @@
         {
             return Site.Strings.ConsentScopeProfile;
         }
+        if (scope == "email")
+        {
+            return Site.Strings.ConsentScopeEmail;
+        }
+        if (scope == "offline_access")
+        {
+            return Site.Strings.ConsentScopeOfflineAccess;
+        }
         string access = _request!.Resource.Scopes is not null && _request.Resource.Scopes.TryGetValue(scope, out Bam.Protocol.BamAccess level) ? level.ToString().ToLowerInvariant() : "limited";
         if (_request.Resource.ScopeDescriptions is not null && _request.Resource.ScopeDescriptions.TryGetValue(scope, out string? described))
         {

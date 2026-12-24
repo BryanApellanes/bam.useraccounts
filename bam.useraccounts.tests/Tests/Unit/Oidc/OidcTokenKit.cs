@@ -239,15 +239,16 @@ internal sealed class KitNonceStore : IRequestProofNonceStore
 
 internal sealed class KitKeySetResolver : IPublicKeySetResolver
 {
-    private readonly string? _eccPem;
-
     public KitKeySetResolver(string? eccPem)
     {
-        _eccPem = eccPem;
+        EccPem = eccPem;
     }
 
+    /// <summary>The actor's registered ECC key; settable so a test can rotate it (bam.useraccounts#112).</summary>
+    public string? EccPem { get; set; }
+
     public PublicKeySetData? ResolveByHandle(string keySetHandle) =>
-        _eccPem is not null && keySetHandle == OidcTokenKit.ActorHandle ? new PublicKeySetData { KeySetHandle = keySetHandle, PublicEccKey = _eccPem, PublicRsaKey = string.Empty } : null;
+        EccPem is not null && keySetHandle == OidcTokenKit.ActorHandle ? new PublicKeySetData { KeySetHandle = keySetHandle, PublicEccKey = EccPem, PublicRsaKey = string.Empty } : null;
 
     public PublicKeySetData? ResolveByKeyMaterial(string publicKeyPem) => null;
 

@@ -38,6 +38,12 @@ public sealed class AccountStrings
     /// <summary>The <c>profile</c> scope in plain words.</summary>
     public string ConsentScopeProfile { get; set; } = "See your display name";
 
+    /// <summary>The <c>email</c> scope in plain words.</summary>
+    public string ConsentScopeEmail { get; set; } = "See your email address";
+
+    /// <summary>The <c>offline_access</c> scope in plain words (refresh tokens, bam.useraccounts#112).</summary>
+    public string ConsentScopeOfflineAccess { get; set; } = "Stay connected when you're not using it, until you disconnect it or it goes unused for 30 days";
+
     /// <summary>Any other scope; {0} is the scope and {1} the access it grants.</summary>
     public string ConsentScopeOther { get; set; } = "{0} ({1} access)";
 

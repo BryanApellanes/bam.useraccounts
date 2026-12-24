@@ -76,6 +76,42 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void RefreshOverTheTokenRoute()
+    {
+        When.A<string>("redeems an offline_access code, refreshes it, then replays the spent token (bam.useraccounts#112)", () => "alice", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = OidcHost();
+            string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
+            AccountReply token = host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid offline_access")), Proof(key, "POST", TokenUrl)));
+            string first = JObject.Parse(token.Body)["refresh_token"]?.ToString() ?? string.Empty;
+            AccountReply refreshed = host.Send(TokenRequest(RefreshForm(first), Proof(key, "POST", TokenUrl)));
+            string accessToken = refreshed.Status == HttpStatusCode.OK ? JObject.Parse(refreshed.Body)["access_token"]!.ToString() : string.Empty;
+            AccountReply userInfo = host.Send(UserInfo(HttpMethod.Get, accessToken, Proof(key, "GET", Resource, accessToken)));
+            AccountReply replay = host.Send(TokenRequest(RefreshForm(first), Proof(key, "POST", TokenUrl)));
+            AccountReply withoutOffline = host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid")), Proof(key, "POST", TokenUrl)));
+            return new RefreshOutcome(token, refreshed, userInfo, replay, withoutOffline);
+        })
+        .TheTest
+        .ShouldPass<RefreshOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the code gives a refresh token ({outcome.Token.Body})", outcome.Token.Status == HttpStatusCode.OK && JObject.Parse(outcome.Token.Body)["refresh_token"] is not null);
+            JObject refreshed = JObject.Parse(outcome.Refreshed.Status == HttpStatusCode.OK ? outcome.Refreshed.Body : "{}");
+            because.ItsTrue($"the refresh answers 200 with a new DPoP access token and a rotated refresh token ({outcome.Refreshed.Status} {outcome.Refreshed.Body})",
+                outcome.Refreshed.Status == HttpStatusCode.OK && refreshed["token_type"]?.ToString() == "DPoP" && refreshed["access_token"] is not null
+                && refreshed["refresh_token"] is not null && refreshed["refresh_token"]!.ToString() != JObject.Parse(outcome.Token.Body)["refresh_token"]!.ToString());
+            because.ItsTrue($"and isn't cached ({outcome.Refreshed.CacheControl})", outcome.Refreshed.CacheControl == "no-store");
+            because.ItsTrue($"the new access token reads userinfo ({outcome.UserInfo.Status})", outcome.UserInfo.Status == HttpStatusCode.OK);
+            because.ItsTrue($"replaying the spent token is refused ({outcome.Replay.Status} {outcome.Replay.Body})",
+                outcome.Replay.Status == HttpStatusCode.BadRequest && JObject.Parse(outcome.Replay.Body)["error"]?.ToString() == "invalid_grant");
+            because.ItsTrue($"without offline_access there's no refresh token ({outcome.WithoutOffline.Body})",
+                outcome.WithoutOffline.Status == HttpStatusCode.OK && JObject.Parse(outcome.WithoutOffline.Body)["refresh_token"] is null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseMalformedTokenRequests()
     {
         When.A<string>("sends the token endpoint JSON, a repeated parameter, no proof, two proofs, and a code twice", () => "bob", (handle) =>
@@ -281,6 +317,13 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         new KeyValuePair<string, string>("client_id", "sample"),
     };
 
+    private static List<KeyValuePair<string, string>> RefreshForm(string refreshToken) => new List<KeyValuePair<string, string>>
+    {
+        new KeyValuePair<string, string>("grant_type", "refresh_token"),
+        new KeyValuePair<string, string>("refresh_token", refreshToken),
+        new KeyValuePair<string, string>("client_id", "sample"),
+    };
+
     private static HttpRequestMessage TokenRequest(List<KeyValuePair<string, string>> form, string? proof)
     {
         HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, OidcRoutes.Token) { Content = new FormUrlEncodedContent(form) };
@@ -375,6 +418,8 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     {
         public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
     }
+
+    private sealed record RefreshOutcome(AccountReply Token, AccountReply Refreshed, AccountReply UserInfo, AccountReply Replay, AccountReply WithoutOffline);
 
     private sealed record FlowOutcome(AccountReply Token, AccountReply Get, AccountReply Post, AccountReply Email);
 

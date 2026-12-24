@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Bam.DependencyInjection;
 using Bam.Protocol;
+using Bam.Protocol.Profile;
 using Bam.Test;
 using Bam.UserAccounts.Oidc;
 
@@ -151,20 +152,22 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             using ECDsa thief = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             TokenSet keyed = kit.RedeemOffline(key);
             TokenResult otherKey = kit.UseRefresh(OidcTokenKit.RefreshForm(keyed.RefreshToken!), kit.ProofNow(thief));
+            bool keyRevokedAtOnce = GrantOf(kit, keyed).RevokedAt is not null;
             TokenResult afterOtherKey = kit.UseRefresh(OidcTokenKit.RefreshForm(keyed.RefreshToken!), kit.ProofNow(key));
             TokenSet clientBound = kit.RedeemOffline(key);
             TokenResult otherClient = kit.UseRefresh(OidcTokenKit.RefreshForm(clientBound.RefreshToken!, "other"), kit.ProofNow(key));
+            bool clientRevokedAtOnce = GrantOf(kit, clientBound).RevokedAt is not null;
             TokenResult afterOtherClient = kit.UseRefresh(OidcTokenKit.RefreshForm(clientBound.RefreshToken!), kit.ProofNow(key));
-            return new StolenOutcome(otherKey, afterOtherKey, GrantOf(kit, keyed), otherClient, afterOtherClient, GrantOf(kit, clientBound));
+            return new StolenOutcome(otherKey, afterOtherKey, keyRevokedAtOnce, otherClient, afterOtherClient, clientRevokedAtOnce);
         })
         .TheTest
         .ShouldPass<StolenOutcome>((because, outcome) =>
         {
             because.ItsTrue($"another key's proof is refused ({outcome.OtherKey.Status} {outcome.OtherKey.Error})", outcome.OtherKey.Status == 400 && outcome.OtherKey.Error == TokenErrors.InvalidDpopProof);
             because.ItsTrue("and the token is spent, so the rightful key can't use it either", outcome.AfterOtherKey.Error == TokenErrors.InvalidGrant);
-            because.ItsTrue("and the grant is revoked", outcome.KeyGrant.RevokedAt is not null);
+            because.ItsTrue("and the grant is revoked at once, not only at the next use", outcome.KeyRevokedAtOnce);
             because.ItsTrue($"another client is refused ({outcome.OtherClient.Status} {outcome.OtherClient.Error})", outcome.OtherClient.Status == 400 && outcome.OtherClient.Error == TokenErrors.InvalidGrant);
-            because.ItsTrue("and that token and grant end too", outcome.AfterOtherClient.Error == TokenErrors.InvalidGrant && outcome.ClientGrant.RevokedAt is not null);
+            because.ItsTrue("and that grant ends at once too", outcome.ClientRevokedAtOnce && outcome.AfterOtherClient.Error == TokenErrors.InvalidGrant);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -261,6 +264,31 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             because.ItsTrue($"the actor gets a refresh token ({outcome.Issued.Error})", outcome.Issued.Tokens?.RefreshToken is not null);
             because.ItsTrue($"a refresh without its assertion is refused ({outcome.NoAssertion.Status} {outcome.NoAssertion.Error})", outcome.NoAssertion.Status == 401 && outcome.NoAssertion.Error == TokenErrors.InvalidClient);
             because.ItsTrue($"and one with it succeeds, since the token wasn't spent ({outcome.Refreshed.Error})", outcome.Refreshed.Status == 200 && outcome.Refreshed.Tokens!.RefreshToken is not null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAnActorWhoseRegisteredKeyChanged()
+    {
+        When.A<OidcTokenKit>("an actor client rotates its registered key, then refreshes with the old one (bam.useraccounts#112, design A4)", () => new OidcTokenKit(), (kit) =>
+        {
+            string code = kit.Code(OidcTokenKit.ActorHandle, new[] { OidcScopes.OpenId, OidcScopes.OfflineAccess });
+            TokenResult issued = kit.Redeem(OidcTokenKit.ActorForm(code, kit.Assertion(kit.ActorKey)), kit.ProofNow(kit.ActorKey));
+            using ECDsa rotated = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            kit.KeySetResolver.EccPem = rotated.ExportSubjectPublicKeyInfoPem();
+            TokenRequest form = OidcTokenKit.RefreshForm(issued.Tokens!.RefreshToken!, OidcTokenKit.ActorHandle) with
+            {
+                ClientAssertionType = TokenRequest.JwtBearerAssertionType,
+                ClientAssertion = kit.Assertion(rotated),
+            };
+            return kit.UseRefresh(form, kit.ProofNow(kit.ActorKey));
+        })
+        .TheTest
+        .ShouldPass<TokenResult>((because, result) =>
+        {
+            because.ItsTrue($"a token bound to the old key isn't refreshed ({result.Status} {result.Error})", result.Status == 401 && result.Error == TokenErrors.InvalidClient);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -382,7 +410,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
 
     private sealed record BadOutcome(Dictionary<string, string> Results);
 
-    private sealed record StolenOutcome(TokenResult OtherKey, TokenResult AfterOtherKey, GrantRecord KeyGrant, TokenResult OtherClient, TokenResult AfterOtherClient, GrantRecord ClientGrant);
+    private sealed record StolenOutcome(TokenResult OtherKey, TokenResult AfterOtherKey, bool KeyRevokedAtOnce, TokenResult OtherClient, TokenResult AfterOtherClient, bool ClientRevokedAtOnce);
 
     private sealed record EndOutcome(TokenResult AfterRevoke, TokenResult AfterRemoval, GrantRecord UnheldGrant);
 
