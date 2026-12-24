@@ -1,3 +1,4 @@
+using Bam.Data.Repositories;
 using Bam.DependencyInjection;
 using Bam.Encryption;
 using Bam.Protocol;
@@ -6,6 +7,7 @@ using Bam.Protocol.Data.Common;
 using Bam.Protocol.Data.Profile;
 using Bam.Test;
 using Bam.UserAccounts;
+using Bam.UserAccounts.Tests.TestClasses;
 using NSubstitute;
 using Org.BouncyCastle.X509;
 
@@ -189,6 +191,69 @@ public class DeviceKeyAccountConfirmationShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void TimeTheChallengeOnTheHostsClock()
+    {
+        When.A<ManualClock>("on a clock a day ahead, builds the confirmation directly and from AddDeviceKeyAccountConfirmation, and answers a challenge just inside its ten minutes and one just past on each", () => new ManualClock(), (clock) =>
+        {
+            clock.Advance(TimeSpan.FromDays(1));
+            InMemoryConfirmationChallengeRepository challenges = new InMemoryConfirmationChallengeRepository(InMemoryConfirmationChallengeRepository.DefaultCapacity, () => clock.GetUtcNow().UtcDateTime);
+            ICertificateManager certificates = Certificates();
+            IProfileRepository profiles = Profiles();
+            IAccountConfirmation direct = new DeviceKeyAccountConfirmation(certificates, profiles, new RsaChallengeSignatureVerifier(new RsaSignatureProvider()), challenges, clock);
+
+            ServiceRegistry registry = new ServiceRegistry();
+            registry.For<ICertificateManager>().Use(certificates);
+            registry.For<IProfileRepository>().Use(profiles);
+            registry.For<IRepository>().Use(PersistedConfirmationChallengeRepositoryShould.CreateBackingRepository(new List<ConfirmationChallengeData>()));
+            registry.For<TimeProvider>().UseSingleton(clock);
+            registry.AddDeviceKeyAccountConfirmation();
+            IAccountConfirmation registered = registry.Get<IAccountConfirmation>();
+
+            Dictionary<string, DeviceClockRun> runs = new Dictionary<string, DeviceClockRun>();
+            foreach (KeyValuePair<string, IAccountConfirmation> confirmation in new Dictionary<string, IAccountConfirmation> { ["direct"] = direct, ["registered"] = registered })
+            {
+                DateTime issuedAt = clock.GetUtcNow().UtcDateTime;
+                ConfirmationChallenge first = confirmation.Value.CreateChallenge(Handle);
+                clock.Advance(TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(1));
+                ConfirmationResult inTime = confirmation.Value.VerifySignedChallenge(Handle, SignChallenge(first, KeyPair));
+                ConfirmationChallenge second = confirmation.Value.CreateChallenge(Handle);
+                clock.Advance(TimeSpan.FromMinutes(10) + TimeSpan.FromSeconds(1));
+                ConfirmationResult late = confirmation.Value.VerifySignedChallenge(Handle, SignChallenge(second, KeyPair));
+                runs[confirmation.Key] = new DeviceClockRun(first.ExpiresUtc == issuedAt.AddMinutes(10), inTime, late);
+            }
+            return new DeviceClockOutcome(runs);
+        })
+        .TheTest
+        .ShouldPass<DeviceClockOutcome>((because, outcome) =>
+        {
+            foreach (KeyValuePair<string, DeviceClockRun> run in outcome.Runs)
+            {
+                because.ItsTrue($"{run.Key}: the challenge expires ten minutes after the host's clock", run.Value.StampedFromClock);
+                because.ItsTrue($"{run.Key}: an answer just inside confirms ({run.Value.InTime.Message})", run.Value.InTime.Confirmed);
+                // The registered store reaps on the same clock, so a late challenge may already be gone: refused either way.
+                because.ItsTrue($"{run.Key}: one just past is refused ({run.Value.Late.Message})", !run.Value.Late.Confirmed && (run.Value.Late.Message.Contains("expired") || run.Value.Late.Message.Contains("No pending challenge")));
+            }
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static ICertificateManager Certificates()
+    {
+        ICertificateManager certificateManager = Substitute.For<ICertificateManager>();
+        certificateManager.CreateSignedCertificate(Arg.Any<IActor>()).Returns(Substitute.For<X509Certificate>());
+        return certificateManager;
+    }
+
+    private static IProfileRepository Profiles()
+    {
+        IProfileRepository profileRepository = Substitute.For<IProfileRepository>();
+        profileRepository.FindPublicKeySetByHandle(Handle).Returns(new PublicKeySetData { KeySetHandle = Handle, PublicRsaKey = KeyPair.PublicKeyPem });
+        profileRepository.FindProfileByHandle(Handle).Returns(new ProfileData { PersonHandle = Handle, Name = "Jane Doe" });
+        return profileRepository;
+    }
+
+    [UnitTest]
     public void RejectExpiredChallenge()
     {
         InMemoryConfirmationChallengeRepository challengeRepository = new InMemoryConfirmationChallengeRepository();
@@ -342,4 +407,8 @@ public class DeviceKeyAccountConfirmationShould : UnitTestMenuContainer
     private sealed record ChallengePairOutcome(ConfirmationChallenge First, ConfirmationChallenge Second);
 
     private sealed record VerificationPairOutcome(ConfirmationResult First, ConfirmationResult Second);
+
+    private sealed record DeviceClockRun(bool StampedFromClock, ConfirmationResult InTime, ConfirmationResult Late);
+
+    private sealed record DeviceClockOutcome(Dictionary<string, DeviceClockRun> Runs);
 }

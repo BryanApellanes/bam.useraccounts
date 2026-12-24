@@ -29,6 +29,7 @@ public sealed class PinnedPasskeySignIn
     private readonly IConfirmationChallengeRepository _challenges;
     private readonly IPasskeyCounterStore _counters;
     private readonly PasskeyAssertionVerifier _verifier;
+    private readonly TimeProvider _clock;
 
     /// <summary>
     /// Initializes the sign-in.  Validates <paramref name="options"/> and <paramref name="credential"/>, which must
@@ -36,7 +37,19 @@ public sealed class PinnedPasskeySignIn
     /// </summary>
     /// <exception cref="ArgumentException">The options or the pinned credential are not valid.</exception>
     public PinnedPasskeySignIn(PasskeyOptions options, PinnedPasskeyCredential credential, IConfirmationChallengeRepository challenges, IPasskeyCounterStore counters, IDetachedSignatureVerifier signatureVerifier)
+        : this(options, credential, challenges, counters, signatureVerifier, TimeProvider.System)
     {
+    }
+
+    /// <summary>
+    /// Initializes the sign-in on the host's clock, which sets and checks the challenge's lifetime (bam.useraccounts#136).
+    /// Validates <paramref name="options"/> and <paramref name="credential"/>, which must share an RP id.
+    /// </summary>
+    /// <exception cref="ArgumentException">The options or the pinned credential are not valid.</exception>
+    public PinnedPasskeySignIn(PasskeyOptions options, PinnedPasskeyCredential credential, IConfirmationChallengeRepository challenges, IPasskeyCounterStore counters, IDetachedSignatureVerifier signatureVerifier, TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        _clock = clock;
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(credential);
         ArgumentNullException.ThrowIfNull(challenges);
@@ -51,12 +64,14 @@ public sealed class PinnedPasskeySignIn
         _verifier = new PasskeyAssertionVerifier(options, signatureVerifier);
     }
 
+    private DateTime Now => _clock.GetUtcNow().UtcDateTime;
+
     /// <summary>Issues a challenge for the pinned credential, to pass to <c>navigator.credentials.get</c>.</summary>
     public PasskeyRequestOptions Begin()
     {
         byte[] challenge = RandomNumberGenerator.GetBytes(32);
         string ceremonyId = Base64UrlEncoder.Default.Encode(RandomNumberGenerator.GetBytes(16));
-        _challenges.Save(new ConfirmationChallenge { PersonHandle = ChallengePrefix + ceremonyId, ChallengeBytes = challenge, ExpiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime) });
+        _challenges.Save(new ConfirmationChallenge { PersonHandle = ChallengePrefix + ceremonyId, ChallengeBytes = challenge, ExpiresUtc = Now.Add(_options.ChallengeLifetime) });
         return new PasskeyRequestOptions
         {
             Challenge = Base64UrlEncoder.Default.Encode(challenge),
@@ -85,7 +100,7 @@ public sealed class PinnedPasskeySignIn
         {
             return Failed(response.Id, PasskeyVerificationFailure.NoPendingChallenge, "no sign-in is pending for the ceremony id.");
         }
-        if (challenge.ExpiresUtc < DateTime.UtcNow)
+        if (challenge.ExpiresUtc < Now)
         {
             return Failed(response.Id, PasskeyVerificationFailure.ChallengeExpired, "the sign-in challenge has expired.");
         }
@@ -104,7 +119,7 @@ public sealed class PinnedPasskeySignIn
             return Failed(response.Id, PasskeyVerificationFailure.CounterUnavailable, "the stored sign counter could not be read: " + e.Message);
         }
 
-        PasskeyVerification verification = _verifier.Verify(response, challenge.ChallengeBytes, _credential.ToCredentialData(stored));
+        PasskeyVerification verification = _verifier.Verify(response, challenge.ChallengeBytes, _credential.ToCredentialData(stored, Now));
         if (!verification.Success || verification.AuthenticatorData is null)
         {
             return Failed(response.Id, verification.Failure, verification.Detail);

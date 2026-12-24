@@ -15,6 +15,50 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     public PasskeyCeremonyShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
 
     [UnitTest]
+    public void TimeChallengesOnTheHostsClock()
+    {
+        When.A<PasskeyFixture>("moves the host's clock a day ahead of real time, then completes a sign-up and a sign-in just inside their lifetimes and another of each just past", () => new PasskeyFixture(), (fixture) =>
+        {
+            fixture.Clock.Advance(TimeSpan.FromDays(1));
+            TimeSpan justInside = fixture.Options.ChallengeLifetime - TimeSpan.FromSeconds(1);
+            TimeSpan justPast = fixture.Options.ChallengeLifetime + TimeSpan.FromSeconds(1);
+            SyntheticAuthenticator inside = new SyntheticAuthenticator();
+            SyntheticAuthenticator past = new SyntheticAuthenticator();
+
+            PasskeyCreationOptions insideCreation = fixture.Ceremony.BeginRegistration("ivy", "Ivy");
+            PasskeyCreationOptions pastCreation = fixture.Ceremony.BeginRegistration("pat", "Pat");
+            fixture.Clock.Advance(justInside);
+            PasskeyRegistrationResult signedUp = fixture.Ceremony.CompleteRegistration("ivy", inside.Register(Base64UrlEncoder.Default.Decode(insideCreation.Challenge)) with { CeremonyId = insideCreation.CeremonyId });
+            fixture.Clock.Advance(justPast - justInside);
+            PasskeyRegistrationResult lateSignUp = fixture.Ceremony.CompleteRegistration("pat", past.Register(Base64UrlEncoder.Default.Decode(pastCreation.Challenge)) with { CeremonyId = pastCreation.CeremonyId });
+
+            PasskeyRequestOptions insideRequest = fixture.Ceremony.BeginAssertion("ivy");
+            PasskeyRequestOptions pastRequest = fixture.Ceremony.BeginAssertion("ivy");
+            fixture.Clock.Advance(justInside);
+            inside.SignCount++;
+            DateTime signedInAt = fixture.Clock.GetUtcNow().UtcDateTime;
+            PasskeySignInResult signedIn = fixture.Ceremony.CompleteAssertion(inside.Assert(Base64UrlEncoder.Default.Decode(insideRequest.Challenge), ceremonyId: insideRequest.CeremonyId));
+            fixture.Clock.Advance(justPast - justInside);
+            inside.SignCount++;
+            PasskeySignInResult lateSignIn = fixture.Ceremony.CompleteAssertion(inside.Assert(Base64UrlEncoder.Default.Decode(pastRequest.Challenge), ceremonyId: pastRequest.CeremonyId));
+            DateTime lastUsed = fixture.Credentials.FindByCredentialId(inside.CredentialIdBase64Url)!.LastUsedUtc ?? DateTime.MinValue;
+            return new ClockOutcome(signedUp, lateSignUp, signedIn, lateSignIn, lastUsed, signedInAt);
+        })
+        .TheTest
+        .ShouldPass<ClockOutcome>((because, outcome) =>
+        {
+            // A ceremony on the system clock would stamp or check a day off the host's clock and get one of each pair wrong.
+            because.ItsTrue($"a sign-up just inside its lifetime on the host's clock completes ({outcome.SignedUp.Failure})", outcome.SignedUp.Success);
+            because.ItsTrue($"one just past it is refused as expired ({outcome.LateSignUp.Failure})", outcome.LateSignUp.Failure == PasskeyVerificationFailure.ChallengeExpired);
+            because.ItsTrue($"a sign-in just inside its lifetime completes ({outcome.SignedIn.Failure})", outcome.SignedIn.Success);
+            because.ItsTrue($"one just past it is refused as expired ({outcome.LateSignIn.Failure})", outcome.LateSignIn.Failure == PasskeyVerificationFailure.ChallengeExpired);
+            because.ItsTrue($"the passkey's last use is the host's clock at the sign-in that completed ({outcome.LastUsed:o}, clock {outcome.SignedInAt:o})", outcome.LastUsed == outcome.SignedInAt);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void IssueCreationOptions()
     {
         After.Setup(reg => reg.Set(new PasskeyFixture()))
@@ -187,12 +231,9 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             PasskeyRegistrationResult wrongChallenge = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = pending.CeremonyId });
             PasskeyRegistrationResult consumed = fixture.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = pending.CeremonyId });
 
-            PasskeyFixture expiring = new PasskeyFixture(new PasskeyOptions
-            {
-                RpId = "lumberjack.live", RpName = "Lumberjack", AllowedOrigins = new List<string> { "https://lumberjack.live" }, ChallengeLifetime = TimeSpan.FromMilliseconds(1)
-            });
+            PasskeyFixture expiring = new PasskeyFixture();
             PasskeyCreationOptions expiringCreation = expiring.Ceremony.BeginRegistration(PasskeyFixture.Handle, "Jane Doe");
-            Thread.Sleep(30);
+            expiring.Clock.Advance(expiring.Options.ChallengeLifetime + TimeSpan.FromSeconds(1));
             PasskeyRegistrationResult expired = expiring.Ceremony.CompleteRegistration(PasskeyFixture.Handle, authenticator.Register(Base64UrlEncoder.Default.Decode(expiringCreation.Challenge)) with { CeremonyId = expiringCreation.CeremonyId });
 
             fixture.RegistrarThrows = new PublicKeySetConflictException(PasskeyFixture.Handle);
@@ -752,7 +793,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             PasskeyRegistrationResult retryWhileFresh = fixture.Register(new SyntheticAuthenticator());
             bool pendingAfterFreshRetry = custody.FindByCredentialId(first.CredentialIdBase64Url)?.Pending ?? false;
 
-            afterFault!.CreatedUtc = DateTime.UtcNow.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1);
+            afterFault!.CreatedUtc = fixture.Clock.GetUtcNow().UtcDateTime.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1);
             fixture.ResolveThrows = new InvalidOperationException("registrar offline");
             PasskeyRegistrationResult retryRegistrarOffline = fixture.Register(new SyntheticAuthenticator());
             PasskeyCredentialData? afterOffline = custody.FindByCredentialId(first.CredentialIdBase64Url);
@@ -796,6 +837,49 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void SettleAStalePendingRowOnTheHostsClock()
+    {
+        After.Setup(reg => reg.Set(new PasskeyFixture()))
+        .When<PasskeyFixture>("on a clock a day ahead, leaves a pending row after a registrar fault, then registers again just inside and just past the grace", (fixture, reg) =>
+        {
+            fixture.Clock.Advance(TimeSpan.FromDays(1));
+            SyntheticAuthenticator committed = new SyntheticAuthenticator();
+            fixture.RegistrarThrowsAfterStoring = new TimeoutException("registrar timed out after committing");
+            DateTime storedAt = fixture.Clock.GetUtcNow().UtcDateTime;
+            try
+            {
+                fixture.Register(committed);
+            }
+            catch (TimeoutException)
+            {
+                // The fault leaves the row pending; that is the state under test.
+            }
+            fixture.RegistrarThrowsAfterStoring = null;
+            PasskeyCredentialData? stored = fixture.Credentials.FindByCredentialId(committed.CredentialIdBase64Url);
+            bool stampedFromClock = stored is not null && stored.Pending && stored.CreatedUtc == storedAt;
+
+            fixture.Clock.Advance(PasskeyCeremony.PendingCredentialGrace - TimeSpan.FromMinutes(1));
+            fixture.Register(new SyntheticAuthenticator());
+            bool pendingJustInside = fixture.Credentials.FindByCredentialId(committed.CredentialIdBase64Url)?.Pending ?? false;
+
+            fixture.Clock.Advance(TimeSpan.FromMinutes(2));
+            fixture.Register(new SyntheticAuthenticator());
+            PasskeyCredentialData? afterGrace = fixture.Credentials.FindByCredentialId(committed.CredentialIdBase64Url);
+            return new StalePendingClockOutcome(stampedFromClock, pendingJustInside, afterGrace is not null && !afterGrace.Pending);
+        })
+        .TheTest
+        .ShouldPass<StalePendingClockOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the pending row is stamped from the host's clock", outcome.StampedFromClock);
+            because.ItsTrue("just inside the grace it is left pending", outcome.PendingJustInside);
+            // On the system clock, a day behind, the row would never look stale.
+            because.ItsTrue("just past it, it is settled (the registrar holds its key, so it is activated)", outcome.SettledJustPast);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void KeepTheRowWhenTheRegistrarFaultsAfterStoringTheKeySet()
     {
         After.Setup(reg => reg.Set(new PasskeyFixture()))
@@ -815,7 +899,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             fixture.RegistrarThrowsAfterStoring = null;
             PasskeyCredentialData? kept = fixture.Credentials.FindByCredentialId(committed.CredentialIdBase64Url);
             bool keptPending = kept?.Pending ?? false;
-            kept!.CreatedUtc = DateTime.UtcNow.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1);
+            kept!.CreatedUtc = fixture.Clock.GetUtcNow().UtcDateTime.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1);
             PasskeyRegistrationResult retry = fixture.Register(new SyntheticAuthenticator());
             committed.SignCount = 2;
             PasskeySignInResult signIn = fixture.SignIn(committed);
@@ -839,7 +923,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
 
             // A stale pending row that carries the registered key but was never marked as the key
             // set is not an accepted credential: it is removed, not activated.
-            PasskeyCredentialData unmarked = PendingRow("unmarked-person", "unmarked-cred", DateTime.UtcNow.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1));
+            PasskeyCredentialData unmarked = PendingRow("unmarked-person", "unmarked-cred", fixture.Clock.GetUtcNow().UtcDateTime.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1));
             unmarked.IsRegisteredKeySet = false;
             fixture.Accepted["unmarked-person"] = new PublicKeySetData { KeySetHandle = "unmarked-person", PublicEccKey = unmarked.PublicKeyPem };
             fixture.Credentials.Save(unmarked);
@@ -961,4 +1045,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     private sealed record AssertionFailureOutcome(PasskeyRequestOptions Discoverable, PasskeySignInResult Discovered, PasskeySignInResult NullResponse, PasskeySignInResult UnknownCeremony,
         PasskeySignInResult UnknownCredential, PasskeySignInResult Regressed, bool Flagged, PasskeySignInResult Tampered, long SignCountAfterTamper);
     private sealed record RequestOutcome(ConfirmationChallenge Challenge, PasskeyRequestOptions Request, SyntheticAuthenticator Authenticator);
+    private sealed record ClockOutcome(PasskeyRegistrationResult SignedUp, PasskeyRegistrationResult LateSignUp, PasskeySignInResult SignedIn, PasskeySignInResult LateSignIn, DateTime LastUsed, DateTime SignedInAt);
+
+    private sealed record StalePendingClockOutcome(bool StampedFromClock, bool PendingJustInside, bool SettledJustPast);
 }

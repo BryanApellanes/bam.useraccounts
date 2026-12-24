@@ -67,8 +67,9 @@ public sealed class AdminPasskeySignIn
         try
         {
             DirectoryInfo counters = new DirectoryInfo(Path.GetFullPath(settings.CounterDirectory, contentRoot));
-            return new AdminPasskeySignIn(new PinnedPasskeySignIn(options, credential, new InMemoryConfirmationChallengeRepository(),
-                new FilePasskeyCounterStore(counters), new DetachedSignatureVerifier()), options.ChallengeLifetime, time);
+            return new AdminPasskeySignIn(new PinnedPasskeySignIn(options, credential,
+                new InMemoryConfirmationChallengeRepository(InMemoryConfirmationChallengeRepository.DefaultCapacity, () => time.GetUtcNow().UtcDateTime),
+                new FilePasskeyCounterStore(counters), new DetachedSignatureVerifier(), time), options.ChallengeLifetime, time);
         }
         catch (ArgumentException ex)
         {

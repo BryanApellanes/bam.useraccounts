@@ -53,6 +53,7 @@ public class PersistedConfirmationChallengeRepository : IConfirmationChallengeRe
     public const int DefaultMaxCachedChallenges = 10000;
 
     private readonly IRepository _repository;
+    private readonly TimeProvider _clock;
     private readonly Dictionary<string, ConfirmationChallengeData> _pendingByHandle = new();
     private readonly object _lock = new();
     private DateTime _lastReapedUtc = DateTime.MinValue;
@@ -64,7 +65,20 @@ public class PersistedConfirmationChallengeRepository : IConfirmationChallengeRe
     /// </summary>
     /// <param name="repository">The durable store pending challenges are persisted to.</param>
     public PersistedConfirmationChallengeRepository(IRepository repository)
+        : this(repository, TimeProvider.System)
     {
+    }
+
+    /// <summary>
+    /// Initializes a new instance over the specified backing repository and the host's clock,
+    /// which decides when a pending challenge has expired and is reaped (bam.useraccounts#136).
+    /// </summary>
+    /// <param name="repository">The durable store pending challenges are persisted to.</param>
+    /// <param name="clock">The host's clock.</param>
+    public PersistedConfirmationChallengeRepository(IRepository repository, TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        _clock = clock;
         _repository = repository;
         _repository.AddType<ConfirmationChallengeData>();
     }
@@ -211,7 +225,7 @@ public class PersistedConfirmationChallengeRepository : IConfirmationChallengeRe
     /// </summary>
     private void ReapExpired()
     {
-        DateTime nowUtc = DateTime.UtcNow;
+        DateTime nowUtc = _clock.GetUtcNow().UtcDateTime;
         if (nowUtc - _lastReapedUtc < ReapInterval)
         {
             return;

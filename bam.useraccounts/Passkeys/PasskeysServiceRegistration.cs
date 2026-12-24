@@ -1,5 +1,6 @@
 using Bam.DependencyInjection;
 using Bam.Encryption;
+using Bam.Protocol;
 using Bam.Protocol.Data;
 
 namespace Bam.UserAccounts.Passkeys;
@@ -28,10 +29,15 @@ public static class PasskeysServiceRegistration
     /// and <see cref="DetachedSignatureVerifier"/> are bound as singletons.  Recovery custody
     /// (<see cref="IKeySetRecoveryRepository"/>) is likewise respected, else
     /// <see cref="PersistedKeySetRecoveryRepository"/> when the registry has an <c>IRepository</c>,
-    /// else <see cref="InMemoryKeySetRecoveryRepository"/> with a warning.  The persisted
-    /// repositories are constructed at registration, so the host registry must already provide
-    /// <c>IRepository</c>, and must provide <c>IPublicKeySetRegistrar</c>, <c>IProfileRepository</c>
-    /// and <c>ICertificateManager</c> by the time the ceremony and confirmation are resolved.
+    /// else <see cref="InMemoryKeySetRecoveryRepository"/> with a warning.  The persisted credential
+    /// repository is constructed at registration, so the host registry must already provide
+    /// <c>IRepository</c> unless it binds its own credential custody.  The persisted challenge and
+    /// recovery stores are built on first use, one each, over the registry's <c>IRepository</c> and
+    /// clock, so a missing <c>IRepository</c> surfaces when they are first resolved.  The registry
+    /// must provide <c>IPublicKeySetRegistrar</c>, <c>IProfileRepository</c> and
+    /// <c>ICertificateManager</c> by the time the ceremony and confirmation are resolved.  The
+    /// ceremony, the confirmation, the handover, the recovery and the stores read the registry's
+    /// <see cref="TimeProvider"/> when it binds one, else the system clock (bam.useraccounts#136).
     /// </para>
     /// </summary>
     /// <param name="registry">The host registry.</param>
@@ -51,7 +57,7 @@ public static class PasskeysServiceRegistration
         }
         if (!registry.Contains<IConfirmationChallengeRepository>())
         {
-            registry.For<IConfirmationChallengeRepository>().UseSingleton<PersistedConfirmationChallengeRepository>();
+            registry.For<IConfirmationChallengeRepository>().Use<PersistedConfirmationChallengeRepository>(RegistryClock.SingleChallengeRepository());
         }
         if (!registry.Contains<IPasskeyCredentialRepository>())
         {
@@ -61,7 +67,16 @@ public static class PasskeysServiceRegistration
         {
             if (registry.Contains<Bam.Data.Repositories.IRepository>())
             {
-                registry.For<IKeySetRecoveryRepository>().UseSingleton<PersistedKeySetRecoveryRepository>();
+                PersistedKeySetRecoveryRepository? recoveries = null;
+                object recoveriesGate = new object();
+                // One instance, built on first use over the registry's store and clock.
+                registry.For<IKeySetRecoveryRepository>().Use<PersistedKeySetRecoveryRepository>(reg =>
+                {
+                    lock (recoveriesGate)
+                    {
+                        return recoveries ??= new PersistedKeySetRecoveryRepository(reg.Get<Bam.Data.Repositories.IRepository>(), Clock(reg));
+                    }
+                });
             }
             else
             {
@@ -78,17 +93,17 @@ public static class PasskeysServiceRegistration
         registry
             .For<PasskeyRegistrationVerifier>().Use<PasskeyRegistrationVerifier>()
             .For<PasskeyAssertionVerifier>().Use<PasskeyAssertionVerifier>()
-            .For<PasskeyCeremony>().Use<PasskeyCeremony>()
-            .For<IPasskeyCeremony>().Use<PasskeyCeremony>()
+            .For<PasskeyCeremony>().Use<PasskeyCeremony>(reg => Ceremony(reg))
+            .For<IPasskeyCeremony>().Use<PasskeyCeremony>(reg => Ceremony(reg))
             .For<PasskeyChallengeSignatureVerifier>().Use<PasskeyChallengeSignatureVerifier>()
-            .For<PasskeyAccountConfirmation>().Use<PasskeyAccountConfirmation>();
+            .For<PasskeyAccountConfirmation>().Use<PasskeyAccountConfirmation>(reg => Confirmation(reg));
         if (!registry.Contains<IChallengeSignatureVerifier>())
         {
             registry.For<IChallengeSignatureVerifier>().Use<PasskeyChallengeSignatureVerifier>();
         }
         if (!registry.Contains<IAccountConfirmation>())
         {
-            registry.For<IAccountConfirmation>().Use<PasskeyAccountConfirmation>();
+            registry.For<IAccountConfirmation>().Use<PasskeyAccountConfirmation>(reg => Confirmation(reg));
         }
 
         // The handover and the recovery are always bound; each is available only once its rotation
@@ -108,7 +123,8 @@ public static class PasskeysServiceRegistration
             reg.Contains<KeySetRotationProofs>() ? reg.Get<KeySetRotationProofs>() : null,
             reg.Get<IConfirmationChallengeRepository>(),
             reg.Get<PasskeyOptions>(),
-            reg.Get<IKeySetRecovery>()));
+            reg.Get<IKeySetRecovery>(),
+            Clock(reg)));
         if (registry.Contains<KeySetRotationProofs>())
         {
             registry.AddPasskeyKeySetRotation();
@@ -203,6 +219,19 @@ public static class PasskeysServiceRegistration
 
     private static TimeProvider Clock(ServiceRegistry registry)
     {
-        return registry.Contains<TimeProvider>() ? registry.Get<TimeProvider>() : TimeProvider.System;
+        return RegistryClock.From(registry);
+    }
+
+    // Built explicitly so the ceremony and the confirmation read the registry's clock (bam.useraccounts#136).
+    private static PasskeyCeremony Ceremony(ServiceRegistry reg)
+    {
+        return new PasskeyCeremony(reg.Get<PasskeyOptions>(), reg.Get<IConfirmationChallengeRepository>(), reg.Get<IPasskeyCredentialRepository>(),
+            reg.Get<PasskeyRegistrationVerifier>(), reg.Get<PasskeyAssertionVerifier>(), reg.Get<IPublicKeySetRegistrar>(), Clock(reg));
+    }
+
+    internal static PasskeyAccountConfirmation Confirmation(ServiceRegistry reg)
+    {
+        return new PasskeyAccountConfirmation(reg.Get<PasskeyOptions>(), reg.Get<ICertificateManager>(), reg.Get<IProfileRepository>(),
+            reg.Get<PasskeyChallengeSignatureVerifier>(), reg.Get<IConfirmationChallengeRepository>(), Clock(reg));
     }
 }

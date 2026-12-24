@@ -178,7 +178,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
         {
             PersonHandle = RecoveryPrefix + recoveryId,
             ChallengeBytes = Encoding.UTF8.GetBytes(PasskeyJson.Serialize(state)),
-            ExpiresUtc = DateTime.UtcNow.Add(_options.ChallengeLifetime)
+            ExpiresUtc = Now.Add(_options.ChallengeLifetime)
         });
         Log.Info("Key-set recovery begun for {0}: heir passkey {1}{2}", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(heir.CredentialId),
             removes is null ? string.Empty : ", removing " + WebAuthnText.Printable(removes.CredentialId));
@@ -211,7 +211,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
         // Taken whatever happens next: a recovery id works once.
         ConfirmationChallenge? row = _challenges.Take(RecoveryPrefix + recoveryId);
         BeginState? state = Read(row);
-        if (row is null || state is null || DateTime.UtcNow > row.ExpiresUtc || !string.Equals(state.Handle, personHandle, StringComparison.Ordinal))
+        if (row is null || state is null || Now > row.ExpiresUtc || !string.Equals(state.Handle, personHandle, StringComparison.Ordinal))
         {
             return Failed(personHandle, KeySetRecoveryRefusal.RecoveryExpired, "the recovery id is unknown, used, expired or another person's.");
         }

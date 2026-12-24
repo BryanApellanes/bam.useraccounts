@@ -312,9 +312,9 @@ public class KeySetHandoverShould : UnitTestMenuContainer
             KeySetHandoverRefusal pendingKeySet = fixture.Handover.Begin(Handle, firstId, secondId, null).Refusal;
             keySetRow.Pending = false;
 
-            fixture.Options.ChallengeLifetime = TimeSpan.FromMilliseconds(1);
             KeySetHandoverStart start = fixture.Handover.Begin(Handle, firstId, secondId, null);
-            Thread.Sleep(50);
+            // The handover's lifetime follows the host's clock (bam.useraccounts#136): move it past, no waiting.
+            fixture.Clock.Advance(fixture.Options.ChallengeLifetime + TimeSpan.FromSeconds(1));
             KeySetHandoverResult expired = fixture.Handover.Complete(Handle, start.HandoverId, HandoverFixture.AssertionJson(first, start));
 
             return new PendingExpiryOutcome(pendingHeir, pendingKeySet, start.Success, expired.Refusal, fixture.KeySetIs(first),

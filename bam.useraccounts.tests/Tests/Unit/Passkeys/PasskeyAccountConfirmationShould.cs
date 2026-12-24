@@ -41,7 +41,8 @@ public class PasskeyAccountConfirmationShould : UnitTestMenuContainer
                 Certificates,
                 Profiles,
                 new PasskeyChallengeSignatureVerifier(Fixture.Ceremony, Fixture.Credentials),
-                Fixture.Challenges);
+                Fixture.Challenges,
+                Fixture.Clock);
         }
 
         public PasskeyFixture Fixture { get; }
@@ -86,6 +87,37 @@ public class PasskeyAccountConfirmationShould : UnitTestMenuContainer
             because.ItsTrue("message says passkey", outcome.Result.Message == "Account confirmed via passkey");
             because.ItsTrue("sign count is recorded through the adapter", outcome.SignCount == 4);
             because.ItsTrue("challenge is single-use", !outcome.Again.Confirmed && outcome.Again.Message.Contains("No pending challenge"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void TimeTheChallengeOnTheHostsClock()
+    {
+        After.Setup(reg => reg.Set(new Harness()))
+        .When<Harness>("on a clock a day ahead, creates a challenge, answers one just inside its lifetime and one just past", (harness, reg) =>
+        {
+            harness.ServedKeySet = harness.KeySet;
+            harness.Fixture.Clock.Advance(TimeSpan.FromDays(1));
+            TimeSpan lifetime = harness.Fixture.Options.ChallengeLifetime;
+            DateTime issuedAt = harness.Fixture.Clock.GetUtcNow().UtcDateTime;
+            ConfirmationChallenge first = harness.Confirmation.CreateChallenge(PasskeyFixture.Handle);
+            harness.Fixture.Clock.Advance(lifetime - TimeSpan.FromSeconds(1));
+            harness.Authenticator.SignCount = 10;
+            ConfirmationResult inTime = harness.Confirmation.VerifySignedChallenge(PasskeyFixture.Handle, harness.Answer(first));
+            ConfirmationChallenge second = harness.Confirmation.CreateChallenge(PasskeyFixture.Handle);
+            harness.Fixture.Clock.Advance(lifetime + TimeSpan.FromSeconds(1));
+            harness.Authenticator.SignCount = 11;
+            ConfirmationResult late = harness.Confirmation.VerifySignedChallenge(PasskeyFixture.Handle, harness.Answer(second));
+            return new ConfirmationClockOutcome(first.ExpiresUtc == issuedAt.Add(lifetime), inTime, late);
+        })
+        .TheTest
+        .ShouldPass<ConfirmationClockOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the challenge expires one lifetime after the host's clock, not the system's", outcome.StampedFromClock);
+            because.ItsTrue($"an answer just inside the lifetime confirms ({outcome.InTime.Message})", outcome.InTime.Confirmed);
+            because.ItsTrue($"one just past it is refused as expired ({outcome.Late.Message})", !outcome.Late.Confirmed && outcome.Late.Message.Contains("expired", StringComparison.OrdinalIgnoreCase));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -157,6 +189,7 @@ public class PasskeyAccountConfirmationShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    private sealed record ConfirmationClockOutcome(bool StampedFromClock, ConfirmationResult InTime, ConfirmationResult Late);
     private sealed record ConfirmOutcome(DateTime Before, ConfirmationChallenge Challenge, PasskeyRequestOptions Request, ConfirmationResult Result, ConfirmationResult Again, List<IActor> IssuedFor, long SignCount);
     private sealed record RefusalOutcome(ConfirmationResult NoPending, ConfirmationResult Garbage, ConfirmationResult OtherPersonsCredential, ConfirmationResult WrongBytes, ConfirmationResult NoKeySet, ConfirmationResult ForeignKeySet, ConfirmationResult SecondCredential,
         ConfirmationResult PendingCredential, ConfirmationResult ActivatedCredential);

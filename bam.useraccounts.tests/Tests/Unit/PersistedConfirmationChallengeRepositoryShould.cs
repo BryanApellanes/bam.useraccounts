@@ -2,6 +2,7 @@ using Bam.Data.Repositories;
 using Bam.DependencyInjection;
 using Bam.Test;
 using Bam.UserAccounts;
+using Bam.UserAccounts.Tests.TestClasses;
 using NSubstitute;
 
 namespace Bam.UserAccounts.Tests.Unit;
@@ -32,7 +33,7 @@ public class PersistedConfirmationChallengeRepositoryShould : UnitTestMenuContai
         reg.For<IConfirmationChallengeRepository>().Use(CreateRepository(backingRepository));
     }
 
-    private static IRepository CreateBackingRepository(List<ConfirmationChallengeData> store)
+    internal static IRepository CreateBackingRepository(List<ConfirmationChallengeData> store)
     {
         IRepository backingRepository = Substitute.For<IRepository>();
         // The predicate overload applies the ACTUAL production predicate to the store list — the
@@ -101,6 +102,35 @@ public class PersistedConfirmationChallengeRepositoryShould : UnitTestMenuContai
             because.ItsTrue("person handle round-trips", challenge.PersonHandle == "person-abc");
             because.ItsTrue("challenge bytes round-trip through base64", challenge.ChallengeBytes.SequenceEqual(new byte[] { 9, 8, 7, 6 }));
             because.ItsTrue("expiry round-trips", challenge.ExpiresUtc == new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReapOnTheHostsClock()
+    {
+        When.A<ManualClock>("on a clock a day behind real time, saves a challenge that lives five minutes, then saves another and takes the first; then moves the clock past it", () => new ManualClock(), (clock) =>
+        {
+            clock.Advance(TimeSpan.FromDays(-1));
+            List<ConfirmationChallengeData> store = new List<ConfirmationChallengeData>();
+            PersistedConfirmationChallengeRepository repository = new PersistedConfirmationChallengeRepository(CreateBackingRepository(store), clock) { ReapInterval = TimeSpan.Zero };
+            DateTime expires = clock.GetUtcNow().UtcDateTime.AddMinutes(5);
+            repository.Save(new ConfirmationChallenge { PersonHandle = "kept", ChallengeBytes = new byte[] { 1 }, ExpiresUtc = expires });
+            repository.Save(NewChallenge("other", new byte[] { 2 }));
+            ConfirmationChallenge? kept = repository.Take("kept");
+            repository.Save(new ConfirmationChallenge { PersonHandle = "reaped", ChallengeBytes = new byte[] { 3 }, ExpiresUtc = expires });
+            clock.Advance(TimeSpan.FromMinutes(6));
+            repository.Save(NewChallenge("trigger", new byte[] { 4 }));
+            bool reapedRowGone = store.All(row => row.PersonHandle != "reaped");
+            return new ReapClockOutcome(kept, reapedRowGone);
+        })
+        .TheTest
+        .ShouldPass<ReapClockOutcome>((because, outcome) =>
+        {
+            // On the system clock the challenge, five minutes past a day ago, would be reaped at once.
+            because.ItsTrue("a challenge still live on the host's clock survives the next save's reap and can be taken", outcome.Kept?.ChallengeBytes.SequenceEqual(new byte[] { 1 }) == true);
+            because.ItsTrue("once the host's clock passes its expiry, the next save reaps it", outcome.ReapedRowGone);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -362,4 +392,6 @@ public class PersistedConfirmationChallengeRepositoryShould : UnitTestMenuContai
     private sealed record StaleClaimOutcome(ConfirmationChallenge? Taken);
 
     private sealed record ClaimLostOutcome(ConfirmationChallenge? Taken);
+
+    private sealed record ReapClockOutcome(ConfirmationChallenge? Kept, bool ReapedRowGone);
 }
