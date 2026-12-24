@@ -4,10 +4,12 @@ using System.Text;
 using Bam.DependencyInjection;
 using Bam.Encryption;
 using Bam.Protocol;
+using Bam.Protocol.AspNetCore;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
 using Bam.Test;
 using Bam.UserAccounts.Oidc;
+using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
 using Bam.UserAccounts.Web.Oidc;
 using Bam.UserAccounts.Web.Tests.TestClasses;
@@ -108,10 +110,11 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     [UnitTest]
     public void RefuseAnActorClientWhoseIdWasTakenBySignUp()
     {
-        When.A<string>("signs up with an actor client's id as the handle, then signs a client assertion for that client with the passkey (#156 review)", () => "bambot", (actor) =>
+        When.A<string>("signs up with an actor client's id as the handle over the real account store, then signs a client assertion for that client with the passkey (#156 review)", () => Path.Combine(Path.GetTempPath(), "oidc-actor-" + Guid.NewGuid().ToString("N")), (root) =>
         {
+            const string actor = "bambot";
             using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            using AccountHost host = SplitHost(Substitute.For<Bam.Data.Repositories.IRepository>(), actor);
+            using AccountHost host = SplitHost(Substitute.For<Bam.Data.Repositories.IRepository>(), actor, RealAccountStore(root));
             SyntheticAuthenticator mallory = new SyntheticAuthenticator();
             host.SignUp(actor, "Mallory", mallory);
             Dictionary<string, object> claims = new Dictionary<string, object>
@@ -470,7 +473,22 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     /// <summary>The host bam.sites composes: the OpenID registry holds only key custody, the account registry everything else (#155).</summary>
-    private static AccountHost SplitHost(Bam.Data.Repositories.IRepository repository, string? actorClient = null)
+    /// <summary>The persistent account store a deployed site uses, where sign-up registers each passkey as a key set.</summary>
+    private static ServiceRegistry RealAccountStore(string root)
+    {
+        string database = Path.Combine(root, "db");
+        Directory.CreateDirectory(database);
+        return PasskeyAccountStore.Create(new PasskeyAccountStoreOptions
+        {
+            ActorStores = new ServiceRegistry().AddPersistentActorStores(
+                new ActorStoreOptions { DataRoot = Path.Combine(root, "accounts"), ServerName = "accounts-test" },
+                new ActorAuthenticationOptions { Enabled = false }),
+            AccountDatabase = new Bam.Data.SQLite.SQLiteDatabase(database, "accounts"),
+            ServerName = "accounts-test",
+        });
+    }
+
+    private static AccountHost SplitHost(Bam.Data.Repositories.IRepository repository, string? actorClient = null, ServiceRegistry? store = null)
     {
         ServiceRegistry keys = new ServiceRegistry();
         keys.For<INamedKeyStorage>().UseSingleton(new MemoryNamedKeyStorage());
@@ -488,7 +506,8 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },
         };
         return new AccountHost(
-            bind: registry => registry.For<Bam.Data.Repositories.IRepository>().UseSingleton(repository),
+            store: store,
+            bind: store is null ? registry => registry.For<Bam.Data.Repositories.IRepository>().UseSingleton(repository) : null,
             services: (services, registry) =>
             {
                 services.AddOidcProvider(keys, options);
