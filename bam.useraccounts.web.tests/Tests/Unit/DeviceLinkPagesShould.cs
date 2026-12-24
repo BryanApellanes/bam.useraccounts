@@ -135,5 +135,56 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
         public AccountReply? SignInReturning { get; init; }
     }
 
+    [UnitTest]
+    public void TimeTheLinkedNoticeOnTheHostsClock()
+    {
+        When.A<ManualClock>("on a host clock eight days ahead of real time, links a phone, reads the manage page, then lets the host clock pass the notice window", () => new ManualClock(), (clock) =>
+        {
+            // Ahead, not behind: a clock behind real time issues session cookies the test client already treats as expired.
+            clock.Advance(TimeSpan.FromDays(8));
+            using AccountHost host = new AccountHost(site => site.DeviceLinking.Enabled = true, bind: registry => registry.For<TimeProvider>().UseSingleton(clock));
+            SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+            string session = host.SignUp("alice", "Alice", laptop).SessionCookie!;
+            AccountReply finished = LinkPhone(host, laptop, session);
+            AccountReply fresh = host.Get("/account", session);
+            clock.Advance(Bam.UserAccounts.Web.Pages.Manage.LinkedNoticeWindow + TimeSpan.FromMinutes(1));
+            AccountReply later = host.Get("/account", session);
+            return new LinkedClockOutcome(finished, fresh, later);
+        })
+        .TheTest
+        .ShouldPass<LinkedClockOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the phone finished linking ({outcome.Finished.Status} {outcome.Finished.ErrorCode})", outcome.Finished.Status == HttpStatusCode.OK);
+            because.ItsTrue($"just after linking, the manage page warns about it ({outcome.Fresh.Status})", outcome.Fresh.Body.Contains("account-linked-notice", StringComparison.Ordinal));
+            // On the system clock, still a week and more behind the link's EndedUtc, the warning would never end.
+            because.ItsFalse($"once the host's clock passes the window, the warning is gone ({outcome.Later.Status})", outcome.Later.Body.Contains("account-linked-notice", StringComparison.Ordinal));
+            because.ItsTrue("and the page still renders for the signed-in person", outcome.Later.Status == HttpStatusCode.OK && outcome.Later.Body.Contains("data-account-action", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    // Links a phone to the session's account, approved with the laptop's passkey; returns the phone's finish reply.
+    private static AccountReply LinkPhone(AccountHost host, SyntheticAuthenticator laptop, string session)
+    {
+        DeviceLinkOpenedResponse opened = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Chrome on Android", Platform = "Chrome on Android" }).As<DeviceLinkOpenedResponse>();
+        DeviceLinkApprovalBeginResponse start = host.Post(Link + "approve/begin", new DeviceLinkCodeRequest { Code = opened.UserCode }, session).As<DeviceLinkApprovalBeginResponse>();
+        laptop.SignCount++;
+        host.Post(Link + "approve/complete", new DeviceLinkApprovalCompleteRequest
+        {
+            LinkId = start.LinkId,
+            Credential = laptop.Assert(Base64UrlEncoder.Default.Decode(start.Options.Challenge), start.Options.CeremonyId)
+        }, session);
+        DeviceLinkClaimResponse claimed = host.Post(Link + "claim", new DeviceLinkClaimRequest { LinkId = opened.LinkId, LinkSecret = opened.LinkSecret }).As<DeviceLinkClaimResponse>();
+        return host.Post(Link + "finish", new DeviceLinkFinishRequest
+        {
+            LinkId = opened.LinkId,
+            LinkSecret = opened.LinkSecret,
+            Credential = new SyntheticAuthenticator().Register(Base64UrlEncoder.Default.Decode(claimed.Options.Challenge))
+        });
+    }
+
+    private sealed record LinkedClockOutcome(AccountReply Finished, AccountReply Fresh, AccountReply Later);
+
     private sealed record NoticeOutcome(AccountReply Finished, AccountReply Renamed, AccountReply Manage, AccountReply PhonePage, string PhoneCredential);
 }

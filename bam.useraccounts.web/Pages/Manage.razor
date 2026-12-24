@@ -12,6 +12,7 @@
 @inject IKeySetRecovery Recovery
 @inject Bam.Protocol.Data.IPublicKeySetRegistrar Registrar
 @inject IServiceProvider Services
+@inject TimeProvider Clock
 
 <AccountLayout Title="@Site.Strings.ManageTitle" RecoveryAvailable="@_recoveryAvailable">
     <p class="account-who">@_displayName <span class="text-muted">@_handle</span></p>
@@ -181,7 +182,8 @@
         // Sign-up writes the profile after the passkey claims the handle. If that write failed,
         // the page asks for the details again rather than writing a profile the person didn't give.
         _profileComplete = SignUp.HasProfile(handle);
-        _recentlyLinked = RecentlyLinked(handle, DateTime.UtcNow - LinkedNoticeWindow);
+        // The host's clock, the one DeviceLinking stamps EndedUtc from (bam.useraccounts#139).
+        _recentlyLinked = RecentlyLinked(handle, Clock.GetUtcNow().UtcDateTime - LinkedNoticeWindow);
     }
 
     // Devices linked to the account lately whose passkey is still on it, newest first. The device
