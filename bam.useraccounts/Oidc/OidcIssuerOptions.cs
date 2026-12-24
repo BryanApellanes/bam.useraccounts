@@ -141,6 +141,17 @@ public sealed record OidcIssuerOptions
                     problems.Add($"Resource '{resource.Resource}' scope '{scope}' is blank, not a scope token, or an OpenID scope.");
                 }
             }
+            foreach (KeyValuePair<string, string> description in resource.ScopeDescriptions ?? new Dictionary<string, string>())
+            {
+                if (!resource.Scopes.ContainsKey(description.Key))
+                {
+                    problems.Add($"Resource '{resource.Resource}' describes scope '{description.Key}', which it doesn't have.");
+                }
+                if (string.IsNullOrWhiteSpace(description.Value) || description.Value.Length > ProtectedResourceRecord.MaxScopeDescriptionLength || description.Value.Any(char.IsControl))
+                {
+                    problems.Add($"Resource '{resource.Resource}' scope '{description.Key}' needs a description of 1 to {ProtectedResourceRecord.MaxScopeDescriptionLength} characters on one line.");
+                }
+            }
         }
     }
 
