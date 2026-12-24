@@ -25,7 +25,7 @@ internal sealed class OidcTokenKit
 
     public static readonly DateTimeOffset Now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
 
-    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true)
+    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false)
     {
         Clock = new FixedClock(Now);
         Options = new OidcIssuerOptions
@@ -52,7 +52,7 @@ internal sealed class OidcTokenKit
         Credentials = new InMemoryPasskeyCredentialRepository();
         Credentials.Save(new PasskeyCredentialData { PersonHandle = Handle, CredentialId = CredentialId, UserHandle = "u-1", PublicKeyPem = "pem" });
         DpopNonces = new KitNonceStore { Forced = forcedDpopClaim };
-        AssertionNonces = new KitNonceStore();
+        AssertionNonces = new KitNonceStore { Forced = forcedAssertionClaim, Throws = assertionStoreThrows };
         ActorKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         KeySetResolver = new KitKeySetResolver(actorKeysRegistered ? ActorKey.ExportSubjectPublicKeyInfoPem() : null);
         People = new KitPeople();
@@ -189,10 +189,17 @@ internal sealed class KitNonceStore : IRequestProofNonceStore
 
     public NonceClaimResult? Forced { get; set; }
 
+    public bool Throws { get; set; }
+
     public List<string> Scopes { get; } = new List<string>();
 
     public NonceClaimResult TryClaim(string scope, string nonce, DateTimeOffset expiresAt, DateTimeOffset now)
     {
+        if (Throws)
+        {
+            throw new TimeoutException("the store didn't answer");
+        }
+
         if (Forced is NonceClaimResult forced)
         {
             return forced;
