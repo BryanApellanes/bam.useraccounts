@@ -4,10 +4,12 @@ using System.Text;
 using Bam.DependencyInjection;
 using Bam.Encryption;
 using Bam.Protocol;
+using Bam.Protocol.AspNetCore;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
 using Bam.Test;
 using Bam.UserAccounts.Oidc;
+using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
 using Bam.UserAccounts.Web.Oidc;
 using Bam.UserAccounts.Web.Tests.TestClasses;
@@ -70,6 +72,105 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             JObject email = JObject.Parse(outcome.Email.Status == HttpStatusCode.OK ? outcome.Email.Body : "{}");
             because.ItsTrue($"with the email scope it gives the email, marked unverified, and no name ({outcome.Email.Body})",
                 email["email"]?.ToString() == "alice@example.test" && email["email_verified"]?.Type == JTokenType.Boolean && (bool?)email["email_verified"] == false && email["name"] is null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void WorkWhenTheOidcRegistryHoldsOnlyKeys()
+    {
+        When.A<string>("composes the host like bam.sites: a keys-only OpenID registry beside the account registry (bam.useraccounts#155)", () => "alice", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            Bam.Data.Repositories.IRepository repository = Substitute.For<Bam.Data.Repositories.IRepository>();
+            using AccountHost host = SplitHost(repository);
+            string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
+            host.Fixture.Profiles.FindProfileByHandle(handle).Returns(new ProfileData { Name = "Alice A" });
+            AccountReply badCode = host.Send(TokenRequest(Form("not-a-code"), Proof(key, "POST", TokenUrl)));
+            AccountReply token = host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid profile")), Proof(key, "POST", TokenUrl)));
+            string? idToken = token.Status == HttpStatusCode.OK ? JObject.Parse(token.Body)["id_token"]?.ToString() : null;
+            string? name = idToken is null ? null : PayloadOf(idToken)["name"]?.ToString();
+            bool persistedConsent = host.Services.GetRequiredService<IConsentStore>() is PersistedConsentStore;
+            return new SplitOutcome(badCode, token, name, persistedConsent);
+        })
+        .TheTest
+        .ShouldPass<SplitOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a bad code is refused, not a 500 ({outcome.BadCode.Status} {outcome.BadCode.Body})",
+                outcome.BadCode.Status == HttpStatusCode.BadRequest && JObject.Parse(outcome.BadCode.Body)["error"]?.ToString() == "invalid_grant");
+            because.ItsTrue($"a good code gives tokens ({outcome.Token.Status} {outcome.Token.Body})", outcome.Token.Status == HttpStatusCode.OK);
+            because.ItsTrue($"the ID token carries the profile name from the account registry ({outcome.Name})", outcome.Name == "Alice A");
+            because.ItsTrue("consent is kept in the account registry's repository", outcome.PersistedConsent);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAnActorClientWhoseIdWasTakenBySignUp()
+    {
+        When.A<string>("signs up with an actor client's id as the handle over the real account store, then signs a client assertion for that client with the passkey (#156 review)", () => Path.Combine(Path.GetTempPath(), "oidc-actor-" + Guid.NewGuid().ToString("N")), (root) =>
+        {
+            const string actor = "bambot";
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = SplitHost(Substitute.For<Bam.Data.Repositories.IRepository>(), actor, RealAccountStore(root));
+            SyntheticAuthenticator mallory = new SyntheticAuthenticator();
+            host.SignUp(actor, "Mallory", mallory);
+            Dictionary<string, object> claims = new Dictionary<string, object>
+            {
+                ["iss"] = actor,
+                ["sub"] = actor,
+                ["aud"] = TokenUrl,
+                ["exp"] = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeSeconds(),
+                ["jti"] = Guid.NewGuid().ToString("N"),
+            };
+            string assertion = Es256CompactJws.Sign(new Dictionary<string, object> { ["alg"] = Es256CompactJws.Algorithm, ["typ"] = "JWT" }, claims, mallory.PrivateKey);
+            List<KeyValuePair<string, string>> form = new List<KeyValuePair<string, string>>
+            {
+                new KeyValuePair<string, string>("grant_type", "authorization_code"),
+                new KeyValuePair<string, string>("code", "not-a-code"),
+                new KeyValuePair<string, string>("redirect_uri", Redirect),
+                new KeyValuePair<string, string>("code_verifier", Verifier),
+                new KeyValuePair<string, string>("client_id", actor),
+                new KeyValuePair<string, string>("client_assertion_type", Bam.UserAccounts.Oidc.TokenRequest.JwtBearerAssertionType),
+                new KeyValuePair<string, string>("client_assertion", assertion),
+            };
+            return host.Send(TokenRequest(form, Proof(key, "POST", TokenUrl)));
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, reply) =>
+        {
+            because.ItsTrue($"the sign-up's key doesn't authenticate the actor client ({reply.Status} {reply.Body})",
+                reply.Status == HttpStatusCode.Unauthorized && JObject.Parse(reply.Body)["error"]?.ToString() == "invalid_client");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseToStartWithoutAPasskeyRepository()
+    {
+        When.A<string>("checks the provider's prerequisites with no passkey repository anywhere (bam.useraccounts#155)", () => "no repository", (_) =>
+        {
+            ServiceCollection services = new ServiceCollection();
+            services.AddSingleton(new AccountSiteOptions { ProductName = "test" });
+            services.AddSingleton(new OidcRegistry(new ServiceRegistry()));
+            using ServiceProvider provider = services.BuildServiceProvider();
+            try
+            {
+                OidcWebRegistration.VerifyPrerequisites(provider);
+                return string.Empty;
+            }
+            catch (InvalidOperationException ex)
+            {
+                return ex.Message;
+            }
+        })
+        .TheTest
+        .ShouldPass<string>((because, message) =>
+        {
+            because.ItsTrue($"startup fails and names the passkey repository ({message})", message.Contains("IPasskeyCredentialRepository", StringComparison.Ordinal));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -371,10 +472,63 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             routes: app => app.MapOidc());
     }
 
+    /// <summary>The host bam.sites composes: the OpenID registry holds only key custody, the account registry everything else (#155).</summary>
+    /// <summary>The persistent account store a deployed site uses, where sign-up registers each passkey as a key set.</summary>
+    private static ServiceRegistry RealAccountStore(string root)
+    {
+        string database = Path.Combine(root, "db");
+        Directory.CreateDirectory(database);
+        return PasskeyAccountStore.Create(new PasskeyAccountStoreOptions
+        {
+            ActorStores = new ServiceRegistry().AddPersistentActorStores(
+                new ActorStoreOptions { DataRoot = Path.Combine(root, "accounts"), ServerName = "accounts-test" },
+                new ActorAuthenticationOptions { Enabled = false }),
+            AccountDatabase = new Bam.Data.SQLite.SQLiteDatabase(database, "accounts"),
+            ServerName = "accounts-test",
+        });
+    }
+
+    private static AccountHost SplitHost(Bam.Data.Repositories.IRepository repository, string? actorClient = null, ServiceRegistry? store = null)
+    {
+        ServiceRegistry keys = new ServiceRegistry();
+        keys.For<INamedKeyStorage>().UseSingleton(new MemoryNamedKeyStorage());
+        OidcIssuerOptions options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            CreateSigningKeyIfMissing = true,
+            Clients = actorClient is null
+                ? new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } }
+                : new[]
+                {
+                    new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true },
+                    new OidcClientRecord { ClientId = actorClient, Name = actorClient, RedirectUris = new[] { Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient },
+                },
+            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },
+        };
+        return new AccountHost(
+            store: store,
+            bind: store is null ? registry => registry.For<Bam.Data.Repositories.IRepository>().UseSingleton(repository) : null,
+            services: (services, registry) =>
+            {
+                services.AddOidcProvider(keys, options);
+                services.AddSingleton<IConsentDecision>(new ApproveAll());
+            },
+            routes: app => app.MapOidc());
+    }
+
+    private static JObject PayloadOf(string jwt)
+    {
+        string part = jwt.Split('.')[1].Replace('-', '+').Replace('_', '/');
+        part = part.PadRight(part.Length + ((4 - (part.Length % 4)) % 4), '=');
+        return JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(part)));
+    }
+
     private sealed class ApproveAll : IConsentDecision
     {
         public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
     }
+
+    private sealed record SplitOutcome(AccountReply BadCode, AccountReply Token, string? Name, bool PersistedConsent);
 
     private sealed record FlowOutcome(AccountReply Token, AccountReply Get, AccountReply Post, AccountReply Email);
 
