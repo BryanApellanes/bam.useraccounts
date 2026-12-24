@@ -837,6 +837,49 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void SettleAStalePendingRowOnTheHostsClock()
+    {
+        After.Setup(reg => reg.Set(new PasskeyFixture()))
+        .When<PasskeyFixture>("on a clock a day ahead, leaves a pending row after a registrar fault, then registers again just inside and just past the grace", (fixture, reg) =>
+        {
+            fixture.Clock.Advance(TimeSpan.FromDays(1));
+            SyntheticAuthenticator committed = new SyntheticAuthenticator();
+            fixture.RegistrarThrowsAfterStoring = new TimeoutException("registrar timed out after committing");
+            DateTime storedAt = fixture.Clock.GetUtcNow().UtcDateTime;
+            try
+            {
+                fixture.Register(committed);
+            }
+            catch (TimeoutException)
+            {
+                // The fault leaves the row pending; that is the state under test.
+            }
+            fixture.RegistrarThrowsAfterStoring = null;
+            PasskeyCredentialData? stored = fixture.Credentials.FindByCredentialId(committed.CredentialIdBase64Url);
+            bool stampedFromClock = stored is not null && stored.Pending && stored.CreatedUtc == storedAt;
+
+            fixture.Clock.Advance(PasskeyCeremony.PendingCredentialGrace - TimeSpan.FromMinutes(1));
+            fixture.Register(new SyntheticAuthenticator());
+            bool pendingJustInside = fixture.Credentials.FindByCredentialId(committed.CredentialIdBase64Url)?.Pending ?? false;
+
+            fixture.Clock.Advance(TimeSpan.FromMinutes(2));
+            fixture.Register(new SyntheticAuthenticator());
+            PasskeyCredentialData? afterGrace = fixture.Credentials.FindByCredentialId(committed.CredentialIdBase64Url);
+            return new StalePendingClockOutcome(stampedFromClock, pendingJustInside, afterGrace is not null && !afterGrace.Pending);
+        })
+        .TheTest
+        .ShouldPass<StalePendingClockOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the pending row is stamped from the host's clock", outcome.StampedFromClock);
+            because.ItsTrue("just inside the grace it is left pending", outcome.PendingJustInside);
+            // On the system clock, a day behind, the row would never look stale.
+            because.ItsTrue("just past it, it is settled (the registrar holds its key, so it is activated)", outcome.SettledJustPast);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void KeepTheRowWhenTheRegistrarFaultsAfterStoringTheKeySet()
     {
         After.Setup(reg => reg.Set(new PasskeyFixture()))
@@ -1003,4 +1046,6 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
         PasskeySignInResult UnknownCredential, PasskeySignInResult Regressed, bool Flagged, PasskeySignInResult Tampered, long SignCountAfterTamper);
     private sealed record RequestOutcome(ConfirmationChallenge Challenge, PasskeyRequestOptions Request, SyntheticAuthenticator Authenticator);
     private sealed record ClockOutcome(PasskeyRegistrationResult SignedUp, PasskeyRegistrationResult LateSignUp, PasskeySignInResult SignedIn, PasskeySignInResult LateSignIn, DateTime LastUsed, DateTime SignedInAt);
+
+    private sealed record StalePendingClockOutcome(bool StampedFromClock, bool PendingJustInside, bool SettledJustPast);
 }

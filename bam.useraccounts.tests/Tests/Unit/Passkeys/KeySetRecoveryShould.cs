@@ -95,6 +95,39 @@ public class KeySetRecoveryShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ExpireTheRecoveryIdOnTheHostsClock()
+    {
+        When.A<HandoverFixture>("on a clock a day ahead, completes one recovery just past the challenge lifetime and another just inside it", new HandoverFixture(nameof(ExpireTheRecoveryIdOnTheHostsClock)), (fixture) =>
+        {
+            fixture.Clock.Advance(TimeSpan.FromDays(1));
+            SyntheticAuthenticator lost = new SyntheticAuthenticator(CoseAlgorithm.ES256);
+            SyntheticAuthenticator heir = new SyntheticAuthenticator(CoseAlgorithm.RS256);
+            string lostId = fixture.SignUp(lost);
+            string heirId = fixture.Add(heir);
+            fixture.AgePasskeys();
+            TimeSpan lifetime = fixture.Options.ChallengeLifetime;
+
+            KeySetRecoveryStart late = fixture.Recovery.Begin(Handle, lostId, null, heirId);
+            fixture.Clock.Advance(lifetime + TimeSpan.FromSeconds(1));
+            KeySetRecoveryResult lateDone = fixture.Recovery.Complete(Handle, late.RecoveryId, HandoverFixture.AssertionJson(heir, late));
+
+            KeySetRecoveryStart inTime = fixture.Recovery.Begin(Handle, lostId, null, heirId);
+            fixture.Clock.Advance(lifetime - TimeSpan.FromSeconds(1));
+            KeySetRecoveryResult inTimeDone = fixture.Recovery.Complete(Handle, inTime.RecoveryId, HandoverFixture.AssertionJson(heir, inTime));
+            return new RecoveryClockOutcome(lateDone, inTimeDone);
+        })
+        .TheTest
+        .ShouldPass<RecoveryClockOutcome>((because, outcome) =>
+        {
+            // On the system clock, a day behind, the late id would still look fresh.
+            because.ItsTrue($"a recovery id used just past the lifetime is expired ({outcome.Late.Refusal})", !outcome.Late.Success && outcome.Late.Refusal == KeySetRecoveryRefusal.RecoveryExpired);
+            because.ItsTrue($"one used just inside it completes ({outcome.InTime.Refusal})", outcome.InTime.Success);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RecoverAKeySetWhosePasskeyWasAlreadyRemoved()
     {
         When.A<HandoverFixture>("removes the lost passkey keeping the key set, then recovers it", new HandoverFixture(nameof(RecoverAKeySetWhosePasskeyWasAlreadyRemoved)), (fixture) =>
@@ -976,4 +1009,6 @@ public class KeySetRecoveryShould : UnitTestMenuContainer
     private sealed record ProofRefusedOutcome(KeySetRecoverySettlement Settled, string? Reason, bool KeySetKept);
 
     private sealed record AlreadyMovedOutcome(KeySetRecoverySettlement Settled, PendingKeySetRecoveryData Row, bool HeirMarked, bool MovedToHeir);
+
+    private sealed record RecoveryClockOutcome(KeySetRecoveryResult Late, KeySetRecoveryResult InTime);
 }
