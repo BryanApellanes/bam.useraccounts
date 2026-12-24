@@ -181,10 +181,12 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
                 ["no assertion"] = Answer(kit.Redeem(OidcTokenKit.Form(kit.Code(OidcTokenKit.ActorHandle), OidcTokenKit.ActorHandle), kit.Proof(kit.ActorKey))),
                 ["issued by another handle"] = Answer(kit.Redeem(OidcTokenKit.ActorForm(kit.Code(OidcTokenKit.ActorHandle), kit.Assertion(kit.ActorKey, issuer: "mallory")), kit.Proof(kit.ActorKey))),
             };
+            // An actor whose clock runs 20 s fast, signing a full 5-minute assertion, is inside the 30 s leeway (#144 r2).
+            string skewed = Answer(kit.Redeem(OidcTokenKit.ActorForm(kit.Code(OidcTokenKit.ActorHandle), kit.Assertion(kit.ActorKey, exp: OidcTokenKit.Now.AddMinutes(5).AddSeconds(20).ToUnixTimeSeconds())), kit.Proof(kit.ActorKey)));
             OidcTokenKit unregistered = new OidcTokenKit(actorKeysRegistered: false);
             refused["actor with no registered key"] = Answer(unregistered.Redeem(OidcTokenKit.ActorForm(unregistered.Code(OidcTokenKit.ActorHandle), unregistered.Assertion(unregistered.ActorKey)), unregistered.Proof(unregistered.ActorKey)));
             return new ActorOutcome(good, access?.PayloadString("kfp"), PublicKeyFingerprint.Of(kit.ActorKey.ExportSubjectPublicKeyInfoPem()), refused,
-                kit.AssertionNonces.Scopes.All(scope => scope == ClientAuthentication.AssertionScopePrefix + OidcTokenKit.ActorHandle));
+                kit.AssertionNonces.Scopes.All(scope => scope == ClientAuthentication.AssertionScopePrefix + OidcTokenKit.ActorHandle), skewed);
         })
         .TheTest
         .ShouldPass<ActorOutcome>((because, outcome) =>
@@ -192,6 +194,7 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
             because.ItsTrue($"a valid assertion with the actor's own DPoP key gets tokens ({Answer(outcome.Good)})", outcome.Good.Status == 200);
             because.ItsTrue("whose kfp is the actor's registered key", outcome.AccessKfp is not null && outcome.AccessKfp == outcome.ActorKfp);
             because.ItsTrue("assertion jtis are claimed under the client's scope", outcome.AssertionScoped);
+            because.ItsTrue($"an assertion 20 s past 5 minutes is accepted within the clock leeway ({outcome.Skewed})", outcome.Skewed.StartsWith("200", StringComparison.Ordinal));
             foreach (KeyValuePair<string, string> refusal in outcome.Refused)
             {
                 because.ItsTrue($"{refusal.Key} is 401 invalid_client ({refusal.Value})", refusal.Value == "401 invalid_client");
@@ -344,7 +347,7 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
 
     private sealed record ReuseOutcome(int FirstStatus, string Second, bool GrantRevoked);
 
-    private sealed record ActorOutcome(TokenResult Good, string? AccessKfp, string? ActorKfp, Dictionary<string, string> Refused, bool AssertionScoped);
+    private sealed record ActorOutcome(TokenResult Good, string? AccessKfp, string? ActorKfp, Dictionary<string, string> Refused, bool AssertionScoped, string Skewed);
 
     private sealed record VerifyOutcome(bool Previous, bool Current, bool Tampered, bool Stranger, bool Dropped, bool Malformed, bool IdAsAccess, bool AccessAsId, bool AccessAsAccess);
 }

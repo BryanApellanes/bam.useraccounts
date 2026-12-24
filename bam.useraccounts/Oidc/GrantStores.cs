@@ -54,7 +54,9 @@ public interface IGrantStore
 {
     /// <summary>
     /// How long a revoked code with no grant yet is remembered: as long as the code store remembers a
-    /// taken code, plus the longest code lifetime, so no redemption of it can still be in flight.
+    /// taken code, plus the longest code lifetime, so no redemption of it can still be in flight.  It
+    /// is deliberately generous: it only has to outlast the gap between taking a code and adding its
+    /// grant.  A shared constant for both is a #112 criterion.
     /// </summary>
     static readonly TimeSpan RevokedCodeMemory = InMemoryAuthorizationCodeStore.RememberAfterExpiry + TimeSpan.FromMinutes(10);
 
@@ -62,6 +64,9 @@ public interface IGrantStore
     /// Adds a new grant, unless its code was already reported reused (<see cref="RevokeByCodeAsync"/>
     /// found no grant for it yet because the first redemption hadn't added one).  Refusing it then
     /// closes the race between taking a code and adding its grant (bam.useraccounts#144 review).
+    /// The revoked-code check and the insert must be atomic with respect to
+    /// <see cref="RevokeByCodeAsync"/>: one lock here, one transaction or constrained insert in a
+    /// persistent store (bam.useraccounts#112), or the race comes back.
     /// </summary>
     /// <param name="grant">The grant.</param>
     /// <param name="now">The current time, for pruning.</param>
