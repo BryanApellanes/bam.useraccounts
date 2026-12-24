@@ -32,7 +32,7 @@ public static class OidcEndpoints
         routes.MapGet(OidcRoutes.Authorize, AuthorizeAsync).WithMetadata(new AnonymousAccessAttribute());
         routes.MapPost(OidcRoutes.ConsentDecision, OidcConsentEndpoint.DecideAsync).WithMetadata(new AnonymousAccessAttribute());
         routes.MapPost(OidcRoutes.Token, OidcTokenEndpoints.TokenAsync).WithMetadata(new AnonymousAccessAttribute());
-        routes.MapMethods(OidcRoutes.UserInfo, new[] { HttpMethods.Get, HttpMethods.Post }, OidcTokenEndpoints.UserInfoAsync).WithMetadata(new AnonymousAccessAttribute());
+        routes.MapMethods(OidcRoutes.UserInfo, new[] { Microsoft.AspNetCore.Http.HttpMethods.Get, Microsoft.AspNetCore.Http.HttpMethods.Post }, OidcTokenEndpoints.UserInfoAsync).WithMetadata(new AnonymousAccessAttribute());
         return routes;
     }
 
