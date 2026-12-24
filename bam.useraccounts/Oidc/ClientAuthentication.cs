@@ -2,7 +2,6 @@ using System.Text.Json;
 using Bam.Encryption;
 using Bam.Protocol;
 using Bam.Protocol.Data;
-using Bam.Protocol.Jose;
 using Bam.Protocol.Profile;
 using Org.BouncyCastle.Crypto;
 

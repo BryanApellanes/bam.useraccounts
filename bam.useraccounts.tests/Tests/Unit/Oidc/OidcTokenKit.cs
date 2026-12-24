@@ -4,7 +4,6 @@ using Bam.Encryption;
 using Bam.Protocol;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
-using Bam.Protocol.Jose;
 using Bam.UserAccounts.Oidc;
 using Bam.UserAccounts.Passkeys;
 

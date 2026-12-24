@@ -1,4 +1,4 @@
-using Bam.Protocol.Jose;
+using Bam.Protocol;
 using Bam.Protocol.Profile;
 using Bam.UserAccounts.Passkeys;
 

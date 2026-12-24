@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Bam.Encryption;
 using Bam.Logging;
-using Bam.Protocol.Jose;
+using Bam.Protocol;
 using Org.BouncyCastle.Crypto;
 
 namespace Bam.UserAccounts.Oidc;

@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Bam.DependencyInjection;
 using Bam.Protocol;
-using Bam.Protocol.Jose;
 using Bam.Protocol.Profile;
 using Bam.Test;
 using Bam.UserAccounts.Oidc;
