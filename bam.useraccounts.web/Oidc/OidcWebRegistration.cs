@@ -47,8 +47,8 @@ public static class OidcWebRegistration
             }
         }
         services.TryAddSingleton<IConsentDecision>(provider => new StoredConsentDecision(provider.GetRequiredService<IConsentStore>()));
-        // The same clock AddPasskeyAccounts registers, whichever is called first (bam.useraccounts#131).
-        services.TryAddSingleton<TimeProvider>(_ => registry.Contains<TimeProvider>() ? registry.Get<TimeProvider>() : TimeProvider.System);
+        // The same clock AddPasskeyAccounts registers, whichever is called first (bam.useraccounts#131, #141).
+        AccountClock.Register(services, registry);
         services.AddSingleton(provider => new AuthorizationRequestValidator(provider.GetRequiredService<IOidcClientStore>(), provider.GetRequiredService<IProtectedResourceRegistry>()));
         services.AddSingleton(provider => new FreshSignInTickets(provider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new AuthorizationCodes(provider.GetRequiredService<IAuthorizationCodeStore>(), options, provider.GetRequiredService<TimeProvider>()));
@@ -83,6 +83,7 @@ public static class OidcWebRegistration
                 problems.Add(keyProblem);
             }
         }
+        AccountClock.Check(services, holder.Registry, problems);
         if (problems.Count > 0)
         {
             throw new InvalidOperationException("The OpenID provider cannot start. " + string.Join(" ", problems));
