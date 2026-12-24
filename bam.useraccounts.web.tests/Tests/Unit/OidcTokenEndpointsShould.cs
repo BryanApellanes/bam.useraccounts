@@ -76,6 +76,64 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void WorkWhenTheOidcRegistryHoldsOnlyKeys()
+    {
+        When.A<string>("composes the host like bam.sites: a keys-only OpenID registry beside the account registry (bam.useraccounts#155)", () => "alice", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            Bam.Data.Repositories.IRepository repository = Substitute.For<Bam.Data.Repositories.IRepository>();
+            using AccountHost host = SplitHost(repository);
+            string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
+            host.Fixture.Profiles.FindProfileByHandle(handle).Returns(new ProfileData { Name = "Alice A" });
+            AccountReply badCode = host.Send(TokenRequest(Form("not-a-code"), Proof(key, "POST", TokenUrl)));
+            AccountReply token = host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid profile")), Proof(key, "POST", TokenUrl)));
+            string? idToken = token.Status == HttpStatusCode.OK ? JObject.Parse(token.Body)["id_token"]?.ToString() : null;
+            string? name = idToken is null ? null : PayloadOf(idToken)["name"]?.ToString();
+            bool persistedConsent = host.Services.GetRequiredService<IConsentStore>() is PersistedConsentStore;
+            return new SplitOutcome(badCode, token, name, persistedConsent);
+        })
+        .TheTest
+        .ShouldPass<SplitOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a bad code is refused, not a 500 ({outcome.BadCode.Status} {outcome.BadCode.Body})",
+                outcome.BadCode.Status == HttpStatusCode.BadRequest && JObject.Parse(outcome.BadCode.Body)["error"]?.ToString() == "invalid_grant");
+            because.ItsTrue($"a good code gives tokens ({outcome.Token.Status} {outcome.Token.Body})", outcome.Token.Status == HttpStatusCode.OK);
+            because.ItsTrue($"the ID token carries the profile name from the account registry ({outcome.Name})", outcome.Name == "Alice A");
+            because.ItsTrue("consent is kept in the account registry's repository", outcome.PersistedConsent);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseToStartWithoutAPasskeyRepository()
+    {
+        When.A<string>("checks the provider's prerequisites with no passkey repository anywhere (bam.useraccounts#155)", () => "no repository", (_) =>
+        {
+            ServiceCollection services = new ServiceCollection();
+            services.AddSingleton(new AccountSiteOptions { ProductName = "test" });
+            services.AddSingleton(new OidcRegistry(new ServiceRegistry()));
+            using ServiceProvider provider = services.BuildServiceProvider();
+            try
+            {
+                OidcWebRegistration.VerifyPrerequisites(provider);
+                return string.Empty;
+            }
+            catch (InvalidOperationException ex)
+            {
+                return ex.Message;
+            }
+        })
+        .TheTest
+        .ShouldPass<string>((because, message) =>
+        {
+            because.ItsTrue($"startup fails and names the passkey repository ({message})", message.Contains("IPasskeyCredentialRepository", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseMalformedTokenRequests()
     {
         When.A<string>("sends the token endpoint JSON, a repeated parameter, no proof, two proofs, and a code twice", () => "bob", (handle) =>
@@ -371,10 +429,41 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             routes: app => app.MapOidc());
     }
 
+    /// <summary>The host bam.sites composes: the OpenID registry holds only key custody, the account registry everything else (#155).</summary>
+    private static AccountHost SplitHost(Bam.Data.Repositories.IRepository repository)
+    {
+        ServiceRegistry keys = new ServiceRegistry();
+        keys.For<INamedKeyStorage>().UseSingleton(new MemoryNamedKeyStorage());
+        OidcIssuerOptions options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            CreateSigningKeyIfMissing = true,
+            Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } },
+            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },
+        };
+        return new AccountHost(
+            bind: registry => registry.For<Bam.Data.Repositories.IRepository>().UseSingleton(repository),
+            services: (services, registry) =>
+            {
+                services.AddOidcProvider(keys, options);
+                services.AddSingleton<IConsentDecision>(new ApproveAll());
+            },
+            routes: app => app.MapOidc());
+    }
+
+    private static JObject PayloadOf(string jwt)
+    {
+        string part = jwt.Split('.')[1].Replace('-', '+').Replace('_', '/');
+        part = part.PadRight(part.Length + ((4 - (part.Length % 4)) % 4), '=');
+        return JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(part)));
+    }
+
     private sealed class ApproveAll : IConsentDecision
     {
         public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
     }
+
+    private sealed record SplitOutcome(AccountReply BadCode, AccountReply Token, string? Name, bool PersistedConsent);
 
     private sealed record FlowOutcome(AccountReply Token, AccountReply Get, AccountReply Post, AccountReply Email);
 

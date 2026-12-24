@@ -16,7 +16,7 @@ public static class OidcWebRegistration
 {
     /// <summary>Registers the provider for one issuer.</summary>
     /// <param name="services">The host's service collection.</param>
-    /// <param name="registry">The host's bam registry; it must bind <see cref="INamedKeyStorage"/>.</param>
+    /// <param name="registry">The host's bam registry; it must bind <see cref="INamedKeyStorage"/>.  It may hold nothing else: services the account site owns (passkeys, profiles, key sets, a repository) are found in the registry given to <c>AddPasskeyAccounts</c> when this one lacks them (#155).</param>
     /// <param name="options">The issuer settings, validated here.</param>
     /// <returns>The service collection.</returns>
     public static IServiceCollection AddOidcProvider(this IServiceCollection services, ServiceRegistry registry, OidcIssuerOptions options)
@@ -34,18 +34,18 @@ public static class OidcWebRegistration
         services.TryAddSingleton<IProtectedResourceRegistry>(new ConfiguredProtectedResources(options.Resources));
         services.TryAddSingleton<IAuthorizationCodeStore>(new InMemoryAuthorizationCodeStore());
         // Consent (bam.sites#193): durable when the registry has a repository, else in memory, where a restart means people are asked again.
-        if (!services.Any(descriptor => descriptor.ServiceType == typeof(IConsentStore)))
+        // Decided when first resolved, so a repository bound on the account side (AddPasskeyAccounts) is found too (#155).
+        services.TryAddSingleton<IConsentStore>(provider =>
         {
-            if (registry.Contains<Bam.Data.Repositories.IRepository>())
+            Bam.Data.Repositories.IRepository? repository = OidcBindings.Optional<Bam.Data.Repositories.IRepository>(provider);
+            if (repository is not null)
             {
-                services.AddSingleton<IConsentStore>(provider => new PersistedConsentStore(provider.GetRequiredService<OidcRegistry>().Registry.Get<Bam.Data.Repositories.IRepository>()));
+                return new PersistedConsentStore(repository);
             }
-            else
-            {
-                Bam.Logging.Log.Warn("AddOidcProvider: no IRepository and no IConsentStore bound; consent is kept in memory, so a restart asks people again.");
-                services.AddSingleton<IConsentStore>(new InMemoryConsentStore());
-            }
-        }
+
+            Bam.Logging.Log.Warn("AddOidcProvider: no IRepository and no IConsentStore bound; consent is kept in memory, so a restart asks people again.");
+            return new InMemoryConsentStore();
+        });
         services.TryAddSingleton<IConsentDecision>(provider => new StoredConsentDecision(provider.GetRequiredService<IConsentStore>()));
         // The same clock AddPasskeyAccounts registers, whichever is called first (bam.useraccounts#131, #141).
         AccountClock.Register(services, registry);
@@ -57,23 +57,19 @@ public static class OidcWebRegistration
         services.TryAddSingleton<IGrantStore>(new InMemoryGrantStore());
         services.AddSingleton(new OidcDpopNonces(new InMemoryDpopNonceStore()));
         services.TryAddSingleton<IOidcPersonClaims>(provider =>
-        {
-            ServiceRegistry bam = provider.GetRequiredService<OidcRegistry>().Registry;
-            return bam.Contains<Bam.Protocol.Data.IProfileRepository>() ? new ProfilePersonClaims(bam.Get<Bam.Protocol.Data.IProfileRepository>()) : new NoPersonClaims();
-        });
+            OidcBindings.Optional<Bam.Protocol.Data.IProfileRepository>(provider) is Bam.Protocol.Data.IProfileRepository profiles ? new ProfilePersonClaims(profiles) : new NoPersonClaims());
         services.AddSingleton(provider => new OidcRequestLimits(provider.GetRequiredService<AccountSiteOptions>().RateLimits));
         services.AddSingleton(provider =>
         {
-            ServiceRegistry bam = provider.GetRequiredService<OidcRegistry>().Registry;
             TimeProvider clock = provider.GetRequiredService<TimeProvider>();
             Bam.Protocol.IRequestProofNonceStore nonces = provider.GetRequiredService<OidcDpopNonces>().Store;
-            Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = bam.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? bam.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
+            Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = OidcBindings.Optional<Bam.Protocol.Data.IPublicKeySetResolver>(provider);
             return new TokenExchange(
                 new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, nonces, options, clock),
                 new Bam.Protocol.DpopProofVerifier(nonces, clock),
                 provider.GetRequiredService<AuthorizationCodes>(),
                 provider.GetRequiredService<IGrantStore>(),
-                bam.Get<Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository>(),
+                OidcBindings.Credentials(provider),
                 new OidcTokenIssuer(provider.GetRequiredService<OidcSigningKeys>(), options, provider.GetRequiredService<IOidcPersonClaims>(), clock),
                 options,
                 clock);
@@ -104,6 +100,18 @@ public static class OidcWebRegistration
         {
             problems.Add("The OpenID provider signs people in with passkey accounts; call AddPasskeyAccounts first.");
         }
+        else
+        {
+            // The token endpoint needs the passkey repository on every call; find a missing one now, not per request (#155).
+            try
+            {
+                OidcBindings.Credentials(services);
+            }
+            catch (Exception ex) when (ex is BindingNotFoundException or InvalidOperationException)
+            {
+                problems.Add("The token endpoint can't resolve IPasskeyCredentialRepository from the OpenID registry or the account site's.");
+            }
+        }
         if (!holder.Registry.Contains<INamedKeyStorage>())
         {
             problems.Add("The ServiceRegistry has no binding for INamedKeyStorage, where the issuer signing key is kept.");
@@ -121,6 +129,39 @@ public static class OidcWebRegistration
         {
             throw new InvalidOperationException("The OpenID provider cannot start. " + string.Join(" ", problems));
         }
+    }
+}
+
+/// <summary>
+/// Where the provider finds services the account site owns (bam.useraccounts#155).  A host may give
+/// <c>AddOidcProvider</c> a registry of its own holding only key custody (bam.sites does), so the
+/// OpenID registry is asked first and the account site's registry (<c>AddPasskeyAccounts</c>) next.
+/// </summary>
+internal static class OidcBindings
+{
+    /// <summary>The binding from the OpenID registry, else the account site's, else null.</summary>
+    public static T? Optional<T>(IServiceProvider provider) where T : class
+    {
+        ServiceRegistry oidc = provider.GetRequiredService<OidcRegistry>().Registry;
+        if (oidc.Contains<T>())
+        {
+            return oidc.Get<T>();
+        }
+
+        ServiceRegistry? accounts = provider.GetService<AccountRegistry>()?.Registry;
+        return accounts is not null && accounts.Contains<T>() ? accounts.Get<T>() : null;
+    }
+
+    /// <summary>
+    /// The passkey repository: the OpenID registry's when it binds one, else the ASP.NET service
+    /// <c>AddPasskeyAccounts</c> registers.  Throws when neither has one.
+    /// </summary>
+    public static Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository Credentials(IServiceProvider provider)
+    {
+        ServiceRegistry oidc = provider.GetRequiredService<OidcRegistry>().Registry;
+        return oidc.Contains<Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository>()
+            ? oidc.Get<Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository>()
+            : provider.GetRequiredService<Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository>();
     }
 }
 
