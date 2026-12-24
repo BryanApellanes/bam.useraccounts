@@ -18,15 +18,21 @@ public sealed class AccountSession
 
     private readonly IPasskeyCredentialRepository _credentials;
     private readonly AccountSiteOptions _site;
+    private readonly TimeProvider _clock;
 
-    /// <summary>Initializes the session over passkey custody and the host's options.</summary>
+    /// <summary>Initializes the session over passkey custody, the host's options and its clock.</summary>
     /// <param name="credentials">Passkey custody.</param>
     /// <param name="site">The host's account options.</param>
-    public AccountSession(IPasskeyCredentialRepository credentials, AccountSiteOptions site)
+    /// <param name="clock">The host's clock, the same one the OpenID provider reads (bam.useraccounts#131).</param>
+    public AccountSession(IPasskeyCredentialRepository credentials, AccountSiteOptions site, TimeProvider clock)
     {
         _credentials = credentials;
         _site = site;
+        _clock = clock;
     }
+
+    /// <summary>The host's current time: what a new session's <c>auth_time</c> is stamped with.</summary>
+    public DateTimeOffset Now => _clock.GetUtcNow();
 
     /// <summary>Issues the session cookie for a principal built by <see cref="AccountPrincipal"/>.</summary>
     /// <param name="context">The current request.</param>
@@ -40,7 +46,7 @@ public sealed class AccountSession
             throw new ArgumentException("The principal is not an account principal: it carries no handle or credential id.", nameof(principal));
         }
         AuthenticationProperties properties = new AuthenticationProperties { IsPersistent = true, AllowRefresh = _site.Cookie.SlidingExpiration };
-        properties.Items[ValidatedItem] = Stamp(DateTimeOffset.UtcNow);
+        properties.Items[ValidatedItem] = Stamp(Now);
         Log.Info("Account session opened for {0}", AccountPrincipal.Handle(principal)!);
         return context.SignInAsync(AccountCookieOptions.Scheme, principal, properties);
     }
@@ -70,7 +76,7 @@ public sealed class AccountSession
             await RejectAsync(context);
             return;
         }
-        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset now = Now;
         TimeSpan interval = _site.Cookie.RevalidateEvery;
         if (interval > TimeSpan.Zero && LastValidated(context.Properties) is DateTimeOffset last && now >= last && now - last < interval)
         {

@@ -125,15 +125,37 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void FollowTheHostsClockForMaxAgeWithoutWaiting()
+    {
+        When.A<string>("signs up on a clock set an hour back, then authorizes with max_age=3000 and max_age=4000", () => Authorize(), (path) =>
+        {
+            ManualClock clock = new ManualClock();
+            using AccountHost host = OidcHost(approve: true, clock: clock);
+            string cookie = host.SignUp("gus", "Gus", new SyntheticAuthenticator()).SessionCookie!;
+            clock.Advance(TimeSpan.FromHours(1));
+            return new SignInOutcome(path, host.Get(path + "&max_age=3000", cookie), host.Get(path + "&max_age=4000", cookie));
+        })
+        .TheTest
+        .ShouldPass<SignInOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"an hour on the host's clock is past max_age=3000, so it asks for the passkey again ({outcome.First.Location})", IsSignIn(outcome.First));
+            because.ItsTrue($"and within max_age=4000, so the code is issued ({outcome.Silent.Location})", Params(outcome.Silent.Location).ContainsKey("code"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void AskForThePasskeyAgainWhenMaxAgeIsZeroAndComeBackOnlyOnce()
     {
         When.A<string>("signs up, waits, authorizes with max_age=0, signs in again and returns", () => Authorize() + "&max_age=0", (path) =>
         {
-            using AccountHost host = OidcHost(approve: true);
+            ManualClock clock = new ManualClock();
+            using AccountHost host = OidcHost(approve: true, clock: clock);
             SyntheticAuthenticator passkey = new SyntheticAuthenticator();
             string oldCookie = host.SignUp("erin", "Erin", passkey).SessionCookie!;
-            // auth_time is in whole seconds: make the old session clearly older than the ticket.
-            Thread.Sleep(TimeSpan.FromMilliseconds(1100));
+            // auth_time is in whole seconds: make the old session clearly older than the ticket, on the host's clock (bam.useraccounts#131).
+            clock.Advance(TimeSpan.FromSeconds(2));
             AccountReply forced = host.Get(path, oldCookie);
             string back = ReturnUrl(forced.Location);
             AccountReply oldSessionBack = host.Get(back, oldCookie);
@@ -393,10 +415,11 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     {
         When.A<string>("signs up, waits, authorizes with max_age=0, signs in again, approves and follows the way back", () => Authorize() + "&max_age=0", (path) =>
         {
-            using AccountHost host = OidcHost(approve: false);
+            ManualClock clock = new ManualClock();
+            using AccountHost host = OidcHost(approve: false, clock: clock);
             SyntheticAuthenticator passkey = new SyntheticAuthenticator();
             string oldCookie = host.SignUp("kai", "Kai", passkey).SessionCookie!;
-            Thread.Sleep(TimeSpan.FromMilliseconds(1100));
+            clock.Advance(TimeSpan.FromSeconds(2));
             string back = ReturnUrl(host.Get(path, oldCookie).Location);
             string cookie = host.SignIn(passkey, "kai", back).SessionCookie!;
             AccountReply toConsent = host.Get(back, cookie);
@@ -464,7 +487,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(Resource);
     }
 
-    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10, Action<WebApplication>? routes = null, Action<PasskeyOptions>? passkeys = null)
+    private static AccountHost OidcHost(bool approve, Action<AccountSiteOptions>? configure = null, int maxLiveCodes = 10, Action<WebApplication>? routes = null, Action<PasskeyOptions>? passkeys = null, TimeProvider? clock = null)
     {
         INamedKeyStorage storage = new MemoryNamedKeyStorage();
         OidcIssuerOptions options = new OidcIssuerOptions
@@ -486,6 +509,10 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             bind: registry => registry.For<INamedKeyStorage>().UseSingleton(storage),
             services: (services, registry) =>
             {
+                if (clock is not null)
+                {
+                    services.AddSingleton(clock);
+                }
                 services.AddOidcProvider(registry, options);
                 if (approve)
                 {

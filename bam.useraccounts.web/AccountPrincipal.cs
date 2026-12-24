@@ -34,39 +34,42 @@ public static class AccountPrincipal
 {
     /// <summary>The principal for a verified sign-in, or null when the result is not a success.</summary>
     /// <param name="result">The ceremony's sign-in result.</param>
+    /// <param name="signedInAt">When the person signed in, from the host's clock (<see cref="AccountSession.Now"/>): it becomes <c>auth_time</c>.</param>
     /// <param name="displayName">The person's display name, when known; the handle is used otherwise.</param>
     /// <returns>An authenticated principal under <see cref="AccountCookieOptions.Scheme"/>, or null.</returns>
-    public static ClaimsPrincipal? From(PasskeySignInResult? result, string? displayName = null)
+    public static ClaimsPrincipal? From(PasskeySignInResult? result, DateTimeOffset signedInAt, string? displayName = null)
     {
         if (result is null || !result.Success)
         {
             return null;
         }
-        return Build(result.PersonHandle, displayName, result.CredentialId, result.KeyFingerprint);
+        return Build(result.PersonHandle, displayName, result.CredentialId, result.KeyFingerprint, signedInAt);
     }
 
     /// <summary>The principal for a completed sign-up, or null when the result is not a success.</summary>
     /// <param name="result">The sign-up result.</param>
+    /// <param name="signedInAt">When the person signed up, from the host's clock (<see cref="AccountSession.Now"/>): it becomes <c>auth_time</c>.</param>
     /// <returns>An authenticated principal under <see cref="AccountCookieOptions.Scheme"/>, or null.</returns>
-    public static ClaimsPrincipal? From(PasskeySignUpResult? result)
+    public static ClaimsPrincipal? From(PasskeySignUpResult? result, DateTimeOffset signedInAt)
     {
         if (result is null || !result.Success)
         {
             return null;
         }
-        return Build(result.PersonHandle, result.DisplayName, result.CredentialId, result.KeyFingerprint);
+        return Build(result.PersonHandle, result.DisplayName, result.CredentialId, result.KeyFingerprint, signedInAt);
     }
 
     /// <summary>The principal for a device that finished a link, or null when it did not.</summary>
     /// <param name="result">The link's outcome.</param>
+    /// <param name="signedInAt">When the device finished the link, from the host's clock (<see cref="AccountSession.Now"/>): it becomes <c>auth_time</c>.</param>
     /// <returns>An authenticated principal under <see cref="AccountCookieOptions.Scheme"/>, or null.</returns>
-    public static ClaimsPrincipal? From(DeviceLinkFinished? result)
+    public static ClaimsPrincipal? From(DeviceLinkFinished? result, DateTimeOffset signedInAt)
     {
         if (result is null || !result.Success)
         {
             return null;
         }
-        return Build(result.PersonHandle, null, result.CredentialId, result.KeyFingerprint);
+        return Build(result.PersonHandle, null, result.CredentialId, result.KeyFingerprint, signedInAt);
     }
 
     /// <summary>The handle of an account session's principal, or null when it is not one.</summary>
@@ -107,7 +110,7 @@ public static class AccountPrincipal
         return null;
     }
 
-    private static ClaimsPrincipal? Build(string? handle, string? displayName, string? credentialId, string? fingerprint)
+    private static ClaimsPrincipal? Build(string? handle, string? displayName, string? credentialId, string? fingerprint, DateTimeOffset signedInAt)
     {
         if (string.IsNullOrWhiteSpace(handle) || string.IsNullOrWhiteSpace(credentialId))
         {
@@ -120,7 +123,7 @@ public static class AccountPrincipal
             new Claim(AccountClaims.DisplayName, name),
             new Claim(AccountClaims.CredentialId, credentialId),
             new Claim(AccountClaims.AuthenticationMethod, AccountClaims.PasskeyMethod),
-            new Claim(AccountClaims.AuthenticationTime, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture))
+            new Claim(AccountClaims.AuthenticationTime, signedInAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture))
         };
         if (!string.IsNullOrWhiteSpace(fingerprint))
         {
