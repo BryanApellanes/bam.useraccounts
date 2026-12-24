@@ -44,7 +44,7 @@ public sealed record GrantRecord
     public required DateTimeOffset ExpiresAt { get; init; }
 
     /// <summary>When the person signed in for it, so a refreshed ID token keeps the real <c>auth_time</c>.</summary>
-    public DateTimeOffset AuthTime { get; init; }
+    public required DateTimeOffset AuthTime { get; init; }
 
     /// <summary>When the grant was revoked, or null while it's live.</summary>
     public DateTimeOffset? RevokedAt { get; init; }
@@ -76,7 +76,8 @@ public interface IGrantStore
     /// </summary>
     /// <param name="grant">The grant.</param>
     /// <param name="now">The current time, for pruning.</param>
-    /// <returns>Whether it was added; false when its code is revoked.</returns>
+    /// <returns>Whether it was added; false when its code is revoked.  A store may end the person's
+    /// oldest grant to keep what one person holds bounded (#159 review).</returns>
     Task<bool> AddAsync(GrantRecord grant, DateTimeOffset now);
 
     /// <summary>Finds a grant by id, live or revoked.</summary>
@@ -112,15 +113,35 @@ public interface IGrantStore
 }
 
 /// <summary>
-/// An in-memory <see cref="IGrantStore"/>.  A revoked grant is kept until its expiry so tokens that
-/// name it still fail; grants past their expiry are dropped on the next add.
+/// An in-memory <see cref="IGrantStore"/>, bounded (#159 review).  A revoked grant is kept until its
+/// expiry so tokens that name it still fail.  Grants leave in expiry order through a queue, never by
+/// scanning, and an extended grant is queued again at its new expiry.  One person may hold only so many
+/// grants; a new one beyond that drops their oldest, whole, and its tokens then fail as any unknown
+/// grant's do.
 /// </summary>
 public sealed class InMemoryGrantStore : IGrantStore
 {
+    /// <summary>The default limit on grants one person holds at once.</summary>
+    public const int DefaultMaxGrantsPerPerson = 100;
+
     private readonly object _lock = new object();
     private readonly Dictionary<string, GrantRecord> _grants = new Dictionary<string, GrantRecord>(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _byCode = new Dictionary<string, string>(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _byPerson = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+    private readonly PriorityQueue<string, DateTimeOffset> _expiry = new PriorityQueue<string, DateTimeOffset>();
     private readonly Dictionary<string, DateTimeOffset> _revokedCodes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+    private readonly PriorityQueue<string, DateTimeOffset> _forgetCodes = new PriorityQueue<string, DateTimeOffset>();
+
+    /// <summary>Creates the store.</summary>
+    /// <param name="maxGrantsPerPerson">Grants one person may hold before a new one drops their oldest.</param>
+    public InMemoryGrantStore(int maxGrantsPerPerson = DefaultMaxGrantsPerPerson)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxGrantsPerPerson, 1);
+        MaxGrantsPerPerson = maxGrantsPerPerson;
+    }
+
+    /// <summary>Grants one person may hold before a new one drops their oldest.</summary>
+    public int MaxGrantsPerPerson { get; }
 
     /// <inheritdoc />
     public Task<bool> AddAsync(GrantRecord grant, DateTimeOffset now)
@@ -128,24 +149,27 @@ public sealed class InMemoryGrantStore : IGrantStore
         ArgumentNullException.ThrowIfNull(grant);
         lock (_lock)
         {
-            foreach (GrantRecord expired in _grants.Values.Where(held => now >= held.ExpiresAt).ToList())
-            {
-                _grants.Remove(expired.GrantId);
-                _byCode.Remove(expired.CodeHash);
-            }
-
-            foreach (string forgotten in _revokedCodes.Where(entry => now >= entry.Value).Select(entry => entry.Key).ToList())
-            {
-                _revokedCodes.Remove(forgotten);
-            }
-
+            Prune(now);
             if (_revokedCodes.ContainsKey(grant.CodeHash))
             {
                 return Task.FromResult(false);
             }
 
+            if (!_byPerson.TryGetValue(grant.Handle, out List<string>? held))
+            {
+                held = new List<string>();
+                _byPerson[grant.Handle] = held;
+            }
+
+            while (held.Count >= MaxGrantsPerPerson)
+            {
+                Remove(held[0]);
+            }
+
             _grants[grant.GrantId] = grant;
             _byCode[grant.CodeHash] = grant.GrantId;
+            held.Add(grant.GrantId);
+            _expiry.Enqueue(grant.GrantId, grant.ExpiresAt);
             return Task.FromResult(true);
         }
     }
@@ -167,7 +191,9 @@ public sealed class InMemoryGrantStore : IGrantStore
             ArgumentNullException.ThrowIfNull(codeHash);
             if (!_byCode.TryGetValue(codeHash, out string? grantId) || !_grants.TryGetValue(grantId, out GrantRecord? grant))
             {
-                _revokedCodes[codeHash] = now + IGrantStore.RevokedCodeMemory;
+                DateTimeOffset until = now + IGrantStore.RevokedCodeMemory;
+                _revokedCodes[codeHash] = until;
+                _forgetCodes.Enqueue(codeHash, until);
                 return Task.FromResult(false);
             }
 
@@ -195,6 +221,7 @@ public sealed class InMemoryGrantStore : IGrantStore
             {
                 grant = grant with { ExpiresAt = expiresAt };
                 _grants[grantId] = grant;
+                _expiry.Enqueue(grantId, expiresAt);
             }
 
             return Task.FromResult<GrantRecord?>(grant);
@@ -229,6 +256,46 @@ public sealed class InMemoryGrantStore : IGrantStore
             lock (_lock)
             {
                 return _grants.Count;
+            }
+        }
+    }
+
+    private void Remove(string grantId)
+    {
+        if (!_grants.Remove(grantId, out GrantRecord? grant))
+        {
+            return;
+        }
+
+        _byCode.Remove(grant.CodeHash);
+        if (_byPerson.TryGetValue(grant.Handle, out List<string>? held))
+        {
+            held.Remove(grantId);
+            if (held.Count == 0)
+            {
+                _byPerson.Remove(grant.Handle);
+            }
+        }
+    }
+
+    private void Prune(DateTimeOffset now)
+    {
+        while (_expiry.TryPeek(out string? grantId, out DateTimeOffset expires) && now >= expires)
+        {
+            _expiry.Dequeue();
+            // An extended grant has a later entry too; only drop it once its current expiry has passed.
+            if (_grants.TryGetValue(grantId, out GrantRecord? grant) && now >= grant.ExpiresAt)
+            {
+                Remove(grantId);
+            }
+        }
+
+        while (_forgetCodes.TryPeek(out string? code, out DateTimeOffset until) && now >= until)
+        {
+            _forgetCodes.Dequeue();
+            if (_revokedCodes.TryGetValue(code, out DateTimeOffset current) && now >= current)
+            {
+                _revokedCodes.Remove(code);
             }
         }
     }

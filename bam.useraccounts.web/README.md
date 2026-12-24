@@ -198,6 +198,13 @@ app.MapOidc();
   - The account-page list of connected apps, with revoke, is bam.useraccounts#132. It comes with grants (bam.useraccounts#111), since removing consent alone doesn't stop tokens already issued.
   - Codes are 32 random bytes, single use, live 60 seconds, and are stored only as a SHA-256 hash, bound to the client, redirect URI, challenge, `dpop_jkt`, nonce, scopes, resource and passkey.
   - One person may hold at most `MaxLiveCodesPerPerson` (default 10) live, unredeemed codes. Past that, the client gets `temporarily_unavailable` (bam.useraccounts#128). Redirect URIs must be printable ASCII: register an internationalized host as punycode and a path percent-encoded.
+- **Refresh tokens** (`grant_type=refresh_token` on `/oauth/token`, bam.useraccounts#112, design A7):
+  - A client gets one only when its grant includes `offline_access`. That grant then lasts 30 days from its last refresh instead of 10 minutes. The consent page says so in plain words.
+  - A refresh needs a DPoP proof from the key the code was redeemed with, the same client, and for an actor client its assertion and registered key. An optional `scope` may only narrow the grant.
+  - **Every refresh rotates the token.** Keep the new one and drop the old. A spent token presented again means two parties hold it, so the provider revokes the whole token family and the grant, and the person has to sign in again. So does a token presented by another client or with another key.
+  - **Serialize refreshes.** Two refreshes at once with the same token, from two tabs or two workers, look like reuse and end the grant. A response lost on the network has the same effect; that's the cost of strict rotation.
+  - A refresh that fails before it's committed doesn't spend the token: a 503 (`Retry-After`), `invalid_scope` or a wrong actor key can be retried with the same token. Each refresh checks that the person still holds the passkey they signed in with.
+  - Tokens are 32 random bytes, stored only as a SHA-256 hash. The in-memory stores are bounded: one person's grants (default 100), one token family (default 10,000 tokens) and one person's tokens (default 20,000). Reaching a family or person limit ends that grant whole. When the store as a whole is full (default 250,000), refreshes get 503 until tokens expire. Persistent stores are bam.useraccounts#153.
 - `MapOidc` refuses to start without the account template, an `INamedKeyStorage` binding, or a usable P-256 key pair, and logs a warning whenever it creates a key. If the key is damaged after start, the JWKS answers 503 `no-store` once its cached copy expires.
 
 ## Known states and limits

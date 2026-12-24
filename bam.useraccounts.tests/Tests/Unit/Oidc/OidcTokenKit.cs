@@ -25,7 +25,7 @@ internal sealed class OidcTokenKit
 
     public static readonly DateTimeOffset Now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
 
-    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false)
+    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false, InMemoryRefreshTokenStore? refreshStore = null)
     {
         Clock = new FixedClock(Now);
         Options = new OidcIssuerOptions
@@ -56,7 +56,7 @@ internal sealed class OidcTokenKit
         ActorKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         KeySetResolver = new KitKeySetResolver(actorKeysRegistered ? ActorKey.ExportSubjectPublicKeyInfoPem() : null);
         People = new KitPeople();
-        RefreshStore = new InMemoryRefreshTokenStore();
+        RefreshStore = refreshStore ?? new InMemoryRefreshTokenStore();
         RefreshTokens refresh = new RefreshTokens(RefreshStore);
         OidcTokenIssuer issuer = new OidcTokenIssuer(Keys, Options, People, Clock);
         ClientAuthentication clients = new ClientAuthentication(new ConfiguredOidcClients(Options.Clients), KeySetResolver, AssertionNonces, Options, Clock);
@@ -257,5 +257,17 @@ internal sealed class KitKeySetResolver : IPublicKeySetResolver
 
 internal sealed class KitPeople : IOidcPersonClaims
 {
-    public OidcPersonClaims? Find(string handle) => handle == OidcTokenKit.Handle ? new OidcPersonClaims("Alice A", "alice@example.test") : null;
+    /// <summary>How many of the next reads throw, as a profile store that's briefly unreachable does.</summary>
+    public int FailNext { get; set; }
+
+    public OidcPersonClaims? Find(string handle)
+    {
+        if (FailNext > 0)
+        {
+            FailNext--;
+            throw new InvalidOperationException("The profile store is unreachable.");
+        }
+
+        return handle == OidcTokenKit.Handle ? new OidcPersonClaims("Alice A", "alice@example.test") : null;
+    }
 }

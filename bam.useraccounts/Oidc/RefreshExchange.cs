@@ -80,16 +80,19 @@ public sealed class RefreshExchange
             return refused;
         }
 
+        // Everything that can fail is checked, and the tokens signed, before the refresh token is spent
+        // (#159 review): a 503 or a 400 must leave the client a token it can retry with.  Only a token
+        // someone else holds (used, another client, another key) is acted on before that.
         DateTimeOffset now = _clock.GetUtcNow();
-        RefreshTake take = await _refresh.Store.TakeAsync(RefreshTokens.Hash(request.RefreshToken), now).ConfigureAwait(false);
-        if (take.Outcome == RefreshTakeOutcome.Reused)
+        RefreshTake found = await _refresh.Store.FindAsync(RefreshTokens.Hash(request.RefreshToken), now).ConfigureAwait(false);
+        if (found.Outcome == RefreshTakeOutcome.Reused)
         {
             // Two parties hold this token: end the family and the grant (RFC 9700 §4.14.2).
-            await RevokeAsync(take.Record!, now).ConfigureAwait(false);
+            await RevokeAsync(found.Record!, now, "a spent refresh token was presented again", client.Client!.ClientId).ConfigureAwait(false);
             return Invalid();
         }
 
-        RefreshTokenRecord? record = take.Outcome == RefreshTakeOutcome.Taken ? take.Record : null;
+        RefreshTokenRecord? record = found.Outcome == RefreshTakeOutcome.Found ? found.Record : null;
         GrantRecord? grant = record is null ? null : await _grants.FindAsync(record.GrantId).ConfigureAwait(false);
         if (record is null || grant is null || !grant.LiveAt(now))
         {
@@ -100,8 +103,8 @@ public sealed class RefreshExchange
         if (grant.ClientId != client.Client!.ClientId || key.Jkt != record.Jkt || key.Jkt != grant.Jkt)
         {
             // Another client, or another key than the token is bound to (RFC 9449 §5): someone else holds the
-            // token.  It's spent now either way, so end its family and grant at once rather than at the next use.
-            await RevokeAsync(record, now).ConfigureAwait(false);
+            // token, so end its family and grant at once rather than at the next use.
+            await RevokeAsync(record, now, grant.ClientId != client.Client.ClientId ? "a refresh token was presented by another client" : "a refresh token was presented with another DPoP key", client.Client.ClientId).ConfigureAwait(false);
             return grant.ClientId != client.Client.ClientId
                 ? Invalid()
                 : TokenResult.Failed(400, TokenErrors.InvalidDpopProof, "The proof's key isn't the one the token is bound to.");
@@ -132,20 +135,46 @@ public sealed class RefreshExchange
             scopes = grant.Scopes.Where(asked.Contains).ToList();
         }
 
-        GrantRecord? extended = await _grants.ExtendAsync(grant.GrantId, now + RefreshTokens.Lifetime, now).ConfigureAwait(false);
-        string? rotated = extended is null ? null : await _refresh.MintAsync(extended, record.FamilyId, now).ConfigureAwait(false);
-        if (extended is null || rotated is null)
+        RefreshRoom room = await _refresh.Store.RoomAsync(record, now).ConfigureAwait(false);
+        if (room == RefreshRoom.StoreFull)
         {
-            // Revoked while this refresh was being checked (a reuse elsewhere, or the owner): no tokens.
+            return TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "Try again shortly.", TimeSpan.FromSeconds(30));
+        }
+
+        if (room == RefreshRoom.OwnerFull)
+        {
+            await RevokeAsync(record, now, "a refresh token family or its person reached the store's limit", client.Client.ClientId).ConfigureAwait(false);
             return Invalid();
         }
 
-        TokenSet tokens = _issuer.Issue(extended with { Scopes = scopes }, binding, null, extended.AuthTime);
+        TokenSet tokens = _issuer.Issue(grant with { Scopes = scopes }, binding, null, grant.AuthTime);
+        string next = RefreshTokens.NewToken();
+
+        // The commit point: spend the token, slide the grant and store the rotated token.
+        RefreshTake take = await _refresh.Store.TakeAsync(record.TokenHash, now).ConfigureAwait(false);
+        if (take.Outcome == RefreshTakeOutcome.Reused)
+        {
+            // Spent by a concurrent refresh between the lookup and here: two parties used it.
+            await RevokeAsync(record, now, "a refresh token was spent twice at once", client.Client.ClientId).ConfigureAwait(false);
+            return Invalid();
+        }
+
+        GrantRecord? extended = take.Outcome == RefreshTakeOutcome.Taken ? await _grants.ExtendAsync(grant.GrantId, now + RefreshTokens.Lifetime, now).ConfigureAwait(false) : null;
+        string? rotated = extended is null ? null : await _refresh.StoreAsync(next, extended, record.FamilyId, now).ConfigureAwait(false);
+        if (extended is null || rotated is null)
+        {
+            // Revoked while this refresh was being checked (a reuse elsewhere, or the owner), or its family
+            // reached its limit: no tokens.
+            return Invalid();
+        }
+
         return TokenResult.Issued(tokens with { RefreshToken = rotated });
     }
 
-    private async Task RevokeAsync(RefreshTokenRecord record, DateTimeOffset now)
+    private async Task RevokeAsync(RefreshTokenRecord record, DateTimeOffset now, string why, string clientId)
     {
+        // Ids only, never the token: the admin panel's "refresh reused" count reads this (design A7).
+        Bam.Logging.Log.Warn("OIDC refresh: {0}; grant {1} (client {2}, family {3}) is revoked.", why, record.GrantId, clientId, record.FamilyId);
         await _refresh.Store.RevokeFamilyAsync(record.FamilyId, now).ConfigureAwait(false);
         await _grants.RevokeAsync(record.GrantId, now).ConfigureAwait(false);
     }

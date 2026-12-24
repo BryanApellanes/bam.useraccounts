@@ -137,7 +137,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             because.ItsTrue($"the proof must be for the token endpoint ({r["proof for another URL"]})", r["proof for another URL"] == "400 invalid_dpop_proof");
             because.ItsTrue($"an unknown token is refused ({r["unknown token"]})", r["unknown token"] == "400 invalid_grant");
             because.ItsTrue($"a refresh can't widen the scope ({r["wider scope"]})", r["wider scope"] == "400 invalid_scope");
-            because.ItsTrue($"a blank scope means the granted scope ({r["blank scope"]})", r["blank scope"] == "400 invalid_scope");
+            because.ItsTrue($"a scope of only spaces is refused, not read as the granted scope ({r["blank scope"]})", r["blank scope"] == "400 invalid_scope");
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -365,6 +365,156 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void LeaveTheTokenUsableWhenARefreshFailsBeforeItsCommit()
+    {
+        When.A<OidcTokenKit>("refreshes while the profile store throws once, then asks for a scope too many, retrying each time (#159 review)", () => new OidcTokenKit(), (kit) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            kit.People.FailNext = 1;
+            string? thrown = null;
+            try
+            {
+                kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            }
+            catch (InvalidOperationException ex)
+            {
+                thrown = ex.Message;
+            }
+
+            TokenResult afterOutage = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            TokenResult wider = kit.UseRefresh(OidcTokenKit.RefreshForm(afterOutage.Tokens!.RefreshToken!, scope: "openid email"), kit.ProofNow(key));
+            TokenResult afterScope = kit.UseRefresh(OidcTokenKit.RefreshForm(afterOutage.Tokens!.RefreshToken!), kit.ProofNow(key));
+            GrantRecord grant = kit.Grants.FindAsync(kit.Keys.Verify(afterScope.Tokens!.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!).GetAwaiter().GetResult()!;
+            return new RetryOutcome(thrown, afterOutage, wider, afterScope, grant.LiveAt(kit.Clock.GetUtcNow()));
+        })
+        .TheTest
+        .ShouldPass<RetryOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the outage reaches the endpoint, which answers 503 ({outcome.Thrown})", outcome.Thrown is not null);
+            because.ItsTrue($"the retry with the same token succeeds ({outcome.AfterOutage.Status} {outcome.AfterOutage.Error})", outcome.AfterOutage.Status == 200 && outcome.AfterOutage.Tokens!.RefreshToken is not null);
+            because.ItsTrue($"a scope too many is refused ({outcome.Wider.Status} {outcome.Wider.Error})", outcome.Wider.Status == 400 && outcome.Wider.Error == TokenErrors.InvalidScope);
+            because.ItsTrue($"and the retry without it succeeds ({outcome.AfterScope.Status} {outcome.AfterScope.Error})", outcome.AfterScope.Status == 200);
+            because.ItsTrue("the grant is still live", outcome.GrantLive);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void EndAGrantWhoseFamilyReachesItsLimit()
+    {
+        When.A<InMemoryRefreshTokenStore>("fills a family to its limit of three, then replays a spent token (#159 review)", () => new InMemoryRefreshTokenStore(maxTokensPerFamily: 3), (store) =>
+        {
+            DateTimeOffset now = OidcTokenKit.Now;
+            bool[] added = new[] { "h1", "h2", "h3" }.Select(hash => store.AddAsync(Record(hash, "fam", now), now).GetAwaiter().GetResult()).ToArray();
+            store.TakeAsync("h1", now).GetAwaiter().GetResult();
+            RefreshTake replay = store.FindAsync("h1", now).GetAwaiter().GetResult();
+            RefreshRoom room = store.RoomAsync(Record("h3", "fam", now), now).GetAwaiter().GetResult();
+            bool addedFourth = store.AddAsync(Record("h4", "fam", now), now).GetAwaiter().GetResult();
+            RefreshTake afterLimit = store.FindAsync("h3", now).GetAwaiter().GetResult();
+            bool other = store.AddAsync(Record("o1", "other", now), now).GetAwaiter().GetResult();
+            return new FamilyLimitOutcome(added.All(ok => ok), replay, room, addedFourth, afterLimit, other, store.Count);
+        })
+        .TheTest
+        .ShouldPass<FamilyLimitOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("three tokens fit", outcome.AddedThree);
+            because.ItsTrue("a spent token is still known as reuse at the limit", outcome.Replay.Outcome == RefreshTakeOutcome.Reused);
+            because.ItsTrue($"the full family is told to end its grant ({outcome.Room})", outcome.Room == RefreshRoom.OwnerFull);
+            because.ItsTrue("a fourth isn't added", !outcome.AddedFourth);
+            because.ItsTrue("and the family is revoked whole, not trimmed", outcome.AfterLimit.Outcome == RefreshTakeOutcome.Invalid);
+            because.ItsTrue($"other families are unaffected, and the revoked one's records are gone ({outcome.Count})", outcome.Other && outcome.Count == 1);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void BoundWhatOnePersonAndTheStoreHold()
+    {
+        When.A<string>("fills one person's limit across two families, then the store's (#159 review)", () => "limits", (_) =>
+        {
+            DateTimeOffset now = OidcTokenKit.Now;
+            InMemoryRefreshTokenStore perPerson = new InMemoryRefreshTokenStore(maxTokensPerPerson: 2);
+            perPerson.AddAsync(Record("a1", "fa", now), now).GetAwaiter().GetResult();
+            perPerson.AddAsync(Record("b1", "fb", now), now).GetAwaiter().GetResult();
+            RefreshRoom personRoom = perPerson.RoomAsync(Record("b1", "fb", now), now).GetAwaiter().GetResult();
+            RefreshRoom someoneElse = perPerson.RoomAsync(Record("c1", "fc", now) with { Handle = "bob" }, now).GetAwaiter().GetResult();
+            InMemoryRefreshTokenStore whole = new InMemoryRefreshTokenStore(maxTokens: 2);
+            whole.AddAsync(Record("x1", "fx", now), now).GetAwaiter().GetResult();
+            whole.AddAsync(Record("y1", "fy", now) with { Handle = "bob" }, now).GetAwaiter().GetResult();
+            RefreshRoom storeRoom = whole.RoomAsync(Record("x1", "fx", now), now).GetAwaiter().GetResult();
+            RefreshRoom afterExpiry = whole.RoomAsync(Record("x1", "fx", now), now + RefreshTokens.Lifetime).GetAwaiter().GetResult();
+            return new PersonLimitOutcome(personRoom, someoneElse, storeRoom, afterExpiry, whole.Count);
+        })
+        .TheTest
+        .ShouldPass<PersonLimitOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a person at their limit must end the refreshing grant ({outcome.PersonRoom})", outcome.PersonRoom == RefreshRoom.OwnerFull);
+            because.ItsTrue($"someone else still has room ({outcome.SomeoneElse})", outcome.SomeoneElse == RefreshRoom.Available);
+            because.ItsTrue($"a full store refuses for now, spending nothing ({outcome.StoreRoom})", outcome.StoreRoom == RefreshRoom.StoreFull);
+            because.ItsTrue($"and has room again once tokens expire, through the queue ({outcome.AfterExpiry}, {outcome.Count} held)", outcome.AfterExpiry == RefreshRoom.Available && outcome.Count == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void AnswerFullStoreWithoutSpendingTheToken()
+    {
+        When.A<string>("refreshes against a full store, then after room returns (#159 review)", () => "full", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit(refreshStore: new InMemoryRefreshTokenStore(maxTokens: 1));
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet first = kit.RedeemOffline(key);
+            TokenResult full = kit.UseRefresh(OidcTokenKit.RefreshForm(first.RefreshToken!), kit.ProofNow(key));
+            RefreshTake still = kit.RefreshStore.FindAsync(RefreshTokens.Hash(first.RefreshToken!), kit.Clock.GetUtcNow()).GetAwaiter().GetResult();
+            return new FullOutcome(full, still);
+        })
+        .TheTest
+        .ShouldPass<FullOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a full store answers 503 ({outcome.Full.Status} {outcome.Full.Error})", outcome.Full.Status == 503 && outcome.Full.Error == TokenErrors.TemporarilyUnavailable);
+            because.ItsTrue("and the token is still unspent", outcome.Still.Outcome == RefreshTakeOutcome.Found);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void BoundGrantsPerPersonAndKeepExtendedOnes()
+    {
+        When.A<string>("adds three grants for one person with a limit of two, and extends one past its first expiry (#159 review)", () => "grants", (_) =>
+        {
+            DateTimeOffset now = OidcTokenKit.Now;
+            InMemoryGrantStore store = new InMemoryGrantStore(maxGrantsPerPerson: 2);
+            store.AddAsync(Grant("g1", now), now).GetAwaiter().GetResult();
+            store.AddAsync(Grant("g2", now), now).GetAwaiter().GetResult();
+            store.AddAsync(Grant("g3", now) with { Handle = "bob" }, now).GetAwaiter().GetResult();
+            store.AddAsync(Grant("g4", now), now).GetAwaiter().GetResult();
+            bool oldestGone = store.FindAsync("g1").GetAwaiter().GetResult() is null;
+            bool othersKept = store.FindAsync("g2").GetAwaiter().GetResult() is not null && store.FindAsync("g3").GetAwaiter().GetResult() is not null;
+            store.ExtendAsync("g2", now.AddMinutes(30), now).GetAwaiter().GetResult();
+            DateTimeOffset later = now.AddMinutes(15);
+            store.AddAsync(Grant("g5", later) with { Handle = "carol" }, later).GetAwaiter().GetResult();
+            bool extendedKept = store.FindAsync("g2").GetAwaiter().GetResult() is not null;
+            bool expiredGone = store.FindAsync("g4").GetAwaiter().GetResult() is null && store.FindAsync("g3").GetAwaiter().GetResult() is null;
+            return new GrantLimitOutcome(oldestGone, othersKept, extendedKept, expiredGone);
+        })
+        .TheTest
+        .ShouldPass<GrantLimitOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("a third grant for one person drops their oldest", outcome.OldestGone);
+            because.ItsTrue("and keeps the rest, and other people's", outcome.OthersKept);
+            because.ItsTrue("an extended grant isn't dropped at its first expiry", outcome.ExtendedKept);
+            because.ItsTrue("grants past their expiry are dropped through the queue", outcome.ExpiredGone);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void NeverExtendARevokedGrant()
     {
         When.A<InMemoryGrantStore>("extends live, revoked and unknown grants (bam.useraccounts#112)", () => new InMemoryGrantStore(), (store) =>
@@ -405,6 +555,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
         TokenHash = hash,
         FamilyId = family,
         GrantId = "g-" + family,
+        Handle = OidcTokenKit.Handle,
         Jkt = "jkt",
         IssuedAt = now,
         ExpiresAt = now + RefreshTokens.Lifetime,
@@ -422,7 +573,18 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
         CodeHash = "code-" + id,
         Created = now,
         ExpiresAt = now.AddMinutes(10),
+        AuthTime = now,
     };
+
+    private sealed record RetryOutcome(string? Thrown, TokenResult AfterOutage, TokenResult Wider, TokenResult AfterScope, bool GrantLive);
+
+    private sealed record FamilyLimitOutcome(bool AddedThree, RefreshTake Replay, RefreshRoom Room, bool AddedFourth, RefreshTake AfterLimit, bool Other, int Count);
+
+    private sealed record PersonLimitOutcome(RefreshRoom PersonRoom, RefreshRoom SomeoneElse, RefreshRoom StoreRoom, RefreshRoom AfterExpiry, int Count);
+
+    private sealed record FullOutcome(TokenResult Full, RefreshTake Still);
+
+    private sealed record GrantLimitOutcome(bool OldestGone, bool OthersKept, bool ExtendedKept, bool ExpiredGone);
 
     private sealed record IssueOutcome(TokenSet Without, TokenSet Offline, GrantRecord ShortGrant, GrantRecord LongGrant, RefreshTake Stored, RefreshTake ByToken, int Count);
 
