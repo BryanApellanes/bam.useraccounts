@@ -325,6 +325,28 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ForgetATokenAtItsExpiry()
+    {
+        When.A<InMemoryRefreshTokenStore>("takes a token just before and at its expiry (bam.useraccounts#112)", () => new InMemoryRefreshTokenStore(), (store) =>
+        {
+            DateTimeOffset now = OidcTokenKit.Now;
+            store.AddAsync(Record("early", "fam-early", now), now).GetAwaiter().GetResult();
+            store.AddAsync(Record("late", "fam-late", now), now).GetAwaiter().GetResult();
+            RefreshTake justBefore = store.TakeAsync("early", now + RefreshTokens.Lifetime - TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+            RefreshTake atExpiry = store.TakeAsync("late", now + RefreshTokens.Lifetime).GetAwaiter().GetResult();
+            return new ExpiredTakeOutcome(justBefore, atExpiry);
+        })
+        .TheTest
+        .ShouldPass<ExpiredTakeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("a token is taken a second before its expiry", outcome.JustBefore.Outcome == RefreshTakeOutcome.Taken);
+            because.ItsTrue("and is invalid at its expiry, whatever its grant says", outcome.AtExpiry.Outcome == RefreshTakeOutcome.Invalid);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void TakeATokenOnceUnderConcurrentUse()
     {
         When.A<InMemoryRefreshTokenStore>("takes one token from 16 threads at once (bam.useraccounts#112)", () => new InMemoryRefreshTokenStore(), (store) =>
@@ -419,6 +441,8 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
     private sealed record NarrowOutcome(TokenResult Narrowed, TokenResult Full, CompactJws? Access);
 
     private sealed record ActorOutcome(TokenResult Issued, TokenResult NoAssertion, TokenResult Refreshed);
+
+    private sealed record ExpiredTakeOutcome(RefreshTake JustBefore, RefreshTake AtExpiry);
 
     private sealed record StoreOutcome(bool AddedFirst, RefreshTake Taken, RefreshTake Again, bool AddedRotated, bool AddedOther, RefreshTake OtherAfterGrantRevoke);
 
