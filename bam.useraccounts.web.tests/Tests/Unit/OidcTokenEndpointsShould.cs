@@ -26,6 +26,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     private const string Issuer = "https://test.whoiam.is";
     private const string Redirect = "https://test.bamapps.net/samples/oidc/callback";
     private const string Resource = "https://test.whoiam.is/oauth/userinfo";
+    private const string McpResource = "https://test.bambot.net/mcp";
     private const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
     private const string Verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     private const string TokenUrl = Issuer + "/oauth/token";
@@ -112,7 +113,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     [UnitTest]
     public void RefuseUserInfoWithoutAValidBoundToken()
     {
-        When.A<string>("calls userinfo with no token, the Bearer scheme, an ID token, no proof, a proof from another key, a proof without ath, and a token lacking openid", () => "carol", (handle) =>
+        When.A<string>("calls userinfo with no token, the Bearer scheme, an ID token, no proof, a proof from another key, a proof without ath, a token lacking openid, a token for another resource, and a token whose grant was revoked", () => "carol", (handle) =>
         {
             using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using ECDsa other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -123,6 +124,12 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             string id = tokens["id_token"]!.ToString();
             JObject noOpenId = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "profile")), Proof(key, "POST", TokenUrl))).Body);
             string narrow = noOpenId["access_token"]!.ToString();
+            JObject forMcp = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid mcp:read", McpResource)), Proof(key, "POST", TokenUrl))).Body);
+            string mcp = forMcp["access_token"]!.ToString();
+            string reused = CodeFor(host, cookie, key, "openid");
+            string revoked = JObject.Parse(host.Send(TokenRequest(Form(reused), Proof(key, "POST", TokenUrl))).Body)["access_token"]!.ToString();
+            AccountReply beforeRevoke = host.Send(UserInfo(HttpMethod.Get, revoked, Proof(key, "GET", Resource, revoked)));
+            host.Send(TokenRequest(Form(reused), Proof(key, "POST", TokenUrl)));
             Dictionary<string, AccountReply> replies = new Dictionary<string, AccountReply>
             {
                 ["none"] = host.Send(new HttpRequestMessage(HttpMethod.Get, OidcRoutes.UserInfo)),
@@ -132,6 +139,9 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
                 ["otherKey"] = host.Send(UserInfo(HttpMethod.Get, access, Proof(other, "GET", Resource, access))),
                 ["noAth"] = host.Send(UserInfo(HttpMethod.Get, access, Proof(key, "GET", Resource))),
                 ["noOpenId"] = host.Send(UserInfo(HttpMethod.Get, narrow, Proof(key, "GET", Resource, narrow))),
+                ["otherResource"] = host.Send(UserInfo(HttpMethod.Get, mcp, Proof(key, "GET", Resource, mcp))),
+                ["beforeRevoke"] = beforeRevoke,
+                ["revoked"] = host.Send(UserInfo(HttpMethod.Get, revoked, Proof(key, "GET", Resource, revoked))),
             };
             return replies;
         })
@@ -140,7 +150,8 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         {
             because.ItsTrue($"no token is 401 with a DPoP challenge ({replies["none"].Status} {replies["none"].WwwAuthenticate})",
                 replies["none"].Status == HttpStatusCode.Unauthorized && replies["none"].WwwAuthenticate?.StartsWith("DPoP", StringComparison.Ordinal) == true);
-            foreach (string name in new[] { "bearer", "idToken", "otherKey" })
+            because.ItsTrue($"a token works before its code is reused ({replies["beforeRevoke"].Status})", replies["beforeRevoke"].Status == HttpStatusCode.OK);
+            foreach (string name in new[] { "bearer", "idToken", "otherKey", "otherResource", "revoked" })
             {
                 because.ItsTrue($"{name} is 401 invalid_token ({replies[name].Status} {replies[name].WwwAuthenticate})",
                     replies[name].Status == HttpStatusCode.Unauthorized && replies[name].WwwAuthenticate?.Contains("error=\"invalid_token\"", StringComparison.Ordinal) == true);
@@ -154,7 +165,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
 
             because.ItsTrue($"a token without openid is 403 insufficient_scope ({replies["noOpenId"].Status} {replies["noOpenId"].WwwAuthenticate})",
                 replies["noOpenId"].Status == HttpStatusCode.Forbidden && replies["noOpenId"].WwwAuthenticate?.Contains("insufficient_scope", StringComparison.Ordinal) == true);
-            because.ItsTrue("no refusal carries claims", replies.Values.All(reply => !reply.Body.Contains("\"sub\"", StringComparison.Ordinal)));
+            because.ItsTrue("no refusal carries claims", replies.Where(pair => pair.Key != "beforeRevoke").All(pair => !pair.Value.Body.Contains("\"sub\"", StringComparison.Ordinal)));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -216,18 +227,18 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
-    private static string CodeFor(AccountHost host, string cookie, ECDsa key, string scope)
+    private static string CodeFor(AccountHost host, string cookie, ECDsa key, string scope, string resource = Resource)
     {
-        AccountReply reply = host.Get(Authorize(key, scope), cookie);
+        AccountReply reply = host.Get(Authorize(key, scope, resource), cookie);
         return Code(reply.Location) ?? throw new InvalidOperationException($"no code: {reply.Status} {reply.Location}");
     }
 
     private static string? Code(string? location) => Params(location).TryGetValue("code", out StringValues code) ? code.ToString() : null;
 
-    private static string Authorize(ECDsa key, string scope = "openid profile")
+    private static string Authorize(ECDsa key, string scope = "openid profile", string resource = Resource)
     {
         return OidcRoutes.Authorize + "?client_id=sample&redirect_uri=" + Uri.EscapeDataString(Redirect) + "&response_type=code&scope=" + Uri.EscapeDataString(scope) + "&state=s-1&nonce=n-1"
-            + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(Resource) + "&dpop_jkt=" + Jkt(key);
+            + "&code_challenge=" + Challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(resource) + "&dpop_jkt=" + Jkt(key);
     }
 
     private static List<KeyValuePair<string, string>> Form(string code) => new List<KeyValuePair<string, string>>
@@ -312,7 +323,11 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             Issuer = Issuer,
             CreateSigningKeyIfMissing = true,
             Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } },
-            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } }
+            Resources = new[]
+            {
+                new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" },
+                new ProtectedResourceRecord { Resource = McpResource, Name = "bambot MCP", Scopes = new Dictionary<string, BamAccess> { ["mcp:read"] = BamAccess.Read } }
+            }
         };
         return new AccountHost(
             configure: configure,
