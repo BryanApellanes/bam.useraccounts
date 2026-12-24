@@ -49,7 +49,9 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             string accessToken = token.Status == HttpStatusCode.OK ? JObject.Parse(token.Body)["access_token"]!.ToString() : string.Empty;
             AccountReply get = host.Send(UserInfo(HttpMethod.Get, accessToken, Proof(key, "GET", Resource, accessToken)));
             AccountReply post = host.Send(UserInfo(HttpMethod.Post, accessToken, Proof(key, "POST", Resource, accessToken)));
-            return new FlowOutcome(token, get, post);
+            string withEmail = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid email")), Proof(key, "POST", TokenUrl))).Body)["access_token"]!.ToString();
+            AccountReply email = host.Send(UserInfo(HttpMethod.Get, withEmail, Proof(key, "GET", Resource, withEmail)));
+            return new FlowOutcome(token, get, post, email);
         })
         .TheTest
         .ShouldPass<FlowOutcome>((because, outcome) =>
@@ -65,6 +67,9 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             because.ItsTrue($"with sub and, for profile, the name ({outcome.Get.Body})", claims["sub"]?.ToString() == "alice" && claims["name"]?.ToString() == "Alice A");
             because.ItsTrue("but not the email, which wasn't asked for", claims["email"] is null);
             because.ItsTrue($"and by POST too ({outcome.Post.Status})", outcome.Post.Status == HttpStatusCode.OK && outcome.Post.CacheControl == "no-store");
+            JObject email = JObject.Parse(outcome.Email.Status == HttpStatusCode.OK ? outcome.Email.Body : "{}");
+            because.ItsTrue($"with the email scope it gives the email, marked unverified, and no name ({outcome.Email.Body})",
+                email["email"]?.ToString() == "alice@example.test" && email["email_verified"]?.Type == JTokenType.Boolean && (bool?)email["email_verified"] == false && email["name"] is null);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -210,6 +215,31 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void PartitionClientAddressesSoIpv6CantRotate()
+    {
+        When.A<string>("partitions IPv4, IPv4-mapped IPv6, IPv6 in one /64 and in another, and no address (#148 review)", () => "addresses", (_) => new Dictionary<string, string>
+        {
+            ["v4"] = ClientAddressPartition.For(IPAddress.Parse("203.0.113.7")),
+            ["mapped"] = ClientAddressPartition.For(IPAddress.Parse("::ffff:203.0.113.7")),
+            ["a"] = ClientAddressPartition.For(IPAddress.Parse("2001:db8:1:2::1")),
+            ["b"] = ClientAddressPartition.For(IPAddress.Parse("2001:db8:1:2:ffff:abcd:1234:5678")),
+            ["other"] = ClientAddressPartition.For(IPAddress.Parse("2001:db8:1:3::1")),
+            ["none"] = ClientAddressPartition.For(null),
+        })
+        .TheTest
+        .ShouldPass<Dictionary<string, string>>((because, keys) =>
+        {
+            because.ItsTrue($"IPv4 is itself ({keys["v4"]})", keys["v4"] == "203.0.113.7");
+            because.ItsTrue($"IPv4-mapped IPv6 is the IPv4 address ({keys["mapped"]})", keys["mapped"] == keys["v4"]);
+            because.ItsTrue($"two addresses in one /64 share a partition ({keys["a"]} {keys["b"]})", keys["a"] == keys["b"] && keys["a"] == "2001:db8:1:2::/64");
+            because.ItsTrue($"another /64 is its own ({keys["other"]})", keys["other"] != keys["a"]);
+            because.ItsTrue($"no address is 'unknown' ({keys["none"]})", keys["none"] == "unknown");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void AdvertiseTheUserInfoEndpoint()
     {
         When.A<string>("reads the discovery document", () => "/.well-known/openid-configuration", (path) =>
@@ -346,7 +376,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
     }
 
-    private sealed record FlowOutcome(AccountReply Token, AccountReply Get, AccountReply Post);
+    private sealed record FlowOutcome(AccountReply Token, AccountReply Get, AccountReply Post, AccountReply Email);
 
     private sealed record LimitOutcome(string? FirstCode, Dictionary<string, StringValues> Second, List<AccountReply> Token);
 }

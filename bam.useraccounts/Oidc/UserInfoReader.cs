@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Bam.Protocol;
+using Newtonsoft.Json;
 
 namespace Bam.UserAccounts.Oidc;
 
@@ -10,7 +11,7 @@ public sealed record UserInfoResult
     public int Status { get; init; }
 
     /// <summary>The claims, on success.</summary>
-    public IReadOnlyDictionary<string, string>? Claims { get; init; }
+    public UserInfoClaims? Claims { get; init; }
 
     /// <summary>The <c>WWW-Authenticate</c> header for a 401 or 403 (RFC 6750 §3, RFC 9449 §7.1).</summary>
     public string? WwwAuthenticate { get; init; }
@@ -24,6 +25,21 @@ public sealed record UserInfoResult
     /// <summary>What a failing store threw, for the log only.</summary>
     public Exception? StoreError { get; init; }
 }
+
+/// <summary>
+/// The userinfo answer (OIDC Core §5.3.2): <c>sub</c> always, <c>name</c> with the <c>profile</c>
+/// scope, and <c>email</c> with the <c>email</c> scope, always with <c>email_verified: false</c> because
+/// nothing verifies an account's email yet (bam.useraccounts#148 review).  Absent members are omitted.
+/// </summary>
+/// <param name="Sub">The person's handle.</param>
+/// <param name="Name">Their display name, or null.</param>
+/// <param name="Email">Their email, or null.</param>
+/// <param name="EmailVerified">Whether the email is verified; set only when <paramref name="Email"/> is.</param>
+public sealed record UserInfoClaims(
+    [property: JsonProperty("sub")] string Sub,
+    [property: JsonProperty("name", NullValueHandling = NullValueHandling.Ignore)] string? Name,
+    [property: JsonProperty("email", NullValueHandling = NullValueHandling.Ignore)] string? Email,
+    [property: JsonProperty("email_verified", NullValueHandling = NullValueHandling.Ignore)] bool? EmailVerified);
 
 /// <summary>
 /// Answers userinfo (OIDC Core §5.3; bam.useraccounts#111) for a DPoP-bound access token: the token
@@ -129,21 +145,12 @@ public sealed class UserInfoReader
             return new UserInfoResult { Status = 403, WwwAuthenticate = Challenge + ", error=\"insufficient_scope\"" };
         }
 
-        Dictionary<string, string> claims = new Dictionary<string, string>(StringComparer.Ordinal) { ["sub"] = sub };
         bool wantsName = scopes.Contains(OidcScopes.Profile);
         bool wantsEmail = scopes.Contains(OidcScopes.Email);
         OidcPersonClaims? person = wantsName || wantsEmail ? _people.Find(sub) : null;
-        if (wantsName && !string.IsNullOrEmpty(person?.Name))
-        {
-            claims["name"] = person.Name;
-        }
-
-        if (wantsEmail && !string.IsNullOrEmpty(person?.Email))
-        {
-            claims["email"] = person.Email;
-        }
-
-        return new UserInfoResult { Status = 200, Claims = claims };
+        string? name = wantsName && !string.IsNullOrEmpty(person?.Name) ? person.Name : null;
+        string? email = wantsEmail && !string.IsNullOrEmpty(person?.Email) ? person.Email : null;
+        return new UserInfoResult { Status = 200, Claims = new UserInfoClaims(sub, name, email, email is null ? null : false) };
     }
 
     private static UserInfoResult Unauthorized(string error, string description) =>

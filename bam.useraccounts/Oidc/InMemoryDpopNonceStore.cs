@@ -8,13 +8,15 @@ namespace Bam.UserAccounts.Oidc;
 /// DPoP keys are made by the client, so throwaway keys could otherwise fill a shared store and
 /// refuse actors' ordinary requests (the bam.protocol#318 spin-off).  Bounded per scope (one DPoP
 /// key or one client) and in total; expired entries are dropped before the bounds are checked.
+/// Expiries are kept in a queue ordered by time, so dropping them touches only entries that have
+/// expired: a full store never scans everything it holds on each claim (bam.useraccounts#148 review).
 /// </summary>
 public sealed class InMemoryDpopNonceStore : IRequestProofNonceStore
 {
     private readonly object _lock = new object();
     private readonly Dictionary<string, DateTimeOffset> _entries = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _perScope = new Dictionary<string, int>(StringComparer.Ordinal);
-    private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
+    private readonly PriorityQueue<string, DateTimeOffset> _byExpiry = new PriorityQueue<string, DateTimeOffset>();
 
     /// <summary>Creates the store.</summary>
     /// <param name="maxEntries">The most <c>jti</c>s held at once.</param>
@@ -63,10 +65,7 @@ public sealed class InMemoryDpopNonceStore : IRequestProofNonceStore
                 Forget(key, scope);
             }
 
-            if (now >= _nextSweep || _entries.Count >= MaxEntries || (_perScope.TryGetValue(scope, out int full) && full >= MaxPerScope))
-            {
-                Sweep(now);
-            }
+            DropExpired(now);
 
             if (_perScope.TryGetValue(scope, out int count) && count >= MaxPerScope)
             {
@@ -80,18 +79,22 @@ public sealed class InMemoryDpopNonceStore : IRequestProofNonceStore
 
             _entries[key] = expiresAt;
             _perScope[scope] = count + 1;
+            _byExpiry.Enqueue(key, expiresAt);
             return NonceClaimResult.Claimed;
         }
     }
 
-    private void Sweep(DateTimeOffset now)
+    private void DropExpired(DateTimeOffset now)
     {
-        foreach (KeyValuePair<string, DateTimeOffset> expired in _entries.Where(entry => now >= entry.Value).ToList())
+        while (_byExpiry.TryPeek(out string? key, out DateTimeOffset expiresAt) && now >= expiresAt)
         {
-            Forget(expired.Key, expired.Key.Substring(0, expired.Key.IndexOf('\n')));
+            _byExpiry.Dequeue();
+            // A queued expiry is stale when its jti was re-claimed after expiring: the entry then carries a later time.
+            if (_entries.TryGetValue(key, out DateTimeOffset held) && now >= held)
+            {
+                Forget(key, key.Substring(0, key.IndexOf('\n')));
+            }
         }
-
-        _nextSweep = now + TimeSpan.FromSeconds(30);
     }
 
     private void Forget(string key, string scope)

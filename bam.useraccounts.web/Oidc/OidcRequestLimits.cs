@@ -29,13 +29,13 @@ public sealed class OidcRequestLimits : IDisposable
     /// <summary>How long a refused caller should wait.</summary>
     public TimeSpan RetryAfter => _limits.Window;
 
-    /// <summary>Counts a token or userinfo request from the caller's address.</summary>
+    /// <summary>Counts a token or userinfo request from the caller's address (IPv6 by /64, see <see cref="ClientAddressPartition"/>).</summary>
     /// <param name="context">The request.</param>
     /// <returns>Whether it's within the limit.</returns>
     public bool TryAddress(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return !_limits.Enabled || Acquire(_byAddress, context.Connection.RemoteIpAddress?.ToString() ?? "unknown");
+        return !_limits.Enabled || Acquire(_byAddress, ClientAddressPartition.For(context.Connection.RemoteIpAddress));
     }
 
     /// <summary>Counts a code issued to a person.</summary>

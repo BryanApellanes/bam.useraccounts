@@ -51,6 +51,8 @@ public class OidcTokenExchangeShould : UnitTestMenuContainer
             because.ItsTrue("at_hash matches the access token", id.PayloadString("at_hash") == OidcTokenIssuer.AccessTokenHash(tokens.AccessToken));
             because.ItsTrue("amr is hwk", id.Payload.GetProperty("amr")[0].GetString() == "hwk");
             because.ItsTrue("name and email come with profile and email", id.PayloadString("name") == "Alice A" && id.PayloadString("email") == "alice@example.test");
+            because.ItsTrue("and the email is marked unverified, since nothing verifies it yet (#148 review)",
+                id.Payload.TryGetProperty("email_verified", out JsonElement verified) && verified.ValueKind == JsonValueKind.False);
             because.ItsTrue("and it lasts 5 minutes", Seconds(id.Payload, "exp") - Seconds(id.Payload, "iat") == 300);
         })
         .SoBeHappy()
