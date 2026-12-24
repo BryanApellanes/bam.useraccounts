@@ -72,7 +72,17 @@ internal static class OidcTokenEndpoints
             ClientAssertionType = Single(form, "client_assertion_type"),
             ClientAssertion = Single(form, "client_assertion"),
         };
-        TokenResult result = await exchange.ExchangeAsync(request, proofs.Count == 1 ? proofs[0] : null, context.RequestAborted);
+        TokenResult result;
+        try
+        {
+            result = await exchange.ExchangeAsync(request, proofs.Count == 1 ? proofs[0] : null, context.RequestAborted);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !context.RequestAborted.IsCancellationRequested)
+        {
+            // A store, the credential repository or the signing key failed: fixed text, never the message (#144 review).
+            Log.Warn("OpenID token request failed: {0}", e.GetType().Name);
+            return Error(context, TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "Try again shortly.", TimeSpan.FromSeconds(5)));
+        }
         if (!result.Succeeded)
         {
             return Error(context, result);
@@ -94,11 +104,20 @@ internal static class OidcTokenEndpoints
 
         StringValues authorization = context.Request.Headers.Authorization;
         StringValues proofs = context.Request.Headers["DPoP"];
-        UserInfoResult result = await reader.ReadAsync(
-            authorization.Count == 1 ? authorization[0] : null,
-            proofs.Count == 1 ? proofs[0] : null,
-            context.Request.Method,
-            context.RequestAborted);
+        UserInfoResult result;
+        try
+        {
+            result = await reader.ReadAsync(
+                authorization.Count == 1 ? authorization[0] : null,
+                proofs.Count == 1 ? proofs[0] : null,
+                context.Request.Method,
+                context.RequestAborted);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !context.RequestAborted.IsCancellationRequested)
+        {
+            Log.Warn("OpenID userinfo failed: {0}", e.GetType().Name);
+            return Error(context, TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "Try again shortly.", TimeSpan.FromSeconds(5)));
+        }
         if (result.StoreError is not null)
         {
             Log.Warn("OpenID userinfo refused: the DPoP nonce store failed ({0})", result.StoreError.GetType().Name);

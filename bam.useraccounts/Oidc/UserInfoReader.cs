@@ -81,7 +81,7 @@ public sealed class UserInfoReader
         }
 
         string accessToken = authorization.Substring(5).Trim();
-        CompactJws? token = _keys.Verify(accessToken);
+        CompactJws? token = _keys.Verify(accessToken, OidcTokenIssuer.AccessTokenType);
         DateTimeOffset now = _clock.GetUtcNow();
         string userInfo = _options.Url(OidcRoutes.UserInfo);
         if (token is null
