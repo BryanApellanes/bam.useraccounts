@@ -199,6 +199,41 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
             .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void ConfirmOnTheRegistrysClock()
+    {
+        When.A<string>("builds the store with a clock a day ahead bound in it, starts a host, and reads the challenge its account confirmation issues",
+            () => Path.Combine(Path.GetTempPath(), "pkas-" + Guid.NewGuid().ToString("N")),
+            (root) =>
+            {
+                try
+                {
+                    ManualClock clock = new ManualClock();
+                    clock.Advance(TimeSpan.FromDays(1));
+                    ServiceRegistry store = Store(root);
+                    store.For<TimeProvider>().UseSingleton(clock);
+                    using AccountHost host = new AccountHost(store: store);
+                    IAccountConfirmation confirmation = host.Registry.Get<IAccountConfirmation>();
+                    DateTime issuedAt = clock.GetUtcNow().UtcDateTime;
+                    ConfirmationChallenge challenge = confirmation.CreateChallenge("dana");
+                    TimeSpan lifetime = host.Registry.Get<PasskeyOptions>().ChallengeLifetime;
+                    return new StoreClockOutcome(confirmation is PasskeyAccountConfirmation, challenge.ExpiresUtc == issuedAt.Add(lifetime), challenge.ExpiresUtc);
+                }
+                finally
+                {
+                    TryRemove(root);
+                }
+            })
+            .TheTest
+            .ShouldPass<StoreClockOutcome>((because, outcome) =>
+            {
+                because.ItsTrue("the store binds the passkey confirmation", outcome.IsPasskey);
+                because.ItsTrue($"which stamps its challenge from the registry's clock, not the system's ({outcome.Expires:o})", outcome.StampedFromClock);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
     private static ServiceRegistry Store(string root)
     {
         return PasskeyAccountStore.Create(new PasskeyAccountStoreOptions
@@ -253,6 +288,8 @@ public class PasskeyAccountStoreShould : UnitTestMenuContainer
         {
         }
     }
+
+    private sealed record StoreClockOutcome(bool IsPasskey, bool StampedFromClock, DateTime Expires);
 
     private sealed record RestartOutcome(AccountReply SignedUp, AccountReply SignedIn, AccountReply Stranger, bool DefaultNotifierIsLog);
 

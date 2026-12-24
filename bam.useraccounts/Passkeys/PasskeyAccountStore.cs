@@ -69,7 +69,8 @@ public static class PasskeyAccountStore
 
         IRegistrationNotifier notifier = options.Notifier
             ?? new RegistrationLog(string.IsNullOrWhiteSpace(options.ProductName) ? serverName : options.ProductName.Trim());
-        registry.For<IAccountConfirmation>().Use<PasskeyAccountConfirmation>();
+        // Built explicitly so it reads the registry's clock and never depends on reflection's constructor order (bam.useraccounts#136).
+        registry.For<IAccountConfirmation>().Use<PasskeyAccountConfirmation>(reg => PasskeysServiceRegistration.Confirmation(reg));
         registry.For<IServerIdentity>().UseSingleton(new ServerIdentity(serverName));
         registry.For<IAccountRepository>().UseSingleton(new SessionSchemaAccountRepository(sessions));
         registry.For<IProfileManager>().Use<ProfileManager>();

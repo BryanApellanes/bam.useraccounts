@@ -29,10 +29,15 @@ public static class PasskeysServiceRegistration
     /// and <see cref="DetachedSignatureVerifier"/> are bound as singletons.  Recovery custody
     /// (<see cref="IKeySetRecoveryRepository"/>) is likewise respected, else
     /// <see cref="PersistedKeySetRecoveryRepository"/> when the registry has an <c>IRepository</c>,
-    /// else <see cref="InMemoryKeySetRecoveryRepository"/> with a warning.  The persisted
-    /// repositories are constructed at registration, so the host registry must already provide
-    /// <c>IRepository</c>, and must provide <c>IPublicKeySetRegistrar</c>, <c>IProfileRepository</c>
-    /// and <c>ICertificateManager</c> by the time the ceremony and confirmation are resolved.
+    /// else <see cref="InMemoryKeySetRecoveryRepository"/> with a warning.  The persisted credential
+    /// repository is constructed at registration, so the host registry must already provide
+    /// <c>IRepository</c> unless it binds its own credential custody.  The persisted challenge and
+    /// recovery stores are built on first use, one each, over the registry's <c>IRepository</c> and
+    /// clock, so a missing <c>IRepository</c> surfaces when they are first resolved.  The registry
+    /// must provide <c>IPublicKeySetRegistrar</c>, <c>IProfileRepository</c> and
+    /// <c>ICertificateManager</c> by the time the ceremony and confirmation are resolved.  The
+    /// ceremony, the confirmation, the handover, the recovery and the stores read the registry's
+    /// <see cref="TimeProvider"/> when it binds one, else the system clock (bam.useraccounts#136).
     /// </para>
     /// </summary>
     /// <param name="registry">The host registry.</param>
@@ -224,7 +229,7 @@ public static class PasskeysServiceRegistration
             reg.Get<PasskeyRegistrationVerifier>(), reg.Get<PasskeyAssertionVerifier>(), reg.Get<IPublicKeySetRegistrar>(), Clock(reg));
     }
 
-    private static PasskeyAccountConfirmation Confirmation(ServiceRegistry reg)
+    internal static PasskeyAccountConfirmation Confirmation(ServiceRegistry reg)
     {
         return new PasskeyAccountConfirmation(reg.Get<PasskeyOptions>(), reg.Get<ICertificateManager>(), reg.Get<IProfileRepository>(),
             reg.Get<PasskeyChallengeSignatureVerifier>(), reg.Get<IConfirmationChallengeRepository>(), Clock(reg));

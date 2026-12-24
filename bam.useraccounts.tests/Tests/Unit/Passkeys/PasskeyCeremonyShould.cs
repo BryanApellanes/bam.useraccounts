@@ -793,7 +793,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             PasskeyRegistrationResult retryWhileFresh = fixture.Register(new SyntheticAuthenticator());
             bool pendingAfterFreshRetry = custody.FindByCredentialId(first.CredentialIdBase64Url)?.Pending ?? false;
 
-            afterFault!.CreatedUtc = DateTime.UtcNow.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1);
+            afterFault!.CreatedUtc = fixture.Clock.GetUtcNow().UtcDateTime.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1);
             fixture.ResolveThrows = new InvalidOperationException("registrar offline");
             PasskeyRegistrationResult retryRegistrarOffline = fixture.Register(new SyntheticAuthenticator());
             PasskeyCredentialData? afterOffline = custody.FindByCredentialId(first.CredentialIdBase64Url);
@@ -856,7 +856,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
             fixture.RegistrarThrowsAfterStoring = null;
             PasskeyCredentialData? kept = fixture.Credentials.FindByCredentialId(committed.CredentialIdBase64Url);
             bool keptPending = kept?.Pending ?? false;
-            kept!.CreatedUtc = DateTime.UtcNow.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1);
+            kept!.CreatedUtc = fixture.Clock.GetUtcNow().UtcDateTime.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1);
             PasskeyRegistrationResult retry = fixture.Register(new SyntheticAuthenticator());
             committed.SignCount = 2;
             PasskeySignInResult signIn = fixture.SignIn(committed);
@@ -880,7 +880,7 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
 
             // A stale pending row that carries the registered key but was never marked as the key
             // set is not an accepted credential: it is removed, not activated.
-            PasskeyCredentialData unmarked = PendingRow("unmarked-person", "unmarked-cred", DateTime.UtcNow.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1));
+            PasskeyCredentialData unmarked = PendingRow("unmarked-person", "unmarked-cred", fixture.Clock.GetUtcNow().UtcDateTime.Subtract(PasskeyCeremony.PendingCredentialGrace).AddMinutes(-1));
             unmarked.IsRegisteredKeySet = false;
             fixture.Accepted["unmarked-person"] = new PublicKeySetData { KeySetHandle = "unmarked-person", PublicEccKey = unmarked.PublicKeyPem };
             fixture.Credentials.Save(unmarked);

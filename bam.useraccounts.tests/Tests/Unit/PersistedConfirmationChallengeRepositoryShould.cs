@@ -33,7 +33,7 @@ public class PersistedConfirmationChallengeRepositoryShould : UnitTestMenuContai
         reg.For<IConfirmationChallengeRepository>().Use(CreateRepository(backingRepository));
     }
 
-    private static IRepository CreateBackingRepository(List<ConfirmationChallengeData> store)
+    internal static IRepository CreateBackingRepository(List<ConfirmationChallengeData> store)
     {
         IRepository backingRepository = Substitute.For<IRepository>();
         // The predicate overload applies the ACTUAL production predicate to the store list — the
