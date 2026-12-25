@@ -37,7 +37,7 @@ public sealed record GrantRecord
     /// <summary>When the grant was made.</summary>
     public required DateTimeOffset Created { get; init; }
 
-    /// <summary>When the grant's code was issued, or null when unknown (then <see cref="Created"/> stands in).</summary>
+    /// <summary>When the grant's code was issued, or null when unknown, which a cutoff refuses: an unknown time fails closed (#112 review).</summary>
     public DateTimeOffset? CodeIssued { get; init; }
 
     /// <summary>
@@ -233,7 +233,7 @@ public sealed class InMemoryGrantStore : IGrantStore
                 return Task.FromResult(new GrantAddResult(GrantAddOutcome.CodeRevoked));
             }
 
-            if (_cutoffs.TryGetValue((grant.Handle, grant.ClientId, grant.Resource), out DateTimeOffset cutoff) && (grant.CodeIssued ?? grant.Created) <= cutoff)
+            if (_cutoffs.TryGetValue((grant.Handle, grant.ClientId, grant.Resource), out DateTimeOffset cutoff) && (grant.CodeIssued ?? DateTimeOffset.MinValue) <= cutoff)
             {
                 return Task.FromResult(new GrantAddResult(GrantAddOutcome.CutOff));
             }

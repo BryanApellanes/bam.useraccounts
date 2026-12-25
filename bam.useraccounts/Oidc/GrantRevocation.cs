@@ -127,7 +127,12 @@ public sealed class GrantRevocation
         return grantId is not null && await RevokeGrantAsync(grantId, GrantRevokers.Client).ConfigureAwait(false);
     }
 
-    /// <summary>Revokes one grant and ends its refresh tokens.</summary>
+    /// <summary>
+    /// Revokes one grant and ends its refresh tokens.  It also refuses the person's codes for the same
+    /// client and resource issued before now, on purpose: a code in flight must not reopen what was just
+    /// closed.  So an app that revokes on sign-out from one device fails a sign-in in flight on another
+    /// for up to a code's 60 seconds, and that sign-in simply starts again.
+    /// </summary>
     /// <param name="grantId">The grant.</param>
     /// <param name="by">Who revoked it (<see cref="GrantRevokers"/>).</param>
     /// <returns>Whether a live grant was revoked.</returns>
@@ -169,12 +174,17 @@ public sealed class GrantRevocation
             return DisconnectOutcome.NotFound;
         }
 
+        // An app the person neither approved nor holds a grant for isn't theirs to disconnect: answer NotFound and
+        // record nothing, so made-up ids can't grow the grant store's cutoffs (#112 review).
+        if (_consent.Find(handle, clientId, resource) is null && (await LiveForAsync(handle, clientId, resource).ConfigureAwait(false)).Count == 0)
+        {
+            return DisconnectOutcome.NotFound;
+        }
+
         bool forgot = _consent.Remove(handle, clientId, resource);
-        DateTimeOffset now = _clock.GetUtcNow();
-        await _grants.CutOffAsync(handle, clientId, resource, now).ConfigureAwait(false);
-        IReadOnlyList<GrantRecord> live = await _grants.ForPersonAsync(handle, now).ConfigureAwait(false);
-        List<GrantRecord> app = live.Where(held => held.ClientId == clientId && held.Resource == resource).ToList();
-        int revoked = await RevokeAllAsync(app, GrantRevokers.Person).ConfigureAwait(false);
+        await _grants.CutOffAsync(handle, clientId, resource, _clock.GetUtcNow()).ConfigureAwait(false);
+        // Listed after the cutoff: a grant added before it is revoked here, and one whose code came earlier is refused.
+        int revoked = await RevokeAllAsync(await LiveForAsync(handle, clientId, resource).ConfigureAwait(false), GrantRevokers.Person).ConfigureAwait(false);
         return forgot || revoked > 0 ? DisconnectOutcome.Disconnected : DisconnectOutcome.NotFound;
     }
 
@@ -191,23 +201,24 @@ public sealed class GrantRevocation
         ArgumentNullException.ThrowIfNull(handle);
         ArgumentNullException.ThrowIfNull(clients);
         IReadOnlyList<GrantRecord> live = await _grants.ForPersonAsync(handle, _clock.GetUtcNow()).ConfigureAwait(false);
-        Dictionary<(string ClientId, string Resource), ConsentRecord> approved = _consent.ListFor(handle).ToDictionary(record => (record.ClientId, record.Resource));
+        // A store may hold more than one row for an app (a persisted store has no unique key): take them together,
+        // newest first, so one stray row can't fail the page (#112 review).
+        Dictionary<(string ClientId, string Resource), List<ConsentRecord>> approved = _consent.ListFor(handle)
+            .GroupBy(record => (record.ClientId, record.Resource))
+            .ToDictionary(rows => rows.Key, rows => rows.OrderByDescending(record => record.GrantedUtc).ToList());
         List<(string ClientId, string Resource)> keys = live.Select(grant => (grant.ClientId, grant.Resource)).Concat(approved.Keys).Distinct().ToList();
         List<ConnectedApp> apps = new List<ConnectedApp>();
         foreach ((string ClientId, string Resource) key in keys)
         {
             List<GrantRecord> grants = live.Where(grant => grant.ClientId == key.ClientId && grant.Resource == key.Resource).ToList();
-            approved.TryGetValue(key, out ConsentRecord? consent);
+            approved.TryGetValue(key, out List<ConsentRecord>? consents);
             OidcClientRecord? client = await clients.FindAsync(key.ClientId).ConfigureAwait(false);
-            List<string> scopes = grants.SelectMany(grant => grant.Scopes).Concat(consent?.ScopeSet() ?? Enumerable.Empty<string>()).Distinct(StringComparer.Ordinal).ToList();
-            List<DateTimeOffset> since = grants.Select(grant => grant.Created).ToList();
-            if (consent is not null)
-            {
-                since.Add(new DateTimeOffset(DateTime.SpecifyKind(consent.GrantedUtc, DateTimeKind.Utc)));
-            }
+            List<ConsentRecord> rows = consents ?? new List<ConsentRecord>();
+            List<string> scopes = grants.SelectMany(grant => grant.Scopes).Concat(rows.SelectMany(record => record.ScopeSet())).Distinct(StringComparer.Ordinal).ToList();
+            List<DateTimeOffset> since = grants.Select(grant => grant.Created).Concat(rows.Select(record => new DateTimeOffset(DateTime.SpecifyKind(record.GrantedUtc, DateTimeKind.Utc)))).ToList();
 
             apps.Add(new ConnectedApp(ConnectedApp.IdOf(key.ClientId, key.Resource), key.ClientId, client?.Name ?? key.ClientId, client?.Verified ?? false, key.Resource, scopes,
-                consent is not null, grants.Any(grant => grant.Scopes.Contains(OidcScopes.OfflineAccess)), since.Min(),
+                rows.Count > 0, grants.Any(grant => grant.Scopes.Contains(OidcScopes.OfflineAccess)), since.Min(),
                 grants.Count == 0 ? null : grants.Max(grant => grant.ExpiresAt), grants.Count));
         }
 
@@ -241,6 +252,12 @@ public sealed class GrantRevocation
     {
         ArgumentNullException.ThrowIfNull(clientId);
         return await RevokeAllAsync(await _grants.ForClientAsync(clientId, _clock.GetUtcNow()).ConfigureAwait(false), by).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<GrantRecord>> LiveForAsync(string handle, string clientId, string resource)
+    {
+        IReadOnlyList<GrantRecord> live = await _grants.ForPersonAsync(handle, _clock.GetUtcNow()).ConfigureAwait(false);
+        return live.Where(held => held.ClientId == clientId && held.Resource == resource).ToList();
     }
 
     private async Task<int> RevokeAllAsync(IReadOnlyList<GrantRecord> grants, string by)

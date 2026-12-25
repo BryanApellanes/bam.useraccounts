@@ -5,7 +5,11 @@
         data-account-return="@ReturnUrl" data-account-credential="@CredentialId" data-account-recovery="@RecoveryId" data-account-app="@AppId">@Label</button>
 
 @code {
-    /// <summary>The action: <c>register</c>, <c>signin</c>, <c>add</c>, <c>rename</c>, <c>remove</c>, <c>profile</c>, <c>signout</c>, <c>recover</c>, <c>cancelrecovery</c> or <c>pin</c>.</summary>
+    /// <summary>
+    /// The action: <c>register</c>, <c>signin</c>, <c>add</c>, <c>rename</c>, <c>remove</c>, <c>profile</c>,
+    /// <c>linkpreview</c>, <c>linkapprove</c>, <c>linkdeny</c>, <c>linktakeback</c>, <c>linkdevice</c>,
+    /// <c>linkfinish</c>, <c>signout</c>, <c>recover</c>, <c>cancelrecovery</c>, <c>pin</c> or <c>disconnect</c>.
+    /// </summary>
     [Parameter, EditorRequired]
     public string Mode { get; set; } = string.Empty;
 

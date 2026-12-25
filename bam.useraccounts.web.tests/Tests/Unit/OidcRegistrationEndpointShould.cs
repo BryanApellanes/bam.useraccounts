@@ -245,6 +245,36 @@ public class OidcRegistrationEndpointShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void LetARegisteredClientRevokeAndRefuseItOnceBlocked()
+    {
+        When.A<string>("a registered client calls /oauth/revoke, then is blocked and calls it again, beside an unknown client (bam.useraccounts#112 review)",
+            () => "{\"redirect_uris\":[\"" + Loopback + "\"],\"client_name\":\"Claude Desktop\",\"scope\":\"openid mcp:read\"}", (metadata) =>
+        {
+            using AccountHost host = Host(open: true);
+            string clientId = JObject.Parse(host.PostRaw(OidcRoutes.Register, metadata, "application/json").Body).Value<string>("client_id")!;
+            AccountReply registered = host.Send(Revoke(clientId));
+            AccountReply unknown = host.Send(Revoke("dyn_nobody"));
+            host.Services.GetRequiredService<IDynamicClientStore>().SetBlocked(clientId, true);
+            AccountReply blocked = host.Send(Revoke(clientId));
+            return new RevokeClientOutcome(registered, unknown, blocked);
+        })
+        .TheTest
+        .ShouldPass<RevokeClientOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the registered client is authenticated and answered 200 ({outcome.Registered.Status} {outcome.Registered.Body})", outcome.Registered.Status == HttpStatusCode.OK);
+            because.ItsTrue($"an unknown client is refused ({outcome.Unknown.Status})", outcome.Unknown.Status == HttpStatusCode.Unauthorized);
+            because.ItsTrue($"and so is the registered client once blocked ({outcome.Blocked.Status})", outcome.Blocked.Status == HttpStatusCode.Unauthorized);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static HttpRequestMessage Revoke(string clientId) => new HttpRequestMessage(HttpMethod.Post, OidcRoutes.Revoke)
+    {
+        Content = new FormUrlEncodedContent(new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>("client_id", clientId), new KeyValuePair<string, string>("token", "not-a-token") }),
+    };
+
     private static AccountReply From(AccountHost host, string address, string body)
     {
         using HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, OidcRoutes.Register);
@@ -322,6 +352,8 @@ public class OidcRegistrationEndpointShould : UnitTestMenuContainer
     private sealed record RegisteredOutcome(AccountReply Discovery, AccountReply Registered, JObject Body, AccountReply ToConsent, AccountReply ConsentPage, AccountReply OtherResource, AccountReply OtherScope, AccountReply BadRequest);
 
     private sealed record SilentOutcome(AccountReply SignedOut, AccountReply NoConsent, AccountReply Configured);
+
+    private sealed record RevokeClientOutcome(AccountReply Registered, AccountReply Unknown, AccountReply Blocked);
 
     private sealed record ClosedOutcome(AccountReply Discovery, AccountReply Register, AccountReply Preflight);
 }

@@ -266,7 +266,15 @@
             return;
         }
 
-        _connectedApps = await revocation.AppsAsync(handle, clients);
+        try
+        {
+            _connectedApps = await revocation.AppsAsync(handle, clients);
+        }
+        catch (Exception ex)
+        {
+            // A store failure hides the section; the rest of the account page still works (#112 review).
+            Bam.Logging.Log.Warn("Account page: connected apps couldn't be listed: {0}", ex.Message);
+        }
     }
 
     private bool HoldsKeySet(PasskeyCredentialData passkey)

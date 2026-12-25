@@ -277,6 +277,77 @@ public class GrantRevocationShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void RecordNothingForAnAppThePersonNeverHad()
+    {
+        When.A<string>("alice disconnects made-up apps she never approved or connected (bam.useraccounts#112 review)", () => "made-up", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            GrantRevocation revocation = Revocation(kit);
+            List<DisconnectOutcome> outcomes = new List<DisconnectOutcome>();
+            for (int i = 0; i < 5; i++)
+            {
+                outcomes.Add(revocation.DisconnectAsync(OidcTokenKit.Handle, ConnectedApp.IdOf("made-up-" + i, "https://x.example/" + i)).GetAwaiter().GetResult());
+            }
+
+            return new MadeUpOutcome(outcomes, kit.Grants.CutoffCount);
+        })
+        .TheTest
+        .ShouldPass<MadeUpOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"each is not found ({string.Join(", ", outcome.Outcomes)})", outcome.Outcomes.All(result => result == DisconnectOutcome.NotFound));
+            because.ItsTrue($"and no cutoff is recorded ({outcome.Cutoffs})", outcome.Cutoffs == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ListAnAppOnceThoughTheStoreHoldsTwoApprovals()
+    {
+        When.A<string>("the consent store returns two rows for alice and the sample, as a persisted store may (bam.useraccounts#112 review)", () => "duplicates", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            DuplicateConsentStore consent = new DuplicateConsentStore();
+            GrantRevocation revocation = new GrantRevocation(kit.Grants, kit.RefreshStore, consent, kit.Keys, kit.Clock);
+            List<ConnectedApp> listed = revocation.AppsAsync(OidcTokenKit.Handle, new KitClients()).GetAwaiter().GetResult().ToList();
+            return listed;
+        })
+        .TheTest
+        .ShouldPass<List<ConnectedApp>>((because, listed) =>
+        {
+            because.ItsTrue($"one row ({listed.Count})", listed.Count == 1 && listed[0].Approved && listed[0].Grants == 0);
+            because.ItsTrue($"with both rows' scopes and the earlier day ({string.Join(" ", listed[0].Scopes)}, {listed[0].Connected:u})",
+                listed[0].Scopes.Contains(OidcScopes.OpenId) && listed[0].Scopes.Contains(OidcScopes.Profile) && listed[0].Connected == new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAGrantWhoseCodeIssueTimeIsUnknownAfterACutoff()
+    {
+        When.A<string>("a grant with no code issue time arrives after a cutoff, as from a store that dropped it (bam.useraccounts#112 review)", () => "unknown-issue", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            DateTimeOffset now = kit.Clock.GetUtcNow();
+            kit.Grants.CutOffAsync(OidcTokenKit.Handle, "sample", OidcAuthorizationShould.Resource, now).GetAwaiter().GetResult();
+            GrantRecord grant = new GrantRecord
+            {
+                GrantId = "g-unknown", Handle = OidcTokenKit.Handle, ClientId = "sample", Resource = OidcAuthorizationShould.Resource, Scopes = new[] { OidcScopes.OpenId },
+                Jkt = "jkt", CredentialId = OidcTokenKit.CredentialId, CodeHash = "h-unknown", Created = now + TimeSpan.FromSeconds(5), AuthTime = now, ExpiresAt = now + TimeSpan.FromMinutes(10),
+            };
+            return kit.Grants.AddAsync(grant, now + TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        })
+        .TheTest
+        .ShouldPass<GrantAddResult>((because, added) =>
+        {
+            because.ItsTrue($"it is refused: an unknown issue time fails closed ({added.Outcome})", added.Outcome == GrantAddOutcome.CutOff);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void LetAFailedDisconnectBeRetried()
     {
         When.A<string>("the consent store fails once while alice disconnects, and she tries again (bam.useraccounts#112 review)", () => "retry", (_) =>
@@ -388,6 +459,24 @@ public class GrantRevocationShould : UnitTestMenuContainer
     private sealed record CutoffOutcome(DisconnectOutcome Disconnected, TokenResult Late, int LiveAfterLate, TokenResult Fresh, int Cutoffs);
 
     private sealed record OwnerCutoffOutcome(int Revoked, TokenResult Late, int CutoffsLater);
+
+    private sealed record MadeUpOutcome(List<DisconnectOutcome> Outcomes, int Cutoffs);
+
+    /// <summary>A consent store holding two rows for one app, as a persisted store with no unique key may.</summary>
+    private sealed class DuplicateConsentStore : IConsentStore
+    {
+        public ConsentRecord? Find(string handle, string clientId, string resource) => ListFor(handle).FirstOrDefault(record => record.ClientId == clientId && record.Resource == resource);
+
+        public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc) => throw new NotSupportedException();
+
+        public bool Remove(string handle, string clientId, string resource) => false;
+
+        public IReadOnlyList<ConsentRecord> ListFor(string handle) => new List<ConsentRecord>
+        {
+            new ConsentRecord { Handle = handle, ClientId = "sample", Resource = OidcAuthorizationShould.Resource, Scopes = OidcScopes.Profile, GrantedUtc = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc) },
+            new ConsentRecord { Handle = handle, ClientId = "sample", Resource = OidcAuthorizationShould.Resource, Scopes = OidcScopes.OpenId, GrantedUtc = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc) },
+        };
+    }
 
     private sealed record RetryOutcome(bool Threw, int ListedAfterFailure, DisconnectOutcome Retried, bool ConsentGone, bool Live);
 
