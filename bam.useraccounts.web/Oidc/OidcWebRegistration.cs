@@ -56,9 +56,12 @@ public static class OidcWebRegistration
         // Token and userinfo (bam.useraccounts#111).  DPoP and client-assertion jtis get their own store, never the one
         // actor request proofs use: DPoP keys are made by clients, so they could fill a shared one (bam.protocol#318 spin-off).
         services.TryAddSingleton<IGrantStore>(new InMemoryGrantStore());
+        services.TryAddSingleton<IRefreshTokenStore>(new InMemoryRefreshTokenStore());
+        services.AddSingleton(provider => new RefreshTokens(provider.GetRequiredService<IRefreshTokenStore>()));
         services.AddSingleton(new OidcDpopNonces(new InMemoryDpopNonceStore()));
         services.TryAddSingleton<IOidcPersonClaims>(provider =>
             OidcBindings.Optional<Bam.Protocol.Data.IProfileRepository>(provider) is Bam.Protocol.Data.IProfileRepository profiles ? new ProfilePersonClaims(profiles) : new NoPersonClaims());
+        services.AddSingleton(provider => new OidcTokenIssuer(provider.GetRequiredService<OidcSigningKeys>(), options, provider.GetRequiredService<IOidcPersonClaims>(), provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new OidcRequestLimits(provider.GetRequiredService<AccountSiteOptions>().RateLimits));
         services.AddSingleton(provider =>
         {
@@ -74,7 +77,25 @@ public static class OidcWebRegistration
                 provider.GetRequiredService<AuthorizationCodes>(),
                 provider.GetRequiredService<IGrantStore>(),
                 OidcBindings.Credentials(provider),
-                new OidcTokenIssuer(provider.GetRequiredService<OidcSigningKeys>(), options, provider.GetRequiredService<IOidcPersonClaims>(), clock),
+                provider.GetRequiredService<OidcTokenIssuer>(),
+                provider.GetRequiredService<RefreshTokens>(),
+                options,
+                clock);
+        });
+        // The refresh_token grant (#112): the same client authentication, DPoP verifier and nonce store as the code grant.
+        services.AddSingleton(provider =>
+        {
+            ServiceRegistry oidcRegistry = provider.GetRequiredService<OidcRegistry>().Registry;
+            TimeProvider clock = provider.GetRequiredService<TimeProvider>();
+            Bam.Protocol.IRequestProofNonceStore nonces = provider.GetRequiredService<OidcDpopNonces>().Store;
+            Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = oidcRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? oidcRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
+            return new RefreshExchange(
+                new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, nonces, options, clock),
+                new Bam.Protocol.DpopProofVerifier(nonces, clock),
+                provider.GetRequiredService<RefreshTokens>(),
+                provider.GetRequiredService<IGrantStore>(),
+                OidcBindings.Credentials(provider),
+                provider.GetRequiredService<OidcTokenIssuer>(),
                 options,
                 clock);
         });

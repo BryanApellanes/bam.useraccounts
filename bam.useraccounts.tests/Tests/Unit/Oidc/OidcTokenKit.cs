@@ -23,9 +23,11 @@ internal sealed class OidcTokenKit
     public const string ActorHandle = "bambot";
     public const string OtherRedirect = "https://test.bamapps.net/samples/other/callback";
 
+    public const string ThirdRedirect = "https://test.bamapps.net/samples/third/callback";
+
     public static readonly DateTimeOffset Now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
 
-    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false)
+    public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false, InMemoryRefreshTokenStore? refreshStore = null, Func<IRefreshTokenStore, IRefreshTokenStore>? wrapRefreshStore = null, int maxGrantsPerPerson = InMemoryGrantStore.DefaultMaxGrantsPerPerson)
     {
         Clock = new FixedClock(Now);
         Options = new OidcIssuerOptions
@@ -35,6 +37,7 @@ internal sealed class OidcTokenKit
             {
                 new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { OidcAuthorizationShould.Redirect } },
                 new OidcClientRecord { ClientId = "other", Name = "Other", RedirectUris = new[] { OtherRedirect } },
+                new OidcClientRecord { ClientId = "third", Name = "Third", RedirectUris = new[] { ThirdRedirect } },
                 new OidcClientRecord { ClientId = "blocked", Name = "Blocked", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, Blocked = true },
                 new OidcClientRecord { ClientId = ActorHandle, Name = "bambot", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient },
             },
@@ -48,7 +51,7 @@ internal sealed class OidcTokenKit
         Keys = new OidcSigningKeys(Storage, Options, Clock);
         CodeStore = new InMemoryAuthorizationCodeStore();
         Codes = new AuthorizationCodes(CodeStore, Options, Clock);
-        Grants = new InMemoryGrantStore();
+        Grants = new InMemoryGrantStore(maxGrantsPerPerson);
         Credentials = new InMemoryPasskeyCredentialRepository();
         Credentials.Save(new PasskeyCredentialData { PersonHandle = Handle, CredentialId = CredentialId, UserHandle = "u-1", PublicKeyPem = "pem" });
         DpopNonces = new KitNonceStore { Forced = forcedDpopClaim };
@@ -56,16 +59,18 @@ internal sealed class OidcTokenKit
         ActorKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         KeySetResolver = new KitKeySetResolver(actorKeysRegistered ? ActorKey.ExportSubjectPublicKeyInfoPem() : null);
         People = new KitPeople();
-        Exchange = new TokenExchange(
-            new ClientAuthentication(new ConfiguredOidcClients(Options.Clients), KeySetResolver, AssertionNonces, Options, Clock),
-            new DpopProofVerifier(DpopNonces, Clock),
-            Codes,
-            Grants,
-            Credentials,
-            new OidcTokenIssuer(Keys, Options, People, Clock),
-            Options,
-            Clock);
+        RefreshStore = refreshStore ?? new InMemoryRefreshTokenStore();
+        RefreshTokens refresh = new RefreshTokens(wrapRefreshStore is null ? RefreshStore : wrapRefreshStore(RefreshStore));
+        OidcTokenIssuer issuer = new OidcTokenIssuer(Keys, Options, People, Clock);
+        ClientAuthentication clients = new ClientAuthentication(new ConfiguredOidcClients(Options.Clients), KeySetResolver, AssertionNonces, Options, Clock);
+        DpopProofVerifier dpop = new DpopProofVerifier(DpopNonces, Clock);
+        Exchange = new TokenExchange(clients, dpop, Codes, Grants, Credentials, issuer, refresh, Options, Clock);
+        Refresh = new RefreshExchange(clients, dpop, refresh, Grants, Credentials, issuer, Options, Clock);
     }
+
+    public InMemoryRefreshTokenStore RefreshStore { get; }
+
+    public RefreshExchange Refresh { get; }
 
     public FixedClock Clock { get; }
 
@@ -169,16 +174,41 @@ internal sealed class OidcTokenKit
     };
 
     public TokenResult Redeem(TokenRequest form, string? proof) => Exchange.ExchangeAsync(form, proof).GetAwaiter().GetResult();
+
+    /// <summary>The form for the refresh grant as the public client (bam.useraccounts#112).</summary>
+    public static TokenRequest RefreshForm(string refreshToken, string clientId = "sample", string? scope = null) => new TokenRequest
+    {
+        GrantType = TokenRequest.RefreshTokenGrant,
+        RefreshToken = refreshToken,
+        ClientId = clientId,
+        Scope = scope,
+    };
+
+    /// <summary>Uses a refresh token, with a fresh proof made at the kit clock's current time.</summary>
+    public TokenResult UseRefresh(TokenRequest form, string? proof) => Refresh.RefreshAsync(form, proof).GetAwaiter().GetResult();
+
+    /// <summary>A DPoP proof at the clock's current time.</summary>
+    public string ProofNow(ECDsa key) => Proof(key, iat: Clock.GetUtcNow().ToUnixTimeSeconds());
+
+    /// <summary>Redeems a code with <c>offline_access</c> and returns its tokens.</summary>
+    public TokenSet RedeemOffline(ECDsa key, IReadOnlyList<string>? scopes = null)
+    {
+        string code = Code(scopes: scopes ?? new[] { OidcScopes.OpenId, OidcScopes.Profile, OidcScopes.OfflineAccess });
+        return Redeem(Form(code), ProofNow(key)).Tokens ?? throw new InvalidOperationException("no tokens");
+    }
 }
 
 internal sealed class FixedClock : TimeProvider
 {
-    private readonly DateTimeOffset _now;
+    private DateTimeOffset _now;
 
     public FixedClock(DateTimeOffset now)
     {
         _now = now;
     }
+
+    /// <summary>Moves the clock on (refresh tests need time to pass).</summary>
+    public void Advance(TimeSpan by) => _now += by;
 
     public override DateTimeOffset GetUtcNow() => _now;
 }
@@ -212,15 +242,16 @@ internal sealed class KitNonceStore : IRequestProofNonceStore
 
 internal sealed class KitKeySetResolver : IPublicKeySetResolver
 {
-    private readonly string? _eccPem;
-
     public KitKeySetResolver(string? eccPem)
     {
-        _eccPem = eccPem;
+        EccPem = eccPem;
     }
 
+    /// <summary>The actor's registered ECC key; settable so a test can rotate it (bam.useraccounts#112).</summary>
+    public string? EccPem { get; set; }
+
     public PublicKeySetData? ResolveByHandle(string keySetHandle) =>
-        _eccPem is not null && keySetHandle == OidcTokenKit.ActorHandle ? new PublicKeySetData { KeySetHandle = keySetHandle, PublicEccKey = _eccPem, PublicRsaKey = string.Empty } : null;
+        EccPem is not null && keySetHandle == OidcTokenKit.ActorHandle ? new PublicKeySetData { KeySetHandle = keySetHandle, PublicEccKey = EccPem, PublicRsaKey = string.Empty } : null;
 
     public PublicKeySetData? ResolveByKeyMaterial(string publicKeyPem) => null;
 
@@ -229,5 +260,113 @@ internal sealed class KitKeySetResolver : IPublicKeySetResolver
 
 internal sealed class KitPeople : IOidcPersonClaims
 {
-    public OidcPersonClaims? Find(string handle) => handle == OidcTokenKit.Handle ? new OidcPersonClaims("Alice A", "alice@example.test") : null;
+    /// <summary>How many of the next reads throw, as a profile store that's briefly unreachable does.</summary>
+    public int FailNext { get; set; }
+
+    public OidcPersonClaims? Find(string handle)
+    {
+        if (FailNext > 0)
+        {
+            FailNext--;
+            throw new InvalidOperationException("The profile store is unreachable.");
+        }
+
+        return handle == OidcTokenKit.Handle ? new OidcPersonClaims("Alice A", "alice@example.test") : null;
+    }
+}
+
+/// <summary>
+/// A refresh store where another refresh spends the token between a lookup and the take, the race the
+/// commit point must still treat as reuse (#159 review).
+/// </summary>
+internal sealed class RacingRefreshStore : IRefreshTokenStore
+{
+    private readonly IRefreshTokenStore _inner;
+
+    public RacingRefreshStore(IRefreshTokenStore inner)
+    {
+        _inner = inner;
+    }
+
+    /// <summary>Whether the next lookup is followed at once by a concurrent spend.</summary>
+    public bool Armed { get; set; }
+
+    public async Task<RefreshTake> FindAsync(string tokenHash, DateTimeOffset now)
+    {
+        RefreshTake found = await _inner.FindAsync(tokenHash, now).ConfigureAwait(false);
+        if (Armed && found.Outcome == RefreshTakeOutcome.Found)
+        {
+            Armed = false;
+            await _inner.TakeAsync(tokenHash, now).ConfigureAwait(false);
+        }
+
+        return found;
+    }
+
+    public Task<RefreshRoomResult> RoomAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.RoomAsync(record, now);
+
+    public Task<RefreshAddResult> AddAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.AddAsync(record, now);
+
+    public Task<RefreshTake> TakeAsync(string tokenHash, DateTimeOffset now) => _inner.TakeAsync(tokenHash, now);
+
+    public Task RevokeFamilyAsync(string familyId, DateTimeOffset now) => _inner.RevokeFamilyAsync(familyId, now);
+
+    public Task RevokeGrantAsync(string grantId, DateTimeOffset now) => _inner.RevokeGrantAsync(grantId, now);
+}
+
+/// <summary>A refresh store that refuses adds once told to, as a store that filled a limit since the room check would (#159 review r2).</summary>
+internal sealed class RefusingAddStore : IRefreshTokenStore
+{
+    private readonly IRefreshTokenStore _inner;
+
+    public RefusingAddStore(IRefreshTokenStore inner)
+    {
+        _inner = inner;
+    }
+
+    public bool Refuse { get; set; }
+
+    public Task<RefreshTake> FindAsync(string tokenHash, DateTimeOffset now) => _inner.FindAsync(tokenHash, now);
+
+    public Task<RefreshRoomResult> RoomAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.RoomAsync(record, now);
+
+    public Task<RefreshAddResult> AddAsync(RefreshTokenRecord record, DateTimeOffset now) =>
+        Refuse ? Task.FromResult(new RefreshAddResult(false, Array.Empty<RefreshTokenRecord>())) : _inner.AddAsync(record, now);
+
+    public Task<RefreshTake> TakeAsync(string tokenHash, DateTimeOffset now) => _inner.TakeAsync(tokenHash, now);
+
+    public Task RevokeFamilyAsync(string familyId, DateTimeOffset now) => _inner.RevokeFamilyAsync(familyId, now);
+
+    public Task RevokeGrantAsync(string grantId, DateTimeOffset now) => _inner.RevokeGrantAsync(grantId, now);
+}
+
+/// <summary>A refresh store whose next add also reports a family as shed, as a concurrent fill between the room check and the add would (#159 review r2).</summary>
+internal sealed class ShedOnAddStore : IRefreshTokenStore
+{
+    private readonly IRefreshTokenStore _inner;
+
+    public ShedOnAddStore(IRefreshTokenStore inner)
+    {
+        _inner = inner;
+    }
+
+    public RefreshTokenRecord? ShedNext { get; set; }
+
+    public Task<RefreshTake> FindAsync(string tokenHash, DateTimeOffset now) => _inner.FindAsync(tokenHash, now);
+
+    public Task<RefreshRoomResult> RoomAsync(RefreshTokenRecord record, DateTimeOffset now) => _inner.RoomAsync(record, now);
+
+    public async Task<RefreshAddResult> AddAsync(RefreshTokenRecord record, DateTimeOffset now)
+    {
+        RefreshAddResult added = await _inner.AddAsync(record, now).ConfigureAwait(false);
+        RefreshTokenRecord? shed = ShedNext;
+        ShedNext = null;
+        return shed is null ? added : added with { Shed = new[] { shed } };
+    }
+
+    public Task<RefreshTake> TakeAsync(string tokenHash, DateTimeOffset now) => _inner.TakeAsync(tokenHash, now);
+
+    public Task RevokeFamilyAsync(string familyId, DateTimeOffset now) => _inner.RevokeFamilyAsync(familyId, now);
+
+    public Task RevokeGrantAsync(string grantId, DateTimeOffset now) => _inner.RevokeGrantAsync(grantId, now);
 }

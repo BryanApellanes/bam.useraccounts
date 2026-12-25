@@ -336,6 +336,30 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void DescribeEmailAndOfflineAccessInPlainWords()
+    {
+        When.A<string>("reads the consent page for openid, email and offline_access (bam.useraccounts#112)", () => Authorize().Replace("scope=openid%20profile", "scope=openid%20email%20offline_access", StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("hana", "Hana", new SyntheticAuthenticator()).SessionCookie!;
+            AccountReply toConsent = host.Get(path, cookie);
+            return host.Get(toConsent.Location!, cookie);
+        })
+        .TheTest
+        .ShouldPass<AccountReply>((because, page) =>
+        {
+            because.ItsTrue($"the page answers ({page.Status})", page.Status == HttpStatusCode.OK);
+            because.ItsTrue("email reads as plain words", page.Body.Contains("See your email address", StringComparison.Ordinal));
+            because.ItsTrue("and so does offline_access, saying how long it lasts",
+                page.Body.Contains("Stay connected when you&#x27;re not using it, until you disconnect it or it goes unused for 30 days", StringComparison.Ordinal)
+                || page.Body.Contains("Stay connected when you're not using it, until you disconnect it or it goes unused for 30 days", StringComparison.Ordinal));
+            because.ItsTrue("neither falls back to the raw scope wording", !page.Body.Contains("(limited access)", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void ShowTheConsentPageAndIssueTheCodeOnceApproved()
     {
         When.A<string>("signs up, authorizes, reads the consent page, approves, follows the way back, then authorizes again and with a wider scope", () => Authorize().Replace("scope=openid%20profile", "scope=openid", StringComparison.Ordinal), (path) =>

@@ -22,7 +22,7 @@ internal static class OidcTokenEndpoints
     private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore };
 
     // POST /oauth/token
-    public static async Task<IResult> TokenAsync(HttpContext context, TokenExchange exchange, OidcRequestLimits limits)
+    public static async Task<IResult> TokenAsync(HttpContext context, TokenExchange exchange, RefreshExchange refresh, OidcRequestLimits limits)
     {
         NoStore(context);
         if (!limits.TryAddress(context))
@@ -71,11 +71,16 @@ internal static class OidcTokenEndpoints
             ClientId = Single(form, "client_id"),
             ClientAssertionType = Single(form, "client_assertion_type"),
             ClientAssertion = Single(form, "client_assertion"),
+            RefreshToken = Single(form, "refresh_token"),
+            Scope = Single(form, "scope"),
         };
         TokenResult result;
         try
         {
-            result = await exchange.ExchangeAsync(request, proofs.Count == 1 ? proofs[0] : null, context.RequestAborted);
+            string? proof = proofs.Count == 1 ? proofs[0] : null;
+            result = request.GrantType == TokenRequest.RefreshTokenGrant
+                ? await refresh.RefreshAsync(request, proof, context.RequestAborted)
+                : await exchange.ExchangeAsync(request, proof, context.RequestAborted);
         }
         catch (Exception e) when (e is not OperationCanceledException || !context.RequestAborted.IsCancellationRequested)
         {
@@ -89,7 +94,7 @@ internal static class OidcTokenEndpoints
         }
 
         TokenSet tokens = result.Tokens!;
-        TokenResponse body = new TokenResponse(tokens.AccessToken, "DPoP", tokens.ExpiresIn, tokens.Scope, tokens.IdToken);
+        TokenResponse body = new TokenResponse(tokens.AccessToken, "DPoP", tokens.ExpiresIn, tokens.Scope, tokens.IdToken, tokens.RefreshToken);
         return Results.Content(JsonConvert.SerializeObject(body, Settings), "application/json", System.Text.Encoding.UTF8, StatusCodes.Status200OK);
     }
 
@@ -176,7 +181,8 @@ internal static class OidcTokenEndpoints
         [property: JsonProperty("token_type")] string TokenType,
         [property: JsonProperty("expires_in")] int ExpiresIn,
         [property: JsonProperty("scope")] string Scope,
-        [property: JsonProperty("id_token")] string? IdToken);
+        [property: JsonProperty("id_token")] string? IdToken,
+        [property: JsonProperty("refresh_token")] string? RefreshToken);
 
     private sealed record OAuthError(
         [property: JsonProperty("error")] string Error,
