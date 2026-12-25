@@ -73,7 +73,7 @@ public static class GrantRevokers
     /// <summary>The client, through <c>/oauth/revoke</c>.</summary>
     public const string Client = "client";
 
-    /// <summary>The provider itself: a reused token or code, a passkey no longer held, or a store limit.</summary>
+    /// <summary>The provider itself: a reused token or code, a passkey no longer held, a store limit, or a client whose offline access was withdrawn (bam.useraccounts#160).</summary>
     public const string Provider = "provider";
 }
 

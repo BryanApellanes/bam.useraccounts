@@ -134,10 +134,17 @@ public sealed class AuthorizationRequestValidator
             return Fail(client, redirectUri, state, AuthorizationErrors.InvalidTarget, "This client may not ask for tokens for that resource.");
         }
         List<string> scopes = new List<string>();
+        bool droppedOffline = false;
         foreach (string scope in (One(query, "scope") ?? string.Empty).Split(' '))
         {
             if (scope.Length == 0 || scopes.Contains(scope, StringComparer.Ordinal))
             {
+                continue;
+            }
+            if (scope == OidcScopes.OfflineAccess && !client.AllowOfflineAccess)
+            {
+                // Not an error: the client signs in as asked, without a refresh token (bam.useraccounts#160).
+                droppedOffline = true;
                 continue;
             }
             if ((!OidcScopes.All.Contains(scope) && !resource.Scopes.ContainsKey(scope)) || !client.MayAskFor(scope))
@@ -148,7 +155,9 @@ public sealed class AuthorizationRequestValidator
         }
         if (scopes.Count == 0)
         {
-            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidScope, "scope is missing.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidScope, droppedOffline
+                ? "offline_access isn't available to this client, and nothing else was asked for."
+                : "scope is missing.");
         }
         return new AuthorizationRequestCheck
         {

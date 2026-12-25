@@ -124,6 +124,11 @@ public sealed record OidcIssuerOptions
             {
                 problems.Add($"Client '{client.ClientId}' uses '{client.TokenEndpointAuthMethod}'; only 'none' and 'private_key_jwt' are allowed (no client secrets).");
             }
+            if (client.AllowOfflineAccess && client.AllowedScopes is not null && !client.AllowedScopes.Contains(OidcScopes.OfflineAccess, StringComparer.Ordinal))
+            {
+                // The flag could never be used: offline_access would be refused as a scope the client may not ask for (#169 review).
+                problems.Add($"Client '{client.ClientId}' allows offline access but its AllowedScopes don't list offline_access.");
+            }
             if (client.RedirectUris is null || client.RedirectUris.Count == 0)
             {
                 problems.Add($"Client '{client.ClientId}' has no redirect URI.");

@@ -8,7 +8,8 @@ namespace Bam.UserAccounts.Oidc;
 /// The <c>refresh_token</c> grant (RFC 6749 §6; design A7; bam.useraccounts#112).  In order: client
 /// authentication, the DPoP proof, looking the token up without spending it, then the token's grant:
 /// it must be live, the same client's, bound to the same key as the proof (an actor client's still its
-/// registered key), and its passkey still held.  Then the scope, room in the store and signing; only
+/// registered key), the client still allowed offline access (bam.useraccounts#160; a refusal ends the grant
+/// and its tokens), and its passkey still held.  Then the scope, room in the store and signing; only
 /// then is the token taken, which is the commit point (#159 review), the grant's expiry moved on and
 /// the rotated token stored.
 /// A token used twice, or presented by another client or with another key, means someone else holds
@@ -110,6 +111,19 @@ public sealed class RefreshExchange
             return grant.ClientId != client.Client.ClientId
                 ? Invalid()
                 : TokenResult.Failed(400, TokenErrors.InvalidDpopProof, "The proof's key isn't the one the token is bound to.");
+        }
+
+        if (!client.Client.AllowOfflineAccess)
+        {
+            // The token's own client may no longer hold refresh tokens (bam.useraccounts#160).  That's a policy decision,
+            // not a state to retry through, so the grant and its refresh tokens end here, as when the passkey is gone:
+            // turning the flag back on revives nothing, the store's space is freed, and Connected apps stops calling it
+            // connected (#169 reviews).  Checked after the theft checks above, so another client's presentation still
+            // ends the family as theft.
+            Bam.Logging.Log.Info("OIDC refresh: client {0} may no longer hold refresh tokens; grant {1} is revoked.", client.Client.ClientId, grant.GrantId);
+            await _grants.RevokeAsync(grant.GrantId, now).ConfigureAwait(false);
+            await _refresh.Store.RevokeGrantAsync(grant.GrantId, now).ConfigureAwait(false);
+            return TokenResult.Failed(400, TokenErrors.InvalidGrant, "This client may not use refresh tokens.");
         }
 
         KeyBinding binding = KeyBinding.Of(key.Jwk);
