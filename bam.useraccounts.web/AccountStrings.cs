@@ -297,6 +297,9 @@ public sealed class AccountStrings
     /// <summary>Shown when no app is connected.</summary>
     public string ConnectedAppsNone { get; set; } = "You haven't approved or connected any apps.";
 
+    /// <summary>Shown when the connected apps couldn't be loaded.</summary>
+    public string ConnectedAppsUnavailable { get; set; } = "Your connected apps couldn't be loaded just now. Reload the page to try again.";
+
     /// <summary>The button that disconnects an app.</summary>
     public string Disconnect { get; set; } = "Disconnect";
 

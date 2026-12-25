@@ -108,6 +108,13 @@
         <input class="form-control" id="account-add-name" name="name" type="text" maxlength="@PasskeyInventory.MaxNameLength" />
         <PasskeyButton Mode="add" FormId="account-add" Label="@Site.Strings.AddPasskey" />
     </form>
+    @if (_connectedAppsFailed)
+    {
+        <section class="account-connected">
+            <h2 class="account-connected-title h6">@Site.Strings.ConnectedAppsTitle</h2>
+            <p class="account-connected-failed text-muted small">@Site.Strings.ConnectedAppsUnavailable</p>
+        </section>
+    }
     @if (_connectedApps is not null)
     {
         <section class="account-connected">
@@ -188,6 +195,7 @@
     private PendingKeySetRecoveryData? _pending;
     private IReadOnlyList<LinkedDevice> _recentlyLinked = new List<LinkedDevice>();
     private IReadOnlyList<Bam.UserAccounts.Oidc.ConnectedApp>? _connectedApps;
+    private bool _connectedAppsFailed;
 
     /// <summary>How long the page names a device linked to the account (bam.useraccounts#71); #73 adds email and dismissal.</summary>
     public static readonly TimeSpan LinkedNoticeWindow = TimeSpan.FromDays(7);
@@ -273,7 +281,8 @@
         catch (Exception ex)
         {
             // A store failure hides the section; the rest of the account page still works (#112 review).
-            Bam.Logging.Log.Warn("Account page: connected apps couldn't be listed: {0}", ex.Message);
+            Bam.Logging.Log.Warn("Account page: connected apps couldn't be listed: {0}", ex.GetType().Name);
+            _connectedAppsFailed = true;
         }
     }
 

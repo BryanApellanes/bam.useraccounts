@@ -66,6 +66,33 @@ public class GrantRevocationShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void IgnoreAnExpiredAccessToken()
+    {
+        When.A<string>("revokes with an offline_access grant's access token 20 days after it expired (bam.useraccounts#112 review)", () => "expired", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            TokenSet tokens = kit.RedeemOffline(key);
+            string grantId = GrantOf(kit, tokens);
+            kit.Clock.Advance(TimeSpan.FromDays(20));
+            bool liveBefore = kit.Grants.FindAsync(grantId).GetAwaiter().GetResult()!.LiveAt(kit.Clock.GetUtcNow());
+            bool hinted = Revocation(kit).RevokeTokenAsync(tokens.AccessToken, "access_token", "sample").GetAwaiter().GetResult();
+            bool unhinted = Revocation(kit).RevokeTokenAsync(tokens.AccessToken, null, "sample").GetAwaiter().GetResult();
+            bool liveAfter = kit.Grants.FindAsync(grantId).GetAwaiter().GetResult()!.LiveAt(kit.Clock.GetUtcNow());
+            return new ExpiredOutcome(liveBefore, hinted, unhinted, liveAfter);
+        })
+        .TheTest
+        .ShouldPass<ExpiredOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the 30-day grant is live when the stale token arrives", outcome.LiveBefore);
+            because.ItsTrue("the expired access token revokes nothing, with or without the hint", !outcome.Hinted && !outcome.Unhinted);
+            because.ItsTrue("and the grant stays live", outcome.LiveAfter);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void IgnoreAnotherClientsOrAnUnknownToken()
     {
         When.A<string>("revokes a token as another client, then an unknown token and a used-up grant's token (RFC 7009 §2.2)", () => "ignored", (_) =>
@@ -261,16 +288,23 @@ public class GrantRevocationShould : UnitTestMenuContainer
             kit.Clock.Advance(TimeSpan.FromSeconds(5));
             int revoked = revocation.RevokePersonAsync(OidcTokenKit.Handle, GrantRevokers.Owner).GetAwaiter().GetResult();
             TokenResult late = kit.Redeem(OidcTokenKit.Form(early), kit.ProofNow(key));
-            kit.Clock.Advance(TimeSpan.FromMinutes(30));
-            int cutoffsLater = kit.Grants.CutoffCount;
-            return new OwnerCutoffOutcome(revoked, late, cutoffsLater);
+            DateTimeOffset cutAt = OidcTokenKit.Now + TimeSpan.FromSeconds(5);
+            // Store calls prune: just inside the memory the cutoff is still held, just past it it's gone.
+            kit.Clock.Advance(cutAt + IGrantStore.RevokedCodeMemory - TimeSpan.FromSeconds(1) - kit.Clock.GetUtcNow());
+            kit.Grants.ForPersonAsync(OidcTokenKit.Handle, kit.Clock.GetUtcNow()).GetAwaiter().GetResult();
+            int heldInside = kit.Grants.CutoffCount;
+            kit.Clock.Advance(TimeSpan.FromSeconds(2));
+            kit.Grants.ForPersonAsync(OidcTokenKit.Handle, kit.Clock.GetUtcNow()).GetAwaiter().GetResult();
+            int heldAfter = kit.Grants.CutoffCount;
+            return new OwnerCutoffOutcome(revoked, late, heldInside, heldAfter);
         })
         .TheTest
         .ShouldPass<OwnerCutoffOutcome>((because, outcome) =>
         {
             because.ItsTrue($"the owner revoked the grant ({outcome.Revoked})", outcome.Revoked == 1);
             because.ItsTrue($"the code issued before it is refused ({outcome.Late.Status} {outcome.Late.Error})", outcome.Late.Status == 400 && outcome.Late.Tokens is null);
-            because.ItsTrue($"the cutoff is remembered at least as long as a code lives, then forgotten ({outcome.CutoffsLater})", outcome.CutoffsLater <= 1);
+            because.ItsTrue($"the cutoff is held for RevokedCodeMemory ({outcome.HeldInside})", outcome.HeldInside == 1);
+            because.ItsTrue($"and forgotten after it ({outcome.HeldAfter})", outcome.HeldAfter == 0);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -446,6 +480,8 @@ public class GrantRevocationShould : UnitTestMenuContainer
 
     private sealed record RevokedOutcome(bool Revoked, bool Live, string? By, TokenResult Refreshed);
 
+    private sealed record ExpiredOutcome(bool LiveBefore, bool Hinted, bool Unhinted, bool LiveAfter);
+
     private sealed record AccessOutcome(bool First, bool Second, bool BothEnded, int RefreshLeft);
 
     private sealed record IgnoredOutcome(bool ForeignRefresh, bool ForeignAccess, bool Unknown, bool StillLive, bool Again);
@@ -458,7 +494,7 @@ public class GrantRevocationShould : UnitTestMenuContainer
 
     private sealed record CutoffOutcome(DisconnectOutcome Disconnected, TokenResult Late, int LiveAfterLate, TokenResult Fresh, int Cutoffs);
 
-    private sealed record OwnerCutoffOutcome(int Revoked, TokenResult Late, int CutoffsLater);
+    private sealed record OwnerCutoffOutcome(int Revoked, TokenResult Late, int HeldInside, int HeldAfter);
 
     private sealed record MadeUpOutcome(List<DisconnectOutcome> Outcomes, int Cutoffs);
 

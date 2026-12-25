@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Bam.Protocol;
 
 namespace Bam.UserAccounts.Oidc;
@@ -159,7 +160,8 @@ public sealed class GrantRevocation
     /// The person disconnects an app: their consent for its client and resource is forgotten, codes
     /// issued to it before now are refused, and every live grant they hold for it is revoked with its
     /// refresh tokens, so connecting again asks them again.  The consent goes first, so a failure
-    /// partway leaves the app listed and the person can try again (#112 review).  The person comes from
+    /// while revoking grants leaves the app listed by them and the person can try again (#112 review).
+    /// The in-memory cutoff can't fail; a persistent grant store must keep a failed cutoff retryable (#153).  The person comes from
     /// the session, so the id can only ever name their own app.
     /// </summary>
     /// <param name="handle">The signed-in person.</param>
@@ -234,7 +236,11 @@ public sealed class GrantRevocation
         return _grants.ForPersonAsync(handle, _clock.GetUtcNow());
     }
 
-    /// <summary>Revokes every live grant the person holds (the owner's action).</summary>
+    /// <summary>
+    /// Revokes every live grant the person holds (the owner's action).  It refuses earlier codes only for
+    /// apps with a live grant, and leaves consent stored, so an app the person approved is let in again
+    /// without asking; bam.sites#250 decides both before the owner's button calls this.
+    /// </summary>
     /// <param name="handle">The person.</param>
     /// <param name="by">Who revoked them.</param>
     /// <returns>How many were revoked.</returns>
@@ -244,7 +250,11 @@ public sealed class GrantRevocation
         return await RevokeAllAsync(await _grants.ForPersonAsync(handle, _clock.GetUtcNow()).ConfigureAwait(false), by).ConfigureAwait(false);
     }
 
-    /// <summary>Revokes every live grant made to the client (the owner's action, as when blocking it).</summary>
+    /// <summary>
+    /// Revokes every live grant made to the client (the owner's action, as when blocking it).  Like
+    /// <see cref="RevokePersonAsync"/> it refuses earlier codes only where a grant was live and leaves
+    /// consent stored; blocking the client itself (bam.sites#250) is what stops new sign-ins.
+    /// </summary>
     /// <param name="clientId">The client.</param>
     /// <param name="by">Who revoked them.</param>
     /// <returns>How many were revoked.</returns>
@@ -283,6 +293,15 @@ public sealed class GrantRevocation
     private string? AccessTokenGrant(string token, string clientId)
     {
         CompactJws? access = _keys.Verify(token, OidcTokenIssuer.AccessTokenType);
-        return access is not null && access.PayloadString("client_id") == clientId ? access.PayloadString("sid") : null;
+        // An expired access token is no use to anyone and must not end a grant that outlives it, as an
+        // offline_access grant does by weeks (#112 review).  Verify checks the signature only, so exp is checked here, as userinfo does.
+        if (access is null
+            || !access.Payload.TryGetProperty("exp", out JsonElement exp) || !exp.TryGetInt64(out long expires)
+            || _clock.GetUtcNow().ToUnixTimeSeconds() >= expires)
+        {
+            return null;
+        }
+
+        return access.PayloadString("client_id") == clientId ? access.PayloadString("sid") : null;
     }
 }

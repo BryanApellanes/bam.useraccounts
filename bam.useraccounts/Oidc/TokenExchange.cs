@@ -142,7 +142,7 @@ public sealed class TokenExchange
         if (added.Outcome == GrantAddOutcome.CodeRevoked || added.Outcome == GrantAddOutcome.CutOff)
         {
             // CutOff: the person disconnected the app (or a grant was revoked) after this code was issued (#112 review).
-            // The code was reported reused while this redemption was being checked: no tokens (RFC 6749 §4.1.2).
+            // CodeRevoked: the code was reported reused while this redemption was being checked: no tokens (RFC 6749 §4.1.2).
             return TokenResult.Failed(400, TokenErrors.InvalidGrant, "The code isn't valid for this request.");
         }
 
