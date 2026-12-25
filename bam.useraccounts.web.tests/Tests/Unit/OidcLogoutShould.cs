@@ -76,6 +76,10 @@ public class OidcLogoutShould : UnitTestMenuContainer
             // Bob's page auto-posts his own ID token: the browser sends no cookie with it (#173 reviews).
             AccountReply bobsPost = host.Send(Form(("id_token_hint", Hint(host, "sample", "bob"))));
             AccountReply bobsPostThenGot = bobsPost.Location is null ? bobsPost : host.Get(bobsPost.Location, cookie);
+            // A same-site form POST does carry the cookie; it's still sent on by GET before the session is read.
+            AccountReply sameSitePost = host.Send(WithCookie(Form(("id_token_hint", Hint(host, "sample", handle))), cookie));
+            // A query the browser couldn't send back by GET is refused here, with a reason.
+            AccountReply tooLong = host.Send(Form(("client_id", "sample"), ("state", new string('s', 2000)), ("logout_hint", new string('l', 2000)), ("x", new string('x', 4000))));
             AccountReply bare = host.Get(OidcRoutes.EndSession, cookie);
             AccountReply barePage = bare.Location is null ? bare : host.Get(bare.Location, cookie);
             string query = noHint.Location is null ? string.Empty : noHint.Location.Substring(noHint.Location.IndexOf('?'));
@@ -83,7 +87,7 @@ public class OidcLogoutShould : UnitTestMenuContainer
             AccountReply noHeader = host.Post(OidcRoutes.LogoutDecision, new LogoutDecisionRequest { Query = query }, cookie, withHeader: false, origin: OwnOrigin);
             AccountReply badQuery = host.Post(OidcRoutes.LogoutDecision, new LogoutDecisionRequest { Query = "?post_logout_redirect_uri=https%3A%2F%2Fevil.example%2F&client_id=sample" }, cookie, origin: OwnOrigin);
             AccountReply decided = host.Post(OidcRoutes.LogoutDecision, new LogoutDecisionRequest { Query = query }, cookie, origin: OwnOrigin);
-            return new AskOutcome(noHint, page, othersHint, bobsPost, bobsPostThenGot, bare, barePage, crossSite, noHeader, badQuery, decided);
+            return new AskOutcome(noHint, page, othersHint, bobsPost, bobsPostThenGot, sameSitePost, tooLong, bare, barePage, crossSite, noHeader, badQuery, decided);
         })
         .TheTest
         .ShouldPass<AskOutcome>((because, outcome) =>
@@ -96,6 +100,10 @@ public class OidcLogoutShould : UnitTestMenuContainer
             because.ItsTrue($"and can't be framed ({outcome.Page.FrameOptions})", outcome.Page.FrameOptions == "DENY" && outcome.Page.CacheControl == "no-store");
             because.ItsTrue($"bob's hint doesn't sign alice out: she's asked ({outcome.OthersHint.Location})",
                 outcome.OthersHint.Location!.StartsWith(OidcRoutes.Logout + "?", StringComparison.Ordinal) && !outcome.OthersHint.ClearsSession);
+            because.ItsTrue($"a same-site POST with her cookie still goes on by GET, clearing nothing ({outcome.SameSitePost.Status})",
+                outcome.SameSitePost.Status == HttpStatusCode.SeeOther && !outcome.SameSitePost.ClearsSession);
+            because.ItsTrue($"a query too long to send back is refused with a reason ({outcome.TooLong.Status} {outcome.TooLong.Body})",
+                outcome.TooLong.Status == HttpStatusCode.BadRequest && outcome.TooLong.Body.Contains("too long", StringComparison.Ordinal) && outcome.TooLong.Location is null);
             because.ItsTrue($"nor does bob's hint posted cross-site: it clears nothing and, by GET, she's asked ({outcome.BobsPost.Status} {outcome.BobsPostThenGot.Location})",
                 !outcome.BobsPost.ClearsSession && !outcome.BobsPostThenGot.ClearsSession && outcome.BobsPostThenGot.Location!.StartsWith(OidcRoutes.Logout + "?", StringComparison.Ordinal));
             because.ItsTrue($"a bare logout asks too, naming no app ({outcome.Bare.Location})",
@@ -235,6 +243,12 @@ public class OidcLogoutShould : UnitTestMenuContainer
         };
     }
 
+    private static HttpRequestMessage WithCookie(HttpRequestMessage request, string cookie)
+    {
+        request.Headers.Add("Cookie", cookie);
+        return request;
+    }
+
     // An ID token signed with the host's issuer key, as the token endpoint would sign one.
     private static string Hint(AccountHost host, string audience, string subject)
     {
@@ -266,7 +280,7 @@ public class OidcLogoutShould : UnitTestMenuContainer
 
     private sealed record HintOutcome(AccountReply BySample, AccountReply NoRedirect, AccountReply Posted, AccountReply PostedThenGot, AccountReply Nobody, string? Discovery);
 
-    private sealed record AskOutcome(AccountReply NoHint, AccountReply Page, AccountReply OthersHint, AccountReply BobsPost, AccountReply BobsPostThenGot, AccountReply Bare, AccountReply BarePage, AccountReply CrossSite, AccountReply NoHeader, AccountReply BadQuery, AccountReply Decided);
+    private sealed record AskOutcome(AccountReply NoHint, AccountReply Page, AccountReply OthersHint, AccountReply BobsPost, AccountReply BobsPostThenGot, AccountReply SameSitePost, AccountReply TooLong, AccountReply Bare, AccountReply BarePage, AccountReply CrossSite, AccountReply NoHeader, AccountReply BadQuery, AccountReply Decided);
 
     private sealed record RefuseOutcome(Dictionary<string, AccountReply> Refused, AccountReply InvalidPage);
 

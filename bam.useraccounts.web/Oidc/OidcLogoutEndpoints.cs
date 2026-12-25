@@ -40,8 +40,12 @@ public sealed class LogoutDecisionResponse
 /// </summary>
 public static class OidcLogoutEndpoints
 {
-    /// <summary>The longest query the logout page passes on, well above any valid end-session request.</summary>
-    public const int MaxQueryLength = 16384;
+    /// <summary>
+    /// The longest query sent on by redirect to the logout route or page.  The browser's next request carries it in its
+    /// request line, which Kestrel caps at 8 KB by default, so a longer one is refused here with a reason rather than
+    /// failing there with a 414 (#173 review).  An ID token from this provider is about 1 KB.
+    /// </summary>
+    public const int MaxQueryLength = 7 * 1024;
 
     /// <summary>Handles <c>GET</c> and <c>POST /oauth/logout</c>.</summary>
     /// <param name="context">The request.</param>
