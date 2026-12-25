@@ -108,6 +108,40 @@
         <input class="form-control" id="account-add-name" name="name" type="text" maxlength="@PasskeyInventory.MaxNameLength" />
         <PasskeyButton Mode="add" FormId="account-add" Label="@Site.Strings.AddPasskey" />
     </form>
+    @if (_connectedApps is not null)
+    {
+        <section class="account-connected">
+            <h2 class="account-connected-title h6">@Site.Strings.ConnectedAppsTitle</h2>
+            @if (_connectedApps.Count == 0)
+            {
+                <p class="account-connected-none text-muted small">@Site.Strings.ConnectedAppsNone</p>
+            }
+            else
+            {
+                <ul class="account-connected-apps list-group">
+                    @foreach (ConnectedApp app in _connectedApps)
+                    {
+                        <li class="account-connected-app list-group-item" data-account-connected="@app.GrantId">
+                            <strong>@app.Name</strong>
+                            @if (!app.Verified)
+                            {
+                                <span class="badge text-bg-warning">@Site.Strings.UnverifiedBadge</span>
+                            }
+                            <span class="account-connected-facts text-muted small">
+                                @Site.Strings.ConnectedPrefix @Day(app.ConnectedUtc)
+                                @if (app.StaysConnected)
+                                {
+                                    <span>· @Site.Strings.StaysConnectedNote</span>
+                                }
+                            </span>
+                            <PasskeyButton Mode="disconnect" GrantId="@app.GrantId" Label="@Site.Strings.Disconnect" CssClass="btn-outline-danger btn-sm" />
+                        </li>
+                    }
+                </ul>
+                <p class="account-connected-note text-muted small">@Site.Strings.ConnectedAppsNote</p>
+            }
+        </section>
+    }
     @if (Site.DeviceLinking.Enabled)
     {
         <section class="account-link">
@@ -145,6 +179,7 @@
     private bool _unrecoverable;
     private PendingKeySetRecoveryData? _pending;
     private IReadOnlyList<LinkedDevice> _recentlyLinked = new List<LinkedDevice>();
+    private List<ConnectedApp>? _connectedApps;
 
     /// <summary>How long the page names a device linked to the account (bam.useraccounts#71); #73 adds email and dismissal.</summary>
     public static readonly TimeSpan LinkedNoticeWindow = TimeSpan.FromDays(7);
@@ -210,6 +245,30 @@
     }
 
     private sealed record LinkedDevice(string CredentialId, string Name, DateTime LinkedUtc);
+
+    private sealed record ConnectedApp(string GrantId, string Name, bool Verified, bool StaysConnected, DateTime ConnectedUtc);
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        // Only where the site runs the OpenID provider (bam.useraccounts#112): no section otherwise.
+        Bam.UserAccounts.Oidc.GrantRevocation? revocation = Services.GetService(typeof(Bam.UserAccounts.Oidc.GrantRevocation)) as Bam.UserAccounts.Oidc.GrantRevocation;
+        Bam.UserAccounts.Oidc.IOidcClientStore? clients = Services.GetService(typeof(Bam.UserAccounts.Oidc.IOidcClientStore)) as Bam.UserAccounts.Oidc.IOidcClientStore;
+        string? handle = AccountPrincipal.Handle(HttpContext?.User);
+        if (revocation is null || clients is null || handle is null)
+        {
+            return;
+        }
+
+        List<ConnectedApp> apps = new List<ConnectedApp>();
+        foreach (Bam.UserAccounts.Oidc.GrantRecord grant in await revocation.ConnectedAsync(handle))
+        {
+            Bam.UserAccounts.Oidc.OidcClientRecord? client = await clients.FindAsync(grant.ClientId);
+            apps.Add(new ConnectedApp(grant.GrantId, client?.Name ?? grant.ClientId, client?.Verified ?? false, grant.Scopes.Contains(Bam.UserAccounts.Oidc.OidcScopes.OfflineAccess), grant.Created.UtcDateTime));
+        }
+
+        _connectedApps = apps;
+    }
 
     private bool HoldsKeySet(PasskeyCredentialData passkey)
     {

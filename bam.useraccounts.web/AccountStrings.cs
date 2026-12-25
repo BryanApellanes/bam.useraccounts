@@ -291,6 +291,27 @@ public sealed class AccountStrings
     /// <summary>A linked device whose passkey didn't register.</summary>
     public string DeviceLinkRegistrationFailedMessage { get; set; } = "This device's passkey wasn't added. Start again.";
 
+    /// <summary>Heading of the manage page's connected-apps section (bam.useraccounts#112).</summary>
+    public string ConnectedAppsTitle { get; set; } = "Connected apps";
+
+    /// <summary>Shown when no app is connected.</summary>
+    public string ConnectedAppsNone { get; set; } = "No apps are connected to your account.";
+
+    /// <summary>The button that disconnects an app.</summary>
+    public string Disconnect { get; set; } = "Disconnect";
+
+    /// <summary>Before the day an app was connected.</summary>
+    public string ConnectedPrefix { get; set; } = "Connected";
+
+    /// <summary>Shown for an app that holds a refresh token.</summary>
+    public string StaysConnectedNote { get; set; } = "Stays connected when you're not using it";
+
+    /// <summary>Badge for an app whose name nobody has checked.</summary>
+    public string UnverifiedBadge { get; set; } = "unverified";
+
+    /// <summary>Under the list: what disconnecting does.</summary>
+    public string ConnectedAppsNote { get; set; } = "Disconnecting signs the app out at once, and it asks you again before it can connect.";
+
     /// <summary>Heading of the manage page's device-link section (bam.useraccounts#71).</summary>
     public string LinkDeviceTitle { get; set; } = "Link a device";
 

@@ -114,6 +114,82 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void RevokeOverTheRevocationRoute()
+    {
+        When.A<string>("revokes a refresh token over /oauth/revoke, then tries the tokens, an unknown token, no token and an unknown client (RFC 7009; bam.useraccounts#112)", () => "alice", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = OidcHost();
+            string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
+            JObject tokens = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid offline_access")), Proof(key, "POST", TokenUrl))).Body);
+            string refresh = tokens["refresh_token"]!.ToString();
+            string access = tokens["access_token"]!.ToString();
+            AccountReply revoked = host.Send(RevokeRequest(refresh, "sample"));
+            AccountReply refreshed = host.Send(TokenRequest(RefreshForm(refresh), Proof(key, "POST", TokenUrl)));
+            AccountReply userInfo = host.Send(UserInfo(HttpMethod.Get, access, Proof(key, "GET", Resource, access)));
+            AccountReply unknown = host.Send(RevokeRequest("not-a-token", "sample"));
+            AccountReply missing = host.Send(RevokeRequest(null, "sample"));
+            AccountReply badClient = host.Send(RevokeRequest("not-a-token", "nobody"));
+            JObject discovery = JObject.Parse(host.Get(OidcRoutes.OpenIdConfiguration).Body);
+            return new RevokeRouteOutcome(revoked, refreshed, userInfo, unknown, missing, badClient, discovery["revocation_endpoint"]?.ToString());
+        })
+        .TheTest
+        .ShouldPass<RevokeRouteOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"revocation answers 200, not cached ({outcome.Revoked.Status} {outcome.Revoked.CacheControl})", outcome.Revoked.Status == HttpStatusCode.OK && outcome.Revoked.CacheControl == "no-store");
+            because.ItsTrue($"the refresh token is dead ({outcome.Refreshed.Status} {outcome.Refreshed.Body})", outcome.Refreshed.Status == HttpStatusCode.BadRequest && JObject.Parse(outcome.Refreshed.Body)["error"]?.ToString() == "invalid_grant");
+            because.ItsTrue($"and userinfo refuses the grant's access token at once ({outcome.UserInfo.Status})", outcome.UserInfo.Status == HttpStatusCode.Unauthorized);
+            because.ItsTrue($"an unknown token also answers 200 ({outcome.Unknown.Status})", outcome.Unknown.Status == HttpStatusCode.OK);
+            because.ItsTrue($"no token is a bad request ({outcome.Missing.Status} {outcome.Missing.Body})", outcome.Missing.Status == HttpStatusCode.BadRequest && JObject.Parse(outcome.Missing.Body)["error"]?.ToString() == "invalid_request");
+            because.ItsTrue($"an unknown client is refused ({outcome.BadClient.Status} {outcome.BadClient.Body})", outcome.BadClient.Status == HttpStatusCode.Unauthorized && JObject.Parse(outcome.BadClient.Body)["error"]?.ToString() == "invalid_client");
+            because.ItsTrue($"discovery names the route ({outcome.Advertised})", outcome.Advertised == Issuer + OidcRoutes.Revoke);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ListAndDisconnectConnectedApps()
+    {
+        When.A<string>("lists alice's connected apps, refuses a header-less or foreign disconnect, then disconnects (bam.useraccounts#112)", () => "alice", (handle) =>
+        {
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using AccountHost host = OidcHost();
+            string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
+            string bob = host.SignUp("bob", "Bob", new SyntheticAuthenticator()).SessionCookie!;
+            JObject tokens = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid offline_access")), Proof(key, "POST", TokenUrl))).Body);
+            AccountReply anonymous = host.Get(OidcRoutes.ConnectedApps);
+            AccountReply listed = host.Get(OidcRoutes.ConnectedApps, cookie);
+            string grantId = JObject.Parse(listed.Body)["apps"]?[0]?["grantId"]?.ToString() ?? "none";
+            HttpRequestMessage headerless = new HttpRequestMessage(HttpMethod.Delete, OidcRoutes.ConnectedApps + "/" + grantId);
+            headerless.Headers.Add("Cookie", cookie);
+            AccountReply noHeader = host.Send(headerless);
+            AccountReply byBob = host.Delete(OidcRoutes.ConnectedApps + "/" + grantId, bob);
+            AccountReply page = host.Get(AccountRoutes.Manage, cookie);
+            AccountReply disconnected = host.Delete(OidcRoutes.ConnectedApps + "/" + grantId, cookie);
+            AccountReply after = host.Get(OidcRoutes.ConnectedApps, cookie);
+            AccountReply refreshed = host.Send(TokenRequest(RefreshForm(tokens["refresh_token"]!.ToString()), Proof(key, "POST", TokenUrl)));
+            return new ConnectedOutcome(anonymous, listed, noHeader, byBob, page, disconnected, after, refreshed);
+        })
+        .TheTest
+        .ShouldPass<ConnectedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the list needs a session ({outcome.Anonymous.Status})", outcome.Anonymous.Status != HttpStatusCode.OK);
+            JObject listed = JObject.Parse(outcome.Listed.Status == HttpStatusCode.OK ? outcome.Listed.Body : "{}");
+            because.ItsTrue($"it names the app and that it stays connected, not cached ({outcome.Listed.Body})", outcome.Listed.Status == HttpStatusCode.OK && outcome.Listed.CacheControl == "no-store"
+                && listed["apps"]?[0]?["name"]?.ToString() == "OIDC sample" && (bool?)listed["apps"]?[0]?["staysConnected"] == true);
+            because.ItsTrue($"a disconnect without the account header is refused ({outcome.NoHeader.Status})", outcome.NoHeader.Status == HttpStatusCode.Forbidden);
+            because.ItsTrue($"another person's disconnect finds nothing ({outcome.ByBob.Status})", outcome.ByBob.Status == HttpStatusCode.NotFound);
+            because.ItsTrue("the account page shows the app with a Disconnect button", outcome.Page.Body.Contains("Connected apps", StringComparison.Ordinal) && outcome.Page.Body.Contains("data-account-action=\"disconnect\"", StringComparison.Ordinal));
+            because.ItsTrue($"the person's disconnect succeeds ({outcome.Disconnected.Status})", outcome.Disconnected.Status == HttpStatusCode.NoContent);
+            because.ItsTrue($"the list is then empty ({outcome.After.Body})", JObject.Parse(outcome.After.Body)["apps"]?.Count() == 0);
+            because.ItsTrue($"and the app's refresh token is dead ({outcome.Refreshed.Status})", outcome.Refreshed.Status == HttpStatusCode.BadRequest);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void WorkWhenTheOidcRegistryHoldsOnlyKeys()
     {
         When.A<string>("composes the host like bam.sites: a keys-only OpenID registry beside the account registry (bam.useraccounts#155)", () => "alice", (handle) =>
@@ -434,6 +510,17 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         new KeyValuePair<string, string>("client_id", "sample"),
     };
 
+    private static HttpRequestMessage RevokeRequest(string? token, string clientId)
+    {
+        List<KeyValuePair<string, string>> form = new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>("client_id", clientId) };
+        if (token is not null)
+        {
+            form.Add(new KeyValuePair<string, string>("token", token));
+        }
+
+        return new HttpRequestMessage(HttpMethod.Post, OidcRoutes.Revoke) { Content = new FormUrlEncodedContent(form) };
+    }
+
     private static HttpRequestMessage TokenRequest(List<KeyValuePair<string, string>> form, string? proof)
     {
         HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, OidcRoutes.Token) { Content = new FormUrlEncodedContent(form) };
@@ -597,6 +684,8 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     private sealed record RefreshOutcome(AccountReply Token, AccountReply Refreshed, AccountReply UserInfo, AccountReply Replay, AccountReply WithoutOffline);
+    private sealed record RevokeRouteOutcome(AccountReply Revoked, AccountReply Refreshed, AccountReply UserInfo, AccountReply Unknown, AccountReply Missing, AccountReply BadClient, string? Advertised);
+    private sealed record ConnectedOutcome(AccountReply Anonymous, AccountReply Listed, AccountReply NoHeader, AccountReply ByBob, AccountReply Page, AccountReply Disconnected, AccountReply After, AccountReply Refreshed);
     private sealed record SplitOutcome(AccountReply BadCode, AccountReply Token, string? Name, bool PersistedConsent);
 
     private sealed record FlowOutcome(AccountReply Token, AccountReply Get, AccountReply Post, AccountReply Email);
