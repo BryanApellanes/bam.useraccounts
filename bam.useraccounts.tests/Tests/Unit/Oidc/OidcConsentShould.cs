@@ -49,6 +49,57 @@ public class OidcConsentShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void SayWhereOnlyASelfRegisteredClientSendsThePersonBack()
+    {
+        When.A<OidcClientRecord>("describes the redirect of configured and registered clients (bam.useraccounts#165)", () => OidcAuthorizationShould.Client(), client =>
+            {
+                ProtectedResourceRecord resource = OidcAuthorizationShould.Options().Resources[0];
+                OidcClientRecord registered = client with { Origin = OidcClientOrigin.Dynamic };
+                List<ReturnRow> rows = new List<ReturnRow>();
+                foreach ((OidcClientRecord who, string redirect) in new[]
+                {
+                    (client, "https://app.example/cb"),
+                    (client, "http://127.0.0.1:8123/cb"),
+                    (registered, "https://app.example/cb"),
+                    (registered, "http://127.0.0.1:8123/cb"),
+                    (registered, "http://[::1]:8123/cb"),
+                    (registered, "https://\u0430pple.example/cb")
+                })
+                {
+                    AuthorizationRequest request = new AuthorizationRequest { Client = who, RedirectUri = redirect, CodeChallenge = OidcAuthorizationShould.Challenge, Scopes = new[] { "openid" }, Resource = resource };
+                    rows.Add(new ReturnRow(request.ReturnsToThisComputer, request.ReturnHost));
+                }
+                return rows;
+            })
+        .TheTest
+        .ShouldPass<List<ReturnRow>>((because, rows) =>
+        {
+            because.ItsTrue($"a configured client gets no line ({rows[0]}, {rows[1]})", rows[0] == new ReturnRow(false, null) && rows[1] == new ReturnRow(false, null));
+            because.ItsTrue($"a registered https client shows its host ({rows[2]})", rows[2] == new ReturnRow(false, "app.example"));
+            because.ItsTrue($"a registered loopback client says this computer ({rows[3]}, {rows[4]})", rows[3] == new ReturnRow(true, null) && rows[4] == new ReturnRow(true, null));
+            because.ItsTrue($"a look-alike host in another script shows as punycode ({rows[5]})", rows[5] == new ReturnRow(false, "xn--pple-43d.example"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void TellANameThatDrawsNothingFromOneThatDrawsSomething()
+    {
+        When.A<OidcClientRecord>("checks names for a visible character (bam.useraccounts#165)", () => OidcAuthorizationShould.Client(), client => new[]
+            {
+                "Claude Desktop", "\u00e9", "\u3164", "\u2800\u2800", " \u3164 ", "\u200b", "\u115f\u1160\uffa0", "a\u3164", "\u0301"
+            }.Select(name => (client with { Name = name }).HasVisibleName).ToList())
+        .TheTest
+        .ShouldPass<List<bool>>((because, visible) =>
+        {
+            because.ItsTrue($"only names with a drawn character count ({string.Join(", ", visible)})", visible.SequenceEqual(new[] { true, true, false, false, false, false, false, true, false }));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void ShowOnlyVerifiedStaticClientsWithoutTheNotVerifiedLabel()
     {
         When.A<OidcClientRecord>("checks each mix of verified and origin", () => OidcAuthorizationShould.Client(), client => new[]
@@ -65,6 +116,54 @@ public class OidcConsentShould : UnitTestMenuContainer
         })
         .SoBeHappy()
         .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReuseASelfRegisteredClientsConsentOnlyWhereThePersonWasShownTheyWouldGo()
+    {
+        foreach (string kind in new[] { "in memory", "persisted" })
+        {
+            When.A<IConsentStore>($"approves a registered client on this computer, then asks about its other redirects, {kind} (bam.useraccounts#166 review)",
+                () => kind == "in memory" ? new InMemoryConsentStore() : new PersistedConsentStore(FakeRepository(new List<ConsentRecord>())), (store) =>
+            {
+                OidcClientRecord registered = OidcAuthorizationShould.Client() with { ClientId = "dyn_x", Origin = OidcClientOrigin.Dynamic };
+                ProtectedResourceRecord resource = OidcAuthorizationShould.Options().Resources[0];
+                AuthorizationRequest Request(OidcClientRecord client, string redirect) => new AuthorizationRequest
+                {
+                    Client = client, RedirectUri = redirect, CodeChallenge = OidcAuthorizationShould.Challenge, Scopes = new[] { "openid" }, Resource = resource
+                };
+                StoredConsentDecision decision = new StoredConsentDecision(store);
+                AuthorizationRequest loopback = Request(registered, "http://127.0.0.1:8123/cb");
+                store.Approve("alice", "dyn_x", resource.Resource, loopback.Scopes, DateTime.UtcNow, loopback.ReturnTarget);
+                store.Approve("alice", "sample", resource.Resource, new[] { "openid" }, DateTime.UtcNow);
+                store.Approve("bob", "dyn_x", resource.Resource, new[] { "openid" }, DateTime.UtcNow);
+                Dictionary<string, ConsentAnswer> answers = new Dictionary<string, ConsentAnswer>
+                {
+                    ["this computer, another port"] = decision.DecideAsync("alice", Request(registered, "http://[::1]:9000/cb")).GetAwaiter().GetResult(),
+                    ["its https host"] = decision.DecideAsync("alice", Request(registered, "https://app.example/cb")).GetAwaiter().GetResult(),
+                    ["a host named like this computer"] = decision.DecideAsync("alice", Request(registered, "https://this-computer/cb")).GetAwaiter().GetResult(),
+                    ["a redirect that can't be read"] = decision.DecideAsync("alice", Request(registered, "not a uri")).GetAwaiter().GetResult(),
+                    ["a configured client, without targets"] = decision.DecideAsync("alice", Request(OidcAuthorizationShould.Client(), "https://app.example/cb")).GetAwaiter().GetResult(),
+                    ["consent stored before targets were"] = decision.DecideAsync("bob", loopback).GetAwaiter().GetResult()
+                };
+                store.Approve("alice", "dyn_x", resource.Resource, new[] { "openid" }, DateTime.UtcNow, Request(registered, "https://app.example/cb").ReturnTarget);
+                answers["its https host, once approved"] = decision.DecideAsync("alice", Request(registered, "https://app.example/cb")).GetAwaiter().GetResult();
+                answers["and this computer still"] = decision.DecideAsync("alice", loopback).GetAwaiter().GetResult();
+                return new TargetsOutcome(answers, store.Find("alice", "dyn_x", resource.Resource)?.ReturnTargets);
+            })
+            .TheTest
+            .ShouldPass<TargetsOutcome>((because, outcome) =>
+            {
+                Dictionary<string, ConsentAnswer> answers = outcome.Answers;
+                because.ItsTrue($"only the places the person was shown are approved ({string.Join(", ", answers.Select(pair => pair.Key + "=" + pair.Value))})",
+                    answers["this computer, another port"] == ConsentAnswer.Approved && answers["its https host"] == ConsentAnswer.Ask && answers["a host named like this computer"] == ConsentAnswer.Ask
+                    && answers["a redirect that can't be read"] == ConsentAnswer.Ask && answers["a configured client, without targets"] == ConsentAnswer.Approved
+                    && answers["consent stored before targets were"] == ConsentAnswer.Ask && answers["its https host, once approved"] == ConsentAnswer.Approved && answers["and this computer still"] == ConsentAnswer.Approved);
+                because.ItsTrue($"and both targets are kept after the second approval ({outcome.Stored})", outcome.Stored == "@this-computer app.example");
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+        }
     }
 
     [UnitTest]
@@ -124,4 +223,7 @@ public class OidcConsentShould : UnitTestMenuContainer
     }
 
     private sealed record StoreOutcome(string Widened, string? Found, ConsentRecord? OtherResource, ConsentRecord? WrongCase, List<string> Listed, bool Removed, bool RemovedAgain, ConsentRecord? AfterRemove, ConsentRecord? BobsStays);
+    private sealed record ReturnRow(bool ThisComputer, string? Host);
+
+    private sealed record TargetsOutcome(Dictionary<string, ConsentAnswer> Answers, string? Stored);
 }

@@ -503,7 +503,7 @@ public class GrantRevocationShould : UnitTestMenuContainer
     {
         public ConsentRecord? Find(string handle, string clientId, string resource) => ListFor(handle).FirstOrDefault(record => record.ClientId == clientId && record.Resource == resource);
 
-        public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc) => throw new NotSupportedException();
+        public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc, string? returnTarget = null) => throw new NotSupportedException();
 
         public bool Remove(string handle, string clientId, string resource) => false;
 
@@ -524,7 +524,7 @@ public class GrantRevocationShould : UnitTestMenuContainer
 
         public ConsentRecord? Find(string handle, string clientId, string resource) => _inner.Find(handle, clientId, resource);
 
-        public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc) => _inner.Approve(handle, clientId, resource, scopes, grantedUtc);
+        public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc, string? returnTarget = null) => _inner.Approve(handle, clientId, resource, scopes, grantedUtc, returnTarget);
 
         public bool Remove(string handle, string clientId, string resource)
         {

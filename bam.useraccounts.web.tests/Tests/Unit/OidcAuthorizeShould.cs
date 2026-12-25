@@ -23,6 +23,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
 {
     private const string Issuer = "https://test.whoiam.is";
     private const string Redirect = "https://test.bamapps.net/samples/oidc/callback";
+    private const string LoopbackRedirect = "http://127.0.0.1:8123/callback";
     private const string Resource = "https://test.whoiam.is/oauth/userinfo";
     private const string McpResource = "https://test.bambot.net/mcp";
     // Angle brackets prove the description renders as text (threeheadz-tracker#92).
@@ -472,6 +473,63 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void SayWhereASelfRegisteredAppSendsThePersonBack()
+    {
+        When.A<string>("opens the consent page for a configured app, a registered https app, a registered loopback app and a blank-named one (bam.useraccounts#165)", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("noa", "Noa", new SyntheticAuthenticator()).SessionCookie!;
+            string loopback = path.Replace("client_id=sample", "client_id=loopback", StringComparison.Ordinal)
+                .Replace(Uri.EscapeDataString(Redirect), Uri.EscapeDataString("http://127.0.0.1:50123/callback"), StringComparison.Ordinal);
+            List<string> pages = new List<string>();
+            foreach (string each in new[] { path, path.Replace("client_id=sample", "client_id=registered", StringComparison.Ordinal), loopback, path.Replace("client_id=sample", "client_id=blank", StringComparison.Ordinal) })
+            {
+                AccountReply first = host.Get(each, cookie);
+                pages.Add(first.Location is null ? first.Status + " " + first.Body : host.Get(first.Location, cookie).Body);
+            }
+            return pages;
+        })
+        .TheTest
+        .ShouldPass<List<string>>((because, pages) =>
+        {
+            because.ItsTrue("a configured app gets no line", pages[0].Contains("data-account-consent", StringComparison.Ordinal) && !pages[0].Contains("data-account-consent-return", StringComparison.Ordinal));
+            because.ItsTrue("a registered https app shows its host", pages[1].Contains("Sends you back to test.bamapps.net", StringComparison.Ordinal));
+            because.ItsTrue("a registered loopback app, on any port, says this computer", pages[2].Contains("Sends you back to this computer", StringComparison.Ordinal) && pages[2].Contains("Loop app is asking", StringComparison.Ordinal));
+            because.ItsTrue("a name that draws nothing shows as an unnamed app, still labelled", pages[3].Contains("Unnamed app is asking to use your account.", StringComparison.Ordinal)
+                && pages[3].Contains("data-account-consent-unverified", StringComparison.Ordinal) && pages[3].Contains("Sends you back to test.bamapps.net", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void AskAgainWhenASelfRegisteredAppSendsThePersonSomewhereTheyWereNotShown()
+    {
+        When.A<string>("approves a two-redirect registered app on this computer, then authorizes it to its https host (bam.useraccounts#166 review)", () => Authorize().Replace("client_id=sample", "client_id=twolinks", StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("omar", "Omar", new SyntheticAuthenticator()).SessionCookie!;
+            string loopback = path.Replace(Uri.EscapeDataString(Redirect), Uri.EscapeDataString("http://127.0.0.1:50123/callback"), StringComparison.Ordinal);
+            AccountReply toConsent = host.Get(loopback, cookie);
+            string query = toConsent.Location!.Substring(OidcRoutes.Consent.Length);
+            host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = query, Approve = true }, cookie, origin: OwnOrigin);
+            AccountReply again = host.Get(loopback, cookie);
+            AccountReply toHost = host.Get(path, cookie);
+            AccountReply hostPage = toHost.Location is not null && toHost.Location.StartsWith(OidcRoutes.Consent, StringComparison.Ordinal) ? host.Get(toHost.Location, cookie) : toHost;
+            return new TwoLinksOutcome(again, toHost, hostPage);
+        })
+        .TheTest
+        .ShouldPass<TwoLinksOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"this computer again isn't asked ({outcome.Again.Location})", Params(outcome.Again.Location).ContainsKey("code"));
+            because.ItsTrue($"its https host goes to the consent page, not back with a code ({outcome.ToHost.Location})", outcome.ToHost.Location is not null && outcome.ToHost.Location.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+            because.ItsTrue("which shows that host", outcome.HostPage.Body.Contains("Sends you back to test.bamapps.net", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void LabelASelfRegisteredAppAsNotVerifiedEvenWhenItsFlagSaysVerified()
     {
         When.A<string>("signs up and opens the consent page for a self-registered app marked verified", () => Authorize().Replace("client_id=sample", "client_id=registered", StringComparison.Ordinal), (path) =>
@@ -691,6 +749,9 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             {
                 new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true, AllowOfflineAccess = true },
                 new OidcClientRecord { ClientId = "lookalike", Name = "OIDC sampel", RedirectUris = new[] { Redirect }, Verified = false },
+                new OidcClientRecord { ClientId = "loopback", Name = "Loop app", RedirectUris = new[] { LoopbackRedirect }, Origin = OidcClientOrigin.Dynamic },
+                new OidcClientRecord { ClientId = "twolinks", Name = "Two links", RedirectUris = new[] { LoopbackRedirect, Redirect }, Origin = OidcClientOrigin.Dynamic },
+                new OidcClientRecord { ClientId = "blank", Name = "\u3164", RedirectUris = new[] { Redirect }, Origin = OidcClientOrigin.Dynamic },
                 new OidcClientRecord { ClientId = "registered", Name = "Three Headz", RedirectUris = new[] { Redirect }, Verified = true, Origin = OidcClientOrigin.Dynamic }
             },
             Resources = new[]
@@ -780,6 +841,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     private sealed record RemovedOutcome(string Path, AccountReply Before, AccountReply Removed, AccountReply Silent, AccountReply Interactive, AccountReply Survivor);
 
     private sealed record CodeOutcome(AccountReply Reply, Dictionary<string, StringValues> Parameters, CodeTake Take, CodeTake Again);
+    private sealed record TwoLinksOutcome(AccountReply Again, AccountReply ToHost, AccountReply HostPage);
 
     private sealed record OfflineConsentOutcome(AccountReply ToConsent, AccountReply Page);
 }

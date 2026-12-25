@@ -3,11 +3,43 @@ namespace Bam.UserAccounts.Oidc;
 /// <summary>An authorize request that passed <see cref="AuthorizationRequestValidator"/>.</summary>
 public sealed record AuthorizationRequest
 {
+    private Uri? ReturnUri()
+    {
+        return Uri.TryCreate(RedirectUri, UriKind.Absolute, out Uri? uri) ? uri : null;
+    }
+
     /// <summary>The client.</summary>
     public required OidcClientRecord Client { get; init; }
 
     /// <summary>The redirect URI, exactly as registered.</summary>
     public required string RedirectUri { get; init; }
+
+    /// <summary>
+    /// Whether a self-registered client sends the person back to their own computer (a loopback redirect, RFC 8252).  The
+    /// consent page says so, because a registered client picks its own name and the redirect is the one fact it can't fake
+    /// (bam.useraccounts#165).  False for a configured client.
+    /// </summary>
+    public bool ReturnsToThisComputer => Client.Origin == OidcClientOrigin.Dynamic && ReturnUri() is Uri uri && uri.IsLoopback;
+
+    /// <summary>
+    /// The host a self-registered client sends the person back to, in its ASCII (punycode) form so a look-alike name in
+    /// another script shows as what it is (bam.useraccounts#165).  Null for a configured client or a loopback redirect.
+    /// </summary>
+    public string? ReturnHost => Client.Origin == OidcClientOrigin.Dynamic && ReturnUri() is Uri uri && !uri.IsLoopback ? uri.IdnHost : null;
+
+    /// <summary>Whether a self-registered client's redirect couldn't be read, so the page says so rather than showing nothing.</summary>
+    public bool ReturnUnclear => Client.Origin == OidcClientOrigin.Dynamic && !ReturnsToThisComputer && ReturnHost is null;
+
+    /// <summary>The <see cref="ReturnTarget"/> of a loopback redirect: "@" can't appear in a host, so no https redirect can match it (bam.useraccounts#166 review).</summary>
+    public const string ThisComputer = "@this-computer";
+
+    /// <summary>
+    /// What the person sees and approves as the place a self-registered client sends them back: <see cref="ThisComputer"/>
+    /// or <see cref="ReturnHost"/>.  Stored consent for such a client covers only the targets the person was shown, so a
+    /// client registered with a loopback and an https redirect can't reuse consent given on "this computer" to send the
+    /// person to its host (bam.useraccounts#166 review).  Null for a configured client, and for a redirect that couldn't be read.
+    /// </summary>
+    public string? ReturnTarget => Client.Origin != OidcClientOrigin.Dynamic ? null : ReturnsToThisComputer ? ThisComputer : ReturnHost;
 
     /// <summary>The S256 PKCE challenge.</summary>
     public required string CodeChallenge { get; init; }
