@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.DataProtection;
-using System.Buffers.Text;
 
 namespace Bam.UserAccounts.Web.Oidc;
 
@@ -13,7 +12,8 @@ namespace Bam.UserAccounts.Web.Oidc;
 /// request alone can't tell it apart from the stale session it replaced.
 /// <para>
 /// The ticket rides in the sign-in return URL as <see cref="Parameter"/>.  It holds when it was
-/// issued and a hash of the request it belongs to, protected with the host's Data Protection keys
+/// issued and a hash of the request it belongs to (<see cref="AuthorizeQuery.Hash"/>, which leaves
+/// every ticket out), protected with the host's Data Protection keys
 /// (the same keys the session cookie uses), so a client can neither forge one nor move one to a
 /// different request.  A returning request is fresh when its ticket is genuine, belongs to it, is
 /// at most <see cref="Lifetime"/> old, and the session's sign-in happened at or after the ticket
@@ -51,7 +51,7 @@ public sealed class FreshSignInTickets
     public string Issue(IReadOnlyDictionary<string, IReadOnlyList<string>> query)
     {
         long issuedAt = _clock.GetUtcNow().ToUnixTimeSeconds();
-        return _protector.Protect(issuedAt.ToString(CultureInfo.InvariantCulture) + ":" + Hash(query));
+        return _protector.Protect(issuedAt.ToString(CultureInfo.InvariantCulture) + ":" + AuthorizeQuery.Hash(query));
     }
 
     /// <summary>
@@ -83,7 +83,7 @@ public sealed class FreshSignInTickets
         }
         long now = _clock.GetUtcNow().ToUnixTimeSeconds();
         bool current = now >= issuedAt && now - issuedAt <= (long)Lifetime.TotalSeconds;
-        bool sameRequest = CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(payload.Substring(colon + 1)), Encoding.ASCII.GetBytes(Hash(query)));
+        bool sameRequest = CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(payload.Substring(colon + 1)), Encoding.ASCII.GetBytes(AuthorizeQuery.Hash(query)));
         return current && sameRequest && authTime.ToUnixTimeSeconds() >= issuedAt;
     }
 
@@ -92,22 +92,6 @@ public sealed class FreshSignInTickets
     /// <returns>The query string, starting with <c>?</c>, with the ticket removed.</returns>
     public static string WithoutTicket(IReadOnlyDictionary<string, IReadOnlyList<string>> query)
     {
-        List<KeyValuePair<string, string?>> pairs = query.Where(pair => pair.Key != Parameter)
-            .SelectMany(pair => pair.Value.Select(value => new KeyValuePair<string, string?>(pair.Key, value))).ToList();
-        return Microsoft.AspNetCore.Http.QueryString.Create(pairs).ToUriComponent();
-    }
-
-    // The request the ticket belongs to: every parameter but the ticket, in a fixed order.
-    private static string Hash(IReadOnlyDictionary<string, IReadOnlyList<string>> query)
-    {
-        StringBuilder canonical = new StringBuilder();
-        foreach (KeyValuePair<string, IReadOnlyList<string>> pair in query.Where(pair => pair.Key != Parameter).OrderBy(pair => pair.Key, StringComparer.Ordinal))
-        {
-            foreach (string value in pair.Value)
-            {
-                canonical.Append(Uri.EscapeDataString(pair.Key)).Append('=').Append(Uri.EscapeDataString(value)).Append('&');
-            }
-        }
-        return Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())));
+        return AuthorizeQuery.Without(query, Parameter);
     }
 }

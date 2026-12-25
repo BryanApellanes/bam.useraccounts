@@ -483,6 +483,80 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void AskForConsentAgainWhenPromptIsConsentAndComeBackOnlyOnce()
+    {
+        When.A<string>("approves once, then authorizes with prompt=consent, approves again, follows the way back, and tries the ticket elsewhere", () => Authorize(), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("ivy", "Ivy", new SyntheticAuthenticator()).SessionCookie!;
+            string firstQuery = host.Get(path, cookie).Location!.Substring(OidcRoutes.Consent.Length);
+            string firstNext = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = firstQuery, Approve = true }, cookie, origin: OwnOrigin).As<ConsentDecisionResponse>().NextUrl;
+            AccountReply stored = host.Get(path, cookie);
+            AccountReply asked = host.Get(path + "&prompt=consent", cookie);
+            string query = asked.Location!.Substring(OidcRoutes.Consent.Length);
+            string next = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = query, Approve = true }, cookie, origin: OwnOrigin).As<ConsentDecisionResponse>().NextUrl;
+            AccountReply back = host.Get(next, cookie);
+            AccountReply moved = host.Get(next.Replace("state=s-1", "state=s-2", StringComparison.Ordinal), cookie);
+            // Jun has approved this client too, so only the ticket's person binding stands between them and a code.
+            string otherCookie = host.SignUp("jun", "Jun", new SyntheticAuthenticator()).SessionCookie!;
+            string junQuery = host.Get(path, otherCookie).Location!.Substring(OidcRoutes.Consent.Length);
+            host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = junQuery, Approve = true }, otherCookie, origin: OwnOrigin);
+            AccountReply otherPerson = host.Get(next, otherCookie);
+            AccountReply forged = host.Get(path + "&prompt=consent&" + ConsentGivenTickets.Parameter + "=forged", cookie);
+            AccountReply silent = host.Get(path + "&prompt=none%20consent", cookie);
+            // The ticket only cancels the extra ask: once Ivy's stored consent is gone, a still-valid ticket can't stand in for it.
+            host.Services.GetRequiredService<IConsentStore>().Remove("ivy", "sample", Resource);
+            AccountReply revoked = host.Get(next, cookie);
+            return new ConsentAgainOutcome(firstNext, stored, asked, next, back, moved, otherPerson, forged, silent, revoked);
+        })
+        .TheTest
+        .ShouldPass<ConsentAgainOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a plain approval comes back without a ticket ({outcome.FirstNext})", !outcome.FirstNext.Contains(ConsentGivenTickets.Parameter, StringComparison.Ordinal));
+            because.ItsTrue($"with consent stored, a plain request isn't asked again ({outcome.Stored.Location})", Params(outcome.Stored.Location).ContainsKey("code"));
+            because.ItsTrue($"prompt=consent asks again anyway ({outcome.Asked.Location})", outcome.Asked.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+            because.ItsTrue($"approving it comes back with a consent ticket ({outcome.Next})", outcome.Next.StartsWith(OidcRoutes.Authorize + "?", StringComparison.Ordinal) && Params(outcome.Next).ContainsKey(ConsentGivenTickets.Parameter));
+            because.ItsTrue($"which issues the code instead of asking a third time ({outcome.Back.Location})", Params(outcome.Back.Location).ContainsKey("code") && Params(outcome.Back.Location)["state"] == "s-1");
+            because.ItsTrue($"the ticket on another request asks again ({outcome.Moved.Location})", outcome.Moved.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+            because.ItsTrue($"the ticket in another person's session asks them ({outcome.OtherPerson.Location})", outcome.OtherPerson.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+            because.ItsTrue($"a forged ticket asks again, and the consent page doesn't get it ({outcome.Forged.Location})",
+                outcome.Forged.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal) && !Params(outcome.Forged.Location).ContainsKey(ConsentGivenTickets.Parameter));
+            because.ItsTrue($"prompt=none can't be combined with consent ({outcome.Silent.Location})", Params(outcome.Silent.Location)["error"] == "invalid_request");
+            because.ItsTrue($"a valid ticket doesn't replace consent that has since been removed ({outcome.Revoked.Location})", outcome.Revoked.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepBothTicketsForPromptLoginConsent()
+    {
+        When.A<string>("signs up, waits, authorizes with prompt=login consent, signs in again, approves and follows the way back", () => Authorize() + "&prompt=login%20consent", (path) =>
+        {
+            ManualClock clock = new ManualClock();
+            using AccountHost host = OidcHost(approve: false, clock: clock);
+            SyntheticAuthenticator passkey = new SyntheticAuthenticator();
+            string oldCookie = host.SignUp("lee", "Lee", passkey).SessionCookie!;
+            clock.Advance(TimeSpan.FromSeconds(2));
+            string back = ReturnUrl(host.Get(path, oldCookie).Location);
+            string cookie = host.SignIn(passkey, "lee", back).SessionCookie!;
+            AccountReply toConsent = host.Get(back, cookie);
+            string query = toConsent.Location!.Substring(OidcRoutes.Consent.Length);
+            string next = host.Post(OidcRoutes.ConsentDecision, new ConsentDecisionRequest { Query = query, Approve = true }, cookie, origin: OwnOrigin).As<ConsentDecisionResponse>().NextUrl;
+            return new PromptOutcome(toConsent, host.Get(next, cookie), host.Get(next, cookie), host.Get(next, cookie), host.Get(next, cookie));
+        })
+        .TheTest
+        .ShouldPass<PromptOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"after the fresh sign-in, consent is asked, with the fresh ticket kept ({outcome.WithinWindow.Location})",
+                outcome.WithinWindow.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal) && Params(outcome.WithinWindow.Location).ContainsKey(FreshSignInTickets.Parameter));
+            because.ItsTrue($"and after approving, a code comes back: neither ticket voids the other ({outcome.Login.Location})", Params(outcome.Login.Location).ContainsKey("code"));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void KeepTheFreshSignInTicketThroughConsent()
     {
         When.A<string>("signs up, waits, authorizes with max_age=0, signs in again, approves and follows the way back", () => Authorize() + "&max_age=0", (path) =>
@@ -650,6 +724,8 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     private sealed record RecheckOutcome(AccountReply Inside, AccountReply After);
 
     private sealed record FreshSignInOutcome(AccountReply Forced, string Back, AccountReply OldSessionBack, AccountReply FreshBack, AccountReply Moved, AccountReply Forged);
+
+    private sealed record ConsentAgainOutcome(string FirstNext, AccountReply Stored, AccountReply Asked, string Next, AccountReply Back, AccountReply Moved, AccountReply OtherPerson, AccountReply Forged, AccountReply Silent, AccountReply Revoked);
 
     private sealed record PromptOutcome(AccountReply WithinWindow, AccountReply Login, AccountReply Silent, AccountReply NoSession, AccountReply AfterSignIn);
 

@@ -7,10 +7,10 @@ namespace Bam.UserAccounts.Oidc;
 /// everything else, with errors sent back to the trusted redirect URI.
 /// <para>
 /// Organization sign-in (<c>tenant</c>, design A13) is refused until bam.protocol#301 lands; so
-/// are the <c>prompt</c> values other than <c>none</c> and <c>login</c> (<c>consent</c> waits for
-/// the consent screen, bam.sites#193).  A client that asks for them is told so rather than
-/// silently given less than it asked for.  <c>max_age</c> and <c>prompt=login</c> ask the person
-/// to sign in again (bam.useraccounts#124).
+/// are the <c>prompt</c> values other than <c>none</c>, <c>login</c> and <c>consent</c>
+/// (<c>select_account</c>).  A client that asks for them is told so rather than silently given
+/// less than it asked for.  <c>max_age</c> and <c>prompt=login</c> ask the person to sign in again
+/// (bam.useraccounts#124); <c>prompt=consent</c> asks for consent again (bam.useraccounts#134).
 /// </para>
 /// </summary>
 public sealed class AuthorizationRequestValidator
@@ -100,9 +100,9 @@ public sealed class AuthorizationRequestValidator
         }
         string? prompt = One(query, "prompt");
         List<string> prompts = prompt is null ? new List<string>() : prompt.Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal).ToList();
-        if (prompts.Any(value => value != "none" && value != "login"))
+        if (prompts.Any(value => value != "none" && value != "login" && value != "consent"))
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "Only the prompt values none and login are supported.");
+            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "Only the prompt values none, login and consent are supported.");
         }
         if (prompts.Contains("none") && prompts.Count > 1)
         {
@@ -163,6 +163,7 @@ public sealed class AuthorizationRequestValidator
                 DpopJkt = dpopJkt,
                 PromptNone = prompts.Contains("none"),
                 PromptLogin = prompts.Contains("login"),
+                PromptConsent = prompts.Contains("consent"),
                 MaxAge = maxAge
             }
         };

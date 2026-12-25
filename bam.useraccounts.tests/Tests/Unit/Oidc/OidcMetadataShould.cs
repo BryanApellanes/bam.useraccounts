@@ -207,7 +207,7 @@ public class OidcMetadataShould : UnitTestMenuContainer
                 && (string?)json["token_endpoint"] == Issuer + "/oauth/token" && (string?)json["jwks_uri"] == Issuer + "/oauth/jwks");
             because.ItsTrue("only the code flow is offered", Only(json, "response_types_supported", "code") && Only(json, "response_modes_supported", "query"));
             because.ItsTrue("PKCE is S256 only (no plain)", Only(json, "code_challenge_methods_supported", "S256"));
-            because.ItsTrue("prompt values none and login are advertised", string.Join(" ", json["prompt_values_supported"]!.Values<string>()) == "none login");
+            because.ItsTrue("prompt values none, login and consent are advertised", string.Join(" ", json["prompt_values_supported"]!.Values<string>()) == "none login consent");
             because.ItsTrue("tokens, DPoP and client assertions are ES256 only",
                 Only(json, "id_token_signing_alg_values_supported", "ES256") && Only(json, "dpop_signing_alg_values_supported", "ES256") && Only(json, "token_endpoint_auth_signing_alg_values_supported", "ES256"));
             because.ItsTrue("no client secret method is offered",
