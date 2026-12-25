@@ -94,6 +94,44 @@ public class OidcRegistrationShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void LetTheOperatorKeepRefreshTokensFromRegisteredClients()
+    {
+        When.A<OidcAuthorizationShould.ManualClock>("registers clients asking for offline_access with the setting on and off, then turns it off under an earlier one (bam.useraccounts#170)", () => new OidcAuthorizationShould.ManualClock(), (clock) =>
+        {
+            OidcIssuerOptions on = Options();
+            OidcIssuerOptions off = Options() with { RegistrationOfflineAccess = false };
+            InMemoryDynamicClientStore store = new InMemoryDynamicClientStore();
+            ClientRegistration openRegistration = new ClientRegistration(new ClientRegistrationPolicy(on, new ConfiguredProtectedResources(on.Resources)), store, on, clock);
+            ClientRegistration closedRegistration = new ClientRegistration(new ClientRegistrationPolicy(off, new ConfiguredProtectedResources(off.Resources)), store, off, clock);
+            string[] withRefresh = { "authorization_code", "refresh_token" };
+            ClientRegistrationResponse kept = openRegistration.Register(new ClientRegistrationRequest { RedirectUris = new[] { Loopback }, GrantTypes = withRefresh, Scope = "openid offline_access mcp:read" }).Registered!;
+            ClientRegistrationResponse stripped = closedRegistration.Register(new ClientRegistrationRequest { RedirectUris = new[] { Loopback }, GrantTypes = withRefresh, Scope = "openid offline_access mcp:read" }).Registered!;
+            ClientRegistrationResponse defaulted = closedRegistration.Register(new ClientRegistrationRequest { RedirectUris = new[] { Loopback }, GrantTypes = withRefresh }).Registered!;
+            RegistrationRefusal? onlyOffline = closedRegistration.Register(new ClientRegistrationRequest { RedirectUris = new[] { Loopback }, GrantTypes = withRefresh, Scope = "offline_access" }).Refused;
+            OidcClientRecord keptWhileOn = new RegisteredOidcClients(on, store, clock).FindAsync(kept.ClientId).GetAwaiter().GetResult()!;
+            OidcClientRecord keptAfterOff = new RegisteredOidcClients(off, store, clock).FindAsync(kept.ClientId).GetAwaiter().GetResult()!;
+            OidcClientRecord strippedClient = new RegisteredOidcClients(on, store, clock).FindAsync(stripped.ClientId).GetAwaiter().GetResult()!;
+            return new OfflineRegistrationOutcome(kept, stripped, defaulted, onlyOffline, keptWhileOn.AllowOfflineAccess, keptAfterOff.AllowOfflineAccess, strippedClient.AllowOfflineAccess, Options().RegistrationOfflineAccess);
+        })
+        .TheTest
+        .ShouldPass<OfflineRegistrationOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the setting is on by default, so MCP clients stay connected", outcome.OnByDefault);
+            because.ItsTrue($"with it on, a registration keeps offline_access and the refresh_token grant ({outcome.Kept.Scope}; {string.Join(" ", outcome.Kept.GrantTypes)})",
+                outcome.Kept.Scope.Split(' ').Contains("offline_access") && outcome.Kept.GrantTypes.Contains("refresh_token") && outcome.KeptWhileOn);
+            because.ItsTrue($"with it off, the registration response lists neither ({outcome.Stripped.Scope}; {string.Join(" ", outcome.Stripped.GrantTypes)})",
+                !outcome.Stripped.Scope.Split(' ').Contains("offline_access") && !outcome.Stripped.GrantTypes.Contains("refresh_token") && outcome.Stripped.Scope.Split(' ').Contains("mcp:read"));
+            because.ItsTrue("and the client doesn't get AllowOfflineAccess", !outcome.StrippedAllowed);
+            because.ItsTrue($"a registration without scope gets every other scope, but not offline_access ({outcome.Defaulted.Scope})",
+                !outcome.Defaulted.Scope.Split(' ').Contains("offline_access") && outcome.Defaulted.Scope.Split(' ').Contains("openid") && !outcome.Defaulted.GrantTypes.Contains("refresh_token"));
+            because.ItsTrue($"one asking only for offline_access is refused ({outcome.OnlyOffline?.Description})", outcome.OnlyOffline?.Error == "invalid_client_metadata" && outcome.OnlyOffline.Description.Contains("isn't offered", StringComparison.Ordinal));
+            because.ItsTrue("a client registered while it was on loses AllowOfflineAccess once it's off", !outcome.KeptAfterOff);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void MatchALoopbackRedirectOnAnyPortAndEverythingElseExactly()
     {
         When.A<OidcClientRecord>("compares redirect URIs against loopback and https registrations", () => new OidcClientRecord
@@ -330,6 +368,9 @@ public class OidcRegistrationShould : UnitTestMenuContainer
         backing.Delete(typeof(DynamicClientRecord), Arg.Any<object>()).Returns(callInfo => rows.Remove((DynamicClientRecord)callInfo.ArgAt<object>(1)));
         return backing;
     }
+
+    private sealed record OfflineRegistrationOutcome(ClientRegistrationResponse Kept, ClientRegistrationResponse Stripped, ClientRegistrationResponse Defaulted, RegistrationRefusal? OnlyOffline,
+        bool KeptWhileOn, bool KeptAfterOff, bool StrippedAllowed, bool OnByDefault);
 
     private sealed record PolicyOutcome(Dictionary<string, RegistrationCheck> Checks, AcceptedRegistration Good, AcceptedRegistration Defaults, AcceptedRegistration WithRefresh);
 
