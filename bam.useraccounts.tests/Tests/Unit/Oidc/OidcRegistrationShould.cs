@@ -3,6 +3,7 @@ using Bam.DependencyInjection;
 using Bam.Protocol;
 using Bam.Test;
 using Bam.UserAccounts.Oidc;
+using Bam.UserAccounts.Tests.TestClasses;
 using NSubstitute;
 
 namespace Bam.UserAccounts.Tests.Unit.Oidc;
@@ -130,12 +131,18 @@ public class OidcRegistrationShould : UnitTestMenuContainer
     [UnitTest]
     public void StoreFindKeepAliveAndExpireRegisteredClients()
     {
-        foreach (string kind in new[] { "in memory", "persisted" })
+        foreach (string kind in new[] { "in memory", "persisted", "in the object store" })
         {
             When.A<OidcAuthorizationShould.ManualClock>($"registers, looks up, uses, blocks and outlives clients {kind}", () => new OidcAuthorizationShould.ManualClock(), (clock) =>
             {
                 OidcIssuerOptions options = Options();
-                IDynamicClientStore store = kind == "in memory" ? new InMemoryDynamicClientStore() : new PersistedDynamicClientStore(FakeRepository(new List<DynamicClientRecord>()));
+                IDynamicClientStore store = kind switch
+                {
+                    "in memory" => new InMemoryDynamicClientStore(),
+                    // The repository whoiam.is binds (bam.protocol's persistent actor stores); a fake one hid bam.data.objects#32 (a computed property dropped every read).
+                    "in the object store" => new PersistedDynamicClientStore(HandoverFixture.CreateObjectDataRepository(nameof(StoreFindKeepAliveAndExpireRegisteredClients))),
+                    _ => new PersistedDynamicClientStore(FakeRepository(new List<DynamicClientRecord>()))
+                };
                 RegisteredOidcClients clients = new RegisteredOidcClients(options, store, clock);
                 ClientRegistration registration = new ClientRegistration(new ClientRegistrationPolicy(options, new ConfiguredProtectedResources(options.Resources)), store, options, clock);
                 ClientRegistrationResponse first = registration.Register(new ClientRegistrationRequest { RedirectUris = new[] { Loopback }, ClientName = "First", Scope = "openid mcp:read" }).Registered!;
