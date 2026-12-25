@@ -30,4 +30,7 @@ public static class OidcRoutes
 
     /// <summary>The userinfo endpoint (bam.useraccounts#111).</summary>
     public const string UserInfo = "/oauth/userinfo";
+
+    /// <summary>The RFC 7591 client registration endpoint (bam.useraccounts#113), mapped only when registration is on.</summary>
+    public const string Register = "/oauth/register";
 }

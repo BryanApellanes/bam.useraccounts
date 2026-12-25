@@ -30,8 +30,29 @@ public static class OidcWebRegistration
         services.AddSingleton(new OidcRegistry(registry));
         services.AddSingleton(provider => new OidcSigningKeys(provider.GetRequiredService<OidcRegistry>().Registry.Get<INamedKeyStorage>(), options, provider.GetRequiredService<TimeProvider>()));
         // A host may bind its own client store, resource registry, code store or consent decision first.
-        services.TryAddSingleton<IOidcClientStore>(new ConfiguredOidcClients(options.Clients));
         services.TryAddSingleton<IProtectedResourceRegistry>(new ConfiguredProtectedResources(options.Resources));
+        // Registered clients (bam.useraccounts#113): durable when there's a repository, like consent, else in memory.
+        services.TryAddSingleton<IDynamicClientStore>(provider =>
+        {
+            Bam.Data.Repositories.IRepository? repository = OidcBindings.Optional<Bam.Data.Repositories.IRepository>(provider);
+            if (repository is not null)
+            {
+                return new PersistedDynamicClientStore(repository);
+            }
+
+            if (options.RegistrationEnabled)
+            {
+                Bam.Logging.Log.Warn("AddOidcProvider: no IRepository and no IDynamicClientStore bound; registered clients are kept in memory, so a restart forgets them.");
+            }
+            return new InMemoryDynamicClientStore();
+        });
+        services.AddSingleton(provider => new RegisteredOidcClients(options, provider.GetRequiredService<IDynamicClientStore>(), provider.GetRequiredService<TimeProvider>()));
+        services.TryAddSingleton<IOidcClientStore>(provider => provider.GetRequiredService<RegisteredOidcClients>());
+        services.AddSingleton(provider => new ClientRegistration(
+            new ClientRegistrationPolicy(options, provider.GetRequiredService<IProtectedResourceRegistry>()),
+            provider.GetRequiredService<IDynamicClientStore>(),
+            options,
+            provider.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<IAuthorizationCodeStore>(new InMemoryAuthorizationCodeStore());
         // Consent (bam.sites#193): durable when the registry has a repository, else in memory, where a restart means people are asked again.
         // Decided when first resolved, so a repository bound on the account side (AddPasskeyAccounts) is found too (#155).
@@ -137,8 +158,14 @@ public static class OidcWebRegistration
                 problems.Add($"The token endpoint can't resolve IPasskeyCredentialRepository from the OpenID registry or the account site's: {ex.GetBaseException().Message}");
             }
 
-            // Choose the consent store now, so a fallback to memory is warned about in the boot log, not on the first consent.
+            // Choose the consent and registered-client stores now, so a fallback to memory is warned about in the boot log.
             services.GetService<IConsentStore>();
+            services.GetService<IDynamicClientStore>();
+            // A host's own client store wouldn't find registered clients: they'd get 201 and could never sign anyone in (the #164 review).
+            if (services.GetService<OidcIssuerOptions>()?.RegistrationEnabled == true && services.GetService<IOidcClientStore>() is not RegisteredOidcClients)
+            {
+                problems.Add("Registration is open (RegistrationResources), but IOidcClientStore isn't RegisteredOidcClients, so registered clients could never authorize. Bind your clients through OidcIssuerOptions.Clients, or close registration.");
+            }
         }
         if (!holder.Registry.Contains<INamedKeyStorage>())
         {

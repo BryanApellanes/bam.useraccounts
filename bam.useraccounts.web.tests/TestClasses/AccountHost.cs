@@ -231,7 +231,8 @@ public sealed class AccountHost : IDisposable
             ReferrerPolicy = Header(response, "Referrer-Policy"),
             WwwAuthenticate = response.Headers.WwwAuthenticate.Count == 0 ? null : response.Headers.WwwAuthenticate.ToString(),
             RetryAfter = Header(response, "Retry-After"),
-            Pragma = Header(response, "Pragma")
+            Pragma = Header(response, "Pragma"),
+            AllowOrigin = Header(response, "Access-Control-Allow-Origin")
         };
     }
 
@@ -258,6 +259,9 @@ public sealed record AccountReply(HttpStatusCode Status, string Body, string? Se
 
     /// <summary>The Retry-After header, if any.</summary>
     public string? RetryAfter { get; init; }
+
+    /// <summary>The Access-Control-Allow-Origin header, if any.</summary>
+    public string? AllowOrigin { get; init; }
 
     /// <summary>The Pragma header, if any.</summary>
     public string? Pragma { get; init; }

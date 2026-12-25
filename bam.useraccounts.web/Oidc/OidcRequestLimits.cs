@@ -15,6 +15,8 @@ public sealed class OidcRequestLimits : IDisposable
     private readonly AccountRateLimitOptions _limits;
     private readonly PartitionedRateLimiter<string> _byAddress;
     private readonly PartitionedRateLimiter<string> _byPerson;
+    private readonly PartitionedRateLimiter<string> _registrationsByAddress;
+    private readonly PartitionedRateLimiter<string> _registrations;
 
     /// <summary>Creates the limits.</summary>
     /// <param name="limits">The account template's rate-limit settings.</param>
@@ -24,7 +26,12 @@ public sealed class OidcRequestLimits : IDisposable
         _limits = limits;
         _byAddress = Create(limits.OidcPermitLimit, limits.Window);
         _byPerson = Create(limits.OidcAuthorizePermitLimitPerPerson, limits.Window);
+        _registrationsByAddress = Create(limits.OidcRegistrationsPerAddressPerDay, RegistrationWindow);
+        _registrations = Create(limits.OidcRegistrationsPerDay, RegistrationWindow);
     }
+
+    /// <summary>The window registrations are counted in: a day.</summary>
+    public static readonly TimeSpan RegistrationWindow = TimeSpan.FromDays(1);
 
     /// <summary>How long a refused caller should wait.</summary>
     public TimeSpan RetryAfter => _limits.Window;
@@ -50,11 +57,34 @@ public sealed class OidcRequestLimits : IDisposable
         return !_limits.Enabled || Acquire(_byPerson, handle);
     }
 
+    /// <summary>
+    /// Counts a registration attempt against its client address (IPv6 by /64), whatever its outcome (bam.useraccounts#113).
+    /// </summary>
+    /// <param name="context">The request.</param>
+    /// <returns>Whether the address is within its daily limit.</returns>
+    public bool TryRegisterFrom(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return !_limits.Enabled || Acquire(_registrationsByAddress, ClientAddressPartition.For(context.Connection.RemoteIpAddress));
+    }
+
+    /// <summary>
+    /// Counts an accepted registration against everyone's daily limit.  Only metadata the policy accepted gets here, so
+    /// junk posts from a few addresses can't close registration for everyone (the #164 reviews).
+    /// </summary>
+    /// <returns>Whether everyone's daily limit has room.</returns>
+    public bool TryAcceptRegistration()
+    {
+        return !_limits.Enabled || Acquire(_registrations, "all");
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
         _byAddress.Dispose();
         _byPerson.Dispose();
+        _registrationsByAddress.Dispose();
+        _registrations.Dispose();
     }
 
     private static bool Acquire(PartitionedRateLimiter<string> limiter, string key)
