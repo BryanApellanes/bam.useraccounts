@@ -218,7 +218,7 @@ public class OidcMetadataShould : UnitTestMenuContainer
             because.ItsTrue($"userinfo is advertised under the issuer ({json["userinfo_endpoint"]})", (string?)json["userinfo_endpoint"] == Issuer + OidcRoutes.UserInfo);
             because.ItsTrue($"revocation is advertised under the issuer ({json["revocation_endpoint"]})", (string?)json["revocation_endpoint"] == Issuer + OidcRoutes.Revoke);
             because.ItsTrue("endpoints not served yet are not advertised",
-                json["registration_endpoint"] is null && json["introspection_endpoint"] is null && json["revocation_endpoint"] is null);
+                json["registration_endpoint"] is null && json["introspection_endpoint"] is null);
         })
         .SoBeHappy()
         .UnlessItFailed();
