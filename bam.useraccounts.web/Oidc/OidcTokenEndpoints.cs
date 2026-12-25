@@ -22,7 +22,7 @@ internal static class OidcTokenEndpoints
     private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore };
 
     // POST /oauth/token
-    public static async Task<IResult> TokenAsync(HttpContext context, TokenExchange exchange, RefreshExchange refresh, OidcRequestLimits limits)
+    public static async Task<IResult> TokenAsync(HttpContext context, TokenExchange exchange, RefreshExchange refresh, OidcRequestLimits limits, RegisteredOidcClients registered)
     {
         NoStore(context);
         if (!limits.TryAddress(context))
@@ -93,6 +93,7 @@ internal static class OidcTokenEndpoints
             return Error(context, result);
         }
 
+        OidcEndpoints.MarkUsed(registered, request.ClientId);
         TokenSet tokens = result.Tokens!;
         TokenResponse body = new TokenResponse(tokens.AccessToken, "DPoP", tokens.ExpiresIn, tokens.Scope, tokens.IdToken, tokens.RefreshToken);
         return Results.Content(JsonConvert.SerializeObject(body, Settings), "application/json", System.Text.Encoding.UTF8, StatusCodes.Status200OK);

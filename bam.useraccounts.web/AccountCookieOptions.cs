@@ -95,6 +95,18 @@ public sealed class AccountRateLimitOptions
     /// </summary>
     public int OidcAuthorizePermitLimitPerPerson { get; set; } = 30;
 
+    /// <summary>
+    /// OpenID client registrations allowed per client address per day (bam.useraccounts#113).  Defaults to 10.  The
+    /// window is a day, not <see cref="Window"/>.
+    /// </summary>
+    public int OidcRegistrationsPerAddressPerDay { get; set; } = 10;
+
+    /// <summary>
+    /// OpenID client registrations allowed per day from everyone together (bam.useraccounts#113).  Defaults to 100.
+    /// With registered clients deleted after 30 days unused, this also bounds how many the store can hold.
+    /// </summary>
+    public int OidcRegistrationsPerDay { get; set; } = 100;
+
     /// <summary>The window.  Defaults to one minute.</summary>
     public TimeSpan Window { get; set; } = TimeSpan.FromMinutes(1);
 
@@ -120,6 +132,14 @@ public sealed class AccountRateLimitOptions
         if (OidcAuthorizePermitLimitPerPerson < 1)
         {
             throw new InvalidOperationException("AccountRateLimitOptions.OidcAuthorizePermitLimitPerPerson must be at least 1.");
+        }
+        if (OidcRegistrationsPerAddressPerDay < 1)
+        {
+            throw new InvalidOperationException("AccountRateLimitOptions.OidcRegistrationsPerAddressPerDay must be at least 1.");
+        }
+        if (OidcRegistrationsPerDay < OidcRegistrationsPerAddressPerDay)
+        {
+            throw new InvalidOperationException("AccountRateLimitOptions.OidcRegistrationsPerDay must be at least OidcRegistrationsPerAddressPerDay.");
         }
         if (Window <= TimeSpan.Zero)
         {

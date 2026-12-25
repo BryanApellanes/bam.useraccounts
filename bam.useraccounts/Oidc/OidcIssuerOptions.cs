@@ -48,8 +48,24 @@ public sealed record OidcIssuerOptions
     /// </summary>
     public int MaxLiveCodesPerPerson { get; init; } = 10;
 
-    /// <summary>The level's configured (static) clients.  Dynamic clients come with bam.useraccounts#113.</summary>
+    /// <summary>The level's configured (static) clients.  Clients that register themselves are kept by <see cref="IDynamicClientStore"/>.</summary>
     public IReadOnlyList<OidcClientRecord> Clients { get; init; } = Array.Empty<OidcClientRecord>();
+
+    /// <summary>
+    /// The resources a client that registers itself may ask tokens for (bam.useraccounts#113, from the #133 review),
+    /// each one of <see cref="Resources"/>.  Empty, the default, turns registration off: the endpoint isn't mapped and
+    /// discovery doesn't advertise it.  Listing a resource is the owner's choice to open registration for it.
+    /// </summary>
+    public IReadOnlyList<string> RegistrationResources { get; init; } = Array.Empty<string>();
+
+    /// <summary>Whether clients may register themselves: <see cref="RegistrationResources"/> lists at least one resource.</summary>
+    public bool RegistrationEnabled => RegistrationResources is { Count: > 0 };
+
+    /// <summary>
+    /// How long a registered client lasts without getting a code or a token before it's deleted (design: 30 days),
+    /// from 1 to 365 days.
+    /// </summary>
+    public TimeSpan UnusedClientLifetime { get; init; } = TimeSpan.FromDays(30);
 
     /// <summary>The resources the level issues access tokens for (design A5).</summary>
     public IReadOnlyList<ProtectedResourceRecord> Resources { get; init; } = Array.Empty<ProtectedResourceRecord>();
@@ -80,6 +96,7 @@ public sealed record OidcIssuerOptions
         }
         ValidateClients(problems);
         ValidateResources(problems);
+        ValidateRegistration(problems);
         if (problems.Count > 0)
         {
             throw new ArgumentException("The OpenID provider options are not valid. " + string.Join(" ", problems));
@@ -119,6 +136,22 @@ public sealed record OidcIssuerOptions
                 {
                     problems.Add($"Client '{client.ClientId}': {problem}");
                 }
+            }
+        }
+    }
+
+    private void ValidateRegistration(List<string> problems)
+    {
+        if (UnusedClientLifetime < TimeSpan.FromDays(1) || UnusedClientLifetime > TimeSpan.FromDays(365))
+        {
+            problems.Add("UnusedClientLifetime must be from 1 to 365 days.");
+        }
+        HashSet<string> known = new HashSet<string>((Resources ?? Array.Empty<ProtectedResourceRecord>()).Select(resource => resource.Resource ?? string.Empty), StringComparer.Ordinal);
+        foreach (string resource in RegistrationResources ?? Array.Empty<string>())
+        {
+            if (!known.Contains(resource ?? string.Empty))
+            {
+                problems.Add($"RegistrationResources lists '{resource}', which isn't one of Resources.");
             }
         }
     }
