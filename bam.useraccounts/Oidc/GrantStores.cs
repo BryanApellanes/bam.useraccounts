@@ -49,10 +49,29 @@ public sealed record GrantRecord
     /// <summary>When the grant was revoked, or null while it's live.</summary>
     public DateTimeOffset? RevokedAt { get; init; }
 
+    /// <summary>Who revoked it (<see cref="GrantRevokers"/>), or null while it's live.</summary>
+    public string? RevokedBy { get; init; }
+
     /// <summary>Whether the grant can still back tokens at <paramref name="now"/>.</summary>
     /// <param name="now">The current time.</param>
     /// <returns>True when it's neither revoked nor past <see cref="ExpiresAt"/>.</returns>
     public bool LiveAt(DateTimeOffset now) => RevokedAt is null && now < ExpiresAt;
+}
+
+/// <summary>Who ended a grant, recorded on <see cref="GrantRecord.RevokedBy"/> (bam.useraccounts#112).</summary>
+public static class GrantRevokers
+{
+    /// <summary>The person, disconnecting the app.</summary>
+    public const string Person = "person";
+
+    /// <summary>The site's owner, from <c>/admin</c>.</summary>
+    public const string Owner = "owner";
+
+    /// <summary>The client, through <c>/oauth/revoke</c>.</summary>
+    public const string Client = "client";
+
+    /// <summary>The provider itself: a reused token or code, a passkey no longer held, or a store limit.</summary>
+    public const string Provider = "provider";
 }
 
 /// <summary>What <see cref="IGrantStore.AddAsync"/> did.</summary>
@@ -127,11 +146,24 @@ public interface IGrantStore
     /// <returns>The extended grant, or null when it isn't live.</returns>
     Task<GrantRecord?> ExtendAsync(string grantId, DateTimeOffset expiresAt, DateTimeOffset now);
 
-    /// <summary>Revokes a grant (a reused refresh token now; revocation in #112's second part).</summary>
+    /// <summary>Revokes a grant, recording who did it.  The first revocation's time and revoker stay.</summary>
     /// <param name="grantId">The grant.</param>
     /// <param name="now">When it's revoked.</param>
+    /// <param name="by">Who revoked it (<see cref="GrantRevokers"/>).</param>
     /// <returns>Whether a grant was found; an already revoked one counts.</returns>
-    Task<bool> RevokeAsync(string grantId, DateTimeOffset now);
+    Task<bool> RevokeAsync(string grantId, DateTimeOffset now, string by = GrantRevokers.Provider);
+
+    /// <summary>The person's live grants, oldest first: what "Connected apps" lists.</summary>
+    /// <param name="handle">The person.</param>
+    /// <param name="now">The current time.</param>
+    /// <returns>The grants.</returns>
+    Task<IReadOnlyList<GrantRecord>> ForPersonAsync(string handle, DateTimeOffset now);
+
+    /// <summary>Every live grant made to the client, for the owner's revoke-by-client.  May scan.</summary>
+    /// <param name="clientId">The client.</param>
+    /// <param name="now">The current time.</param>
+    /// <returns>The grants.</returns>
+    Task<IReadOnlyList<GrantRecord>> ForClientAsync(string clientId, DateTimeOffset now);
 }
 
 /// <summary>
@@ -277,7 +309,7 @@ public sealed class InMemoryGrantStore : IGrantStore
     }
 
     /// <inheritdoc />
-    public Task<bool> RevokeAsync(string grantId, DateTimeOffset now)
+    public Task<bool> RevokeAsync(string grantId, DateTimeOffset now, string by = GrantRevokers.Provider)
     {
         ArgumentNullException.ThrowIfNull(grantId);
         lock (_lock)
@@ -289,10 +321,36 @@ public sealed class InMemoryGrantStore : IGrantStore
 
             if (grant.RevokedAt is null)
             {
-                _grants[grantId] = grant with { RevokedAt = now };
+                _grants[grantId] = grant with { RevokedAt = now, RevokedBy = by };
             }
 
             return Task.FromResult(true);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<GrantRecord>> ForPersonAsync(string handle, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        lock (_lock)
+        {
+            Prune(now);
+            IReadOnlyList<GrantRecord> live = _byPerson.TryGetValue(handle, out List<string>? held)
+                ? held.Select(id => _grants[id]).Where(grant => grant.LiveAt(now)).ToList()
+                : new List<GrantRecord>();
+            return Task.FromResult(live);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<GrantRecord>> ForClientAsync(string clientId, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(clientId);
+        lock (_lock)
+        {
+            Prune(now);
+            IReadOnlyList<GrantRecord> live = _grants.Values.Where(grant => grant.ClientId == clientId && grant.LiveAt(now)).OrderBy(grant => grant.Created).ToList();
+            return Task.FromResult(live);
         }
     }
 

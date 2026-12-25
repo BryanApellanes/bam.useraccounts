@@ -30,4 +30,10 @@ public static class OidcRoutes
 
     /// <summary>The userinfo endpoint (bam.useraccounts#111).</summary>
     public const string UserInfo = "/oauth/userinfo";
+
+    /// <summary>The revocation endpoint (RFC 7009; bam.useraccounts#112).</summary>
+    public const string Revoke = "/oauth/revoke";
+
+    /// <summary>The signed-in person's connected apps: GET lists them, DELETE <c>/{grantId}</c> disconnects one.</summary>
+    public const string ConnectedApps = "/account/connected-apps";
 }

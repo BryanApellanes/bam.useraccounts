@@ -18,6 +18,8 @@ public sealed record DiscoveryDocument
 
     /// <summary>The userinfo endpoint (bam.useraccounts#111).</summary>
     [JsonProperty("userinfo_endpoint")] public required string UserInfoEndpoint { get; init; }
+    [JsonProperty("revocation_endpoint")] public required string RevocationEndpoint { get; init; }
+    [JsonProperty("revocation_endpoint_auth_methods_supported")] public required IReadOnlyList<string> RevocationEndpointAuthMethodsSupported { get; init; }
     [JsonProperty("scopes_supported")] public required IReadOnlyList<string> ScopesSupported { get; init; }
     [JsonProperty("response_types_supported")] public required IReadOnlyList<string> ResponseTypesSupported { get; init; }
     [JsonProperty("response_modes_supported")] public required IReadOnlyList<string> ResponseModesSupported { get; init; }
@@ -46,6 +48,8 @@ public sealed record DiscoveryDocument
             TokenEndpoint = options.Url(OidcRoutes.Token),
             JwksUri = options.Url(OidcRoutes.Jwks),
             UserInfoEndpoint = options.Url(OidcRoutes.UserInfo),
+            RevocationEndpoint = options.Url(OidcRoutes.Revoke),
+            RevocationEndpointAuthMethodsSupported = new[] { "none", "private_key_jwt" },
             ScopesSupported = new[] { OidcScopes.OpenId, OidcScopes.Profile, OidcScopes.Email, OidcScopes.OfflineAccess },
             ResponseTypesSupported = new[] { "code" },
             ResponseModesSupported = new[] { "query" },
