@@ -160,8 +160,10 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     /// <inheritdoc />
     public PasskeySignInResult CompleteAssertion(PasskeyAssertionResponse? response)
     {
-        if (response is null || string.IsNullOrEmpty(response.CeremonyId) || string.IsNullOrEmpty(response.Id))
+        if (response is null || !IsCeremonyId(response.CeremonyId) || string.IsNullOrEmpty(response.Id))
         {
+            // Nothing is taken, as for registration (bam.useraccounts#80): an id no begin could have issued, oversized
+            // or ':'-bearing, never reaches a store lookup.
             return SignInFailed(null, PasskeyVerificationFailure.NoPendingChallenge, "the assertion names no ceremony or credential.");
         }
         ConfirmationChallenge? challenge = _challenges.Take(AssertionPrefix + response.CeremonyId);

@@ -517,6 +517,76 @@ public class DeviceLinkingShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void RefuseAClaimItCannotRecord()
+    {
+        When.A<LinkFixture>("claims a link another instance denies, and one another instance finishes, as the claim is recorded", new LinkFixture(), (fixture) =>
+        {
+            DeviceLinkOpened denied = fixture.Linking.Open("Phone", null);
+            fixture.Approve(denied.UserCode!, fixture.Approver);
+            DeviceLinking racingDeny = new DeviceLinking(new ClaimRaceRepository(fixture.Links, DeviceLinkState.Denied), fixture.Passkeys.Ceremony, fixture.Inventory,
+                fixture.Notice, new DeviceLinkCode(), fixture.Options, fixture.Clock);
+            DeviceLinkClaim deniedClaim = racingDeny.Claim(denied.LinkId, denied.LinkSecret);
+
+            DeviceLinkOpened finished = fixture.Linking.Open("Tablet", null);
+            fixture.Approve(finished.UserCode!, fixture.Approver);
+            DeviceLinking racingFinish = new DeviceLinking(new ClaimRaceRepository(fixture.Links, DeviceLinkState.Consumed), fixture.Passkeys.Ceremony, fixture.Inventory,
+                fixture.Notice, new DeviceLinkCode(), fixture.Options, fixture.Clock);
+            DeviceLinkClaim finishedClaim = racingFinish.Claim(finished.LinkId, finished.LinkSecret);
+
+            DeviceLinkOpened recorded = fixture.Linking.Open("Laptop", null);
+            fixture.Approve(recorded.UserCode!, fixture.Approver);
+            DeviceLinkClaim recordedClaim = fixture.Linking.Claim(recorded.LinkId, recorded.LinkSecret);
+            return new UnrecordedClaimOutcome(deniedClaim, fixture.StateOf(denied), finishedClaim, fixture.StateOf(finished), recordedClaim,
+                fixture.Links.Find(recorded.LinkId!)!.RegistrationCeremonyId);
+        })
+        .TheTest
+        .ShouldPass<UnrecordedClaimOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a claim on a link denied elsewhere is refused as denied, with no options ({outcome.Denied.Refusal})",
+                outcome.Denied.Refusal == DeviceLinkRefusal.Denied && outcome.Denied.Options is null && outcome.DeniedState == DeviceLinkState.Denied);
+            because.ItsTrue($"a claim on a link finished elsewhere is refused as used, with no options ({outcome.Finished.Refusal})",
+                outcome.Finished.Refusal == DeviceLinkRefusal.Used && outcome.Finished.Options is null && outcome.FinishedState == DeviceLinkState.Consumed);
+            because.ItsTrue("a claim that is recorded still gets its options, and the link names that ceremony",
+                outcome.Recorded.Refusal == DeviceLinkRefusal.None && outcome.Recorded.Options is not null && outcome.RecordedCeremony == outcome.Recorded.Options.CeremonyId);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void CleanTheNameAndPlatformANewDeviceSends()
+    {
+        When.A<LinkFixture>("opens a link whose name and platform carry bidi, isolate, zero-width and control characters and run long", new LinkFixture(), (fixture) =>
+        {
+            string rlo = ((char)0x202E).ToString();
+            string lre = ((char)0x202A).ToString();
+            string isolate = ((char)0x2066).ToString();
+            string zeroWidth = ((char)0x200B).ToString();
+            string bell = ((char)0x0007).ToString();
+            DeviceLinkOpened opened = fixture.Linking.Open(rlo + "Pixel" + isolate + " 8" + zeroWidth + bell + " " + new string('x', 80), lre + "Android" + bell + new string('y', 50));
+            DeviceLinkPreview preview = fixture.Linking.Preview(LinkFixture.Handle, opened.UserCode, LinkFixture.Session);
+            DeviceLinkRecord stored = fixture.Links.Find(opened.LinkId!)!;
+            return new OpenedNameOutcome(preview.DeviceName, preview.Platform, stored.DeviceName, stored.Platform);
+        })
+        .TheTest
+        .ShouldPass<OpenedNameOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the preview's name has no control or format character and is cut to {DeviceLinking.MaxDeviceNameLength} ({outcome.Name})",
+                outcome.Name is not null && outcome.Name.StartsWith("Pixel 8 xx", StringComparison.Ordinal) && outcome.Name.Length == DeviceLinking.MaxDeviceNameLength && Clean(outcome.Name));
+            because.ItsTrue($"the platform likewise, cut to {DeviceLinking.MaxPlatformLength} ({outcome.Platform})",
+                outcome.Platform is not null && outcome.Platform.StartsWith("Androidyy", StringComparison.Ordinal) && outcome.Platform.Length == DeviceLinking.MaxPlatformLength && Clean(outcome.Platform));
+            because.ItsTrue("what is stored is what the preview shows", outcome.StoredName == outcome.Name && outcome.StoredPlatform == outcome.Platform);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static bool Clean(string text)
+    {
+        return !text.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format);
+    }
+
+    [UnitTest]
     public void CleanThePasskeyNameTheDeviceChooses()
     {
         When.A<LinkFixture>("finishes with a name full of bidi and control characters, and one with none left", new LinkFixture(), (fixture) =>
@@ -550,6 +620,50 @@ public class DeviceLinkingShould : UnitTestMenuContainer
 
     // Stands in for another instance: it ends the link itself (with its own end) just before this instance's
     // first write that ends it.
+    private sealed record UnrecordedClaimOutcome(DeviceLinkClaim Denied, DeviceLinkState DeniedState, DeviceLinkClaim Finished, DeviceLinkState FinishedState,
+        DeviceLinkClaim Recorded, string? RecordedCeremony);
+
+    private sealed record OpenedNameOutcome(string? Name, string? Platform, string? StoredName, string? StoredPlatform);
+
+    // Another instance ends the link just before this one records a claim's ceremony, so the store refuses the claim.
+    private sealed class ClaimRaceRepository : IDeviceLinkRepository
+    {
+        private readonly InMemoryDeviceLinkRepository _inner;
+        private readonly DeviceLinkState _endsAs;
+
+        public ClaimRaceRepository(InMemoryDeviceLinkRepository inner, DeviceLinkState endsAs)
+        {
+            _inner = inner;
+            _endsAs = endsAs;
+        }
+
+        public void Add(DeviceLinkRecord record) => _inner.Add(record);
+
+        public DeviceLinkRecord? Find(string linkId) => _inner.Find(linkId);
+
+        public DeviceLinkRecord? FindPendingByCode(string codeHash) => _inner.FindPendingByCode(codeHash);
+
+        public IReadOnlyList<DeviceLinkRecord> FindApprovedBy(string personHandle) => _inner.FindApprovedBy(personHandle);
+
+        public int RemoveFor(string personHandle) => _inner.RemoveFor(personHandle);
+
+        public int Prune(DateTime expiredBefore) => _inner.Prune(expiredBefore);
+
+        public bool Update(DeviceLinkRecord record)
+        {
+            if (record.CurrentState() == DeviceLinkState.Approved && !string.IsNullOrEmpty(record.RegistrationCeremonyId))
+            {
+                DeviceLinkRecord ended = _inner.Find(record.LinkId)!;
+                ended.State = _endsAs.ToString();
+                ended.EndedUtc = DateTime.UtcNow;
+                ended.EndToken = "the-other-instance";
+                ended.LinkedCredentialId = _endsAs == DeviceLinkState.Consumed ? "their-passkey" : null;
+                _inner.Update(ended);
+            }
+            return _inner.Update(record);
+        }
+    }
+
     private sealed class RacingRepository : IDeviceLinkRepository
     {
         private readonly InMemoryDeviceLinkRepository _inner;
