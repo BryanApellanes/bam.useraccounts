@@ -618,8 +618,6 @@ public class DeviceLinkingShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
-    // Stands in for another instance: it ends the link itself (with its own end) just before this instance's
-    // first write that ends it.
     private sealed record UnrecordedClaimOutcome(DeviceLinkClaim Denied, DeviceLinkState DeniedState, DeviceLinkClaim Finished, DeviceLinkState FinishedState,
         DeviceLinkClaim Recorded, string? RecordedCeremony);
 
@@ -664,6 +662,8 @@ public class DeviceLinkingShould : UnitTestMenuContainer
         }
     }
 
+    // Stands in for another instance: it ends the link itself (with its own end) just before this instance's
+    // first write that ends it.
     private sealed class RacingRepository : IDeviceLinkRepository
     {
         private readonly InMemoryDeviceLinkRepository _inner;
