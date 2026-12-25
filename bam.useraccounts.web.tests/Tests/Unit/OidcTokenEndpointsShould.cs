@@ -128,7 +128,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             AccountReply refreshed = host.Send(TokenRequest(RefreshForm(refresh), Proof(key, "POST", TokenUrl)));
             AccountReply userInfo = host.Send(UserInfo(HttpMethod.Get, access, Proof(key, "GET", Resource, access)));
             AccountReply unknown = host.Send(RevokeRequest("not-a-token", "sample"));
-            AccountReply missing = host.Send(RevokeRequest(null, "sample"));
+            List<AccountReply> missing = new List<AccountReply> { host.Send(RevokeRequest(null, "sample")), host.Send(RevokeRequest(string.Empty, "sample")), host.Send(RevokeRequest(new string('a', 4097), "sample")) };
             AccountReply badClient = host.Send(RevokeRequest("not-a-token", "nobody"));
             JObject discovery = JObject.Parse(host.Get(OidcRoutes.OpenIdConfiguration).Body);
             return new RevokeRouteOutcome(revoked, refreshed, userInfo, unknown, missing, badClient, discovery["revocation_endpoint"]?.ToString());
@@ -140,7 +140,8 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             because.ItsTrue($"the refresh token is dead ({outcome.Refreshed.Status} {outcome.Refreshed.Body})", outcome.Refreshed.Status == HttpStatusCode.BadRequest && JObject.Parse(outcome.Refreshed.Body)["error"]?.ToString() == "invalid_grant");
             because.ItsTrue($"and userinfo refuses the grant's access token at once ({outcome.UserInfo.Status})", outcome.UserInfo.Status == HttpStatusCode.Unauthorized);
             because.ItsTrue($"an unknown token also answers 200 ({outcome.Unknown.Status})", outcome.Unknown.Status == HttpStatusCode.OK);
-            because.ItsTrue($"no token is a bad request ({outcome.Missing.Status} {outcome.Missing.Body})", outcome.Missing.Status == HttpStatusCode.BadRequest && JObject.Parse(outcome.Missing.Body)["error"]?.ToString() == "invalid_request");
+            because.ItsTrue($"no token, an empty one or an oversized one is a bad request ({string.Join(", ", outcome.Missing.Select(reply => reply.Status))})",
+                outcome.Missing.All(reply => reply.Status == HttpStatusCode.BadRequest && JObject.Parse(reply.Body)["error"]?.ToString() == "invalid_request"));
             because.ItsTrue($"an unknown client is refused ({outcome.BadClient.Status} {outcome.BadClient.Body})", outcome.BadClient.Status == HttpStatusCode.Unauthorized && JObject.Parse(outcome.BadClient.Body)["error"]?.ToString() == "invalid_client");
             because.ItsTrue($"discovery names the route ({outcome.Advertised})", outcome.Advertised == Issuer + OidcRoutes.Revoke);
         })
@@ -684,7 +685,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     private sealed record RefreshOutcome(AccountReply Token, AccountReply Refreshed, AccountReply UserInfo, AccountReply Replay, AccountReply WithoutOffline);
-    private sealed record RevokeRouteOutcome(AccountReply Revoked, AccountReply Refreshed, AccountReply UserInfo, AccountReply Unknown, AccountReply Missing, AccountReply BadClient, string? Advertised);
+    private sealed record RevokeRouteOutcome(AccountReply Revoked, AccountReply Refreshed, AccountReply UserInfo, AccountReply Unknown, List<AccountReply> Missing, AccountReply BadClient, string? Advertised);
     private sealed record ConnectedOutcome(AccountReply Anonymous, AccountReply Listed, AccountReply NoHeader, AccountReply ByBob, AccountReply Page, AccountReply Disconnected, AccountReply After, AccountReply Refreshed);
     private sealed record SplitOutcome(AccountReply BadCode, AccountReply Token, string? Name, bool PersistedConsent);
 
