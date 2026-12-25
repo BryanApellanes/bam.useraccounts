@@ -212,7 +212,7 @@ public class GrantRevocationShould : UnitTestMenuContainer
     /// <summary>Names the kit's two clients, as a configured client store would.</summary>
     private sealed class KitClients : IOidcClientStore
     {
-        public Task<OidcClientRecord?> FindAsync(string clientId) => Task.FromResult<OidcClientRecord?>(clientId == "sample" ? new OidcClientRecord { ClientId = "sample", Name = "Sample app", Verified = true } : null);
+        public Task<OidcClientRecord?> FindAsync(string clientId) => Task.FromResult<OidcClientRecord?>(clientId == "sample" ? new OidcClientRecord { ClientId = "sample", Name = "Sample app", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, Verified = true } : null);
     }
 
     private sealed record OwnerOutcome(int ByClient, int SampleLeft, int ByPerson, int Left, int RefreshLeft);
