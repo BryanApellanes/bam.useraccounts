@@ -6,6 +6,7 @@ using Bam.Protocol.Profile;
 using Bam.Test;
 using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
+using NSubstitute;
 
 namespace Bam.UserAccounts.Tests.Unit.Passkeys;
 
@@ -13,6 +14,47 @@ namespace Bam.UserAccounts.Tests.Unit.Passkeys;
 public class PasskeyCeremonyShould : UnitTestMenuContainer
 {
     public PasskeyCeremonyShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
+
+    [UnitTest]
+    public void TakeNothingForASignInCeremonyIdNoBeginIssued()
+    {
+        When.A<PasskeyFixture>("completes sign-ins whose ceremony ids no begin could issue, then one of the issued shape", new PasskeyFixture(), (fixture) =>
+        {
+            IConfirmationChallengeRepository challenges = Substitute.For<IConfirmationChallengeRepository>();
+            PasskeyCeremony ceremony = new PasskeyCeremony(fixture.Options, challenges, fixture.Credentials, new PasskeyRegistrationVerifier(fixture.Options),
+                new PasskeyAssertionVerifier(fixture.Options, fixture.SignatureVerifier), fixture.Registrar, fixture.Clock);
+            SyntheticAuthenticator authenticator = new SyntheticAuthenticator();
+            byte[] challenge = SyntheticAuthenticator.RandomBytes(32);
+            string issuedShape = Base64UrlEncoder.Default.Encode(SyntheticAuthenticator.RandomBytes(16));
+            List<string> refusals = new List<string>();
+            foreach (string id in new[] { "short", issuedShape + "A", issuedShape.Substring(0, 21) + ":", issuedShape.Substring(0, 21) + "+", new string('A', 4096) })
+            {
+                PasskeySignInResult result = ceremony.CompleteAssertion(authenticator.Assert(challenge, id));
+                refusals.Add(result.Failure.ToString());
+            }
+            int takesBefore = Takes(challenges);
+            PasskeySignInResult shaped = ceremony.CompleteAssertion(authenticator.Assert(challenge, issuedShape));
+            return new AssertionIdOutcome(refusals, takesBefore, Takes(challenges), shaped.Failure);
+        })
+        .TheTest
+        .ShouldPass<AssertionIdOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"each id no begin could issue fails as no pending challenge ({string.Join(", ", outcome.Refusals)})",
+                outcome.Refusals.Count == 5 && outcome.Refusals.All(failure => failure == nameof(PasskeyVerificationFailure.NoPendingChallenge)));
+            because.ItsTrue($"and none of them reaches the challenge store ({outcome.TakesBefore} takes)", outcome.TakesBefore == 0);
+            because.ItsTrue($"an id of the issued shape is looked up ({outcome.TakesAfter} takes) and, with nothing pending, fails the same way",
+                outcome.TakesAfter > 0 && outcome.Shaped == PasskeyVerificationFailure.NoPendingChallenge);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static int Takes(IConfirmationChallengeRepository challenges)
+    {
+        return challenges.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IConfirmationChallengeRepository.Take));
+    }
+
+    private sealed record AssertionIdOutcome(List<string> Refusals, int TakesBefore, int TakesAfter, PasskeyVerificationFailure Shaped);
 
     [UnitTest]
     public void TimeChallengesOnTheHostsClock()

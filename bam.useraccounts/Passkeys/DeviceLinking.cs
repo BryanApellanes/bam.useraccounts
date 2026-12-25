@@ -277,8 +277,12 @@ public sealed class DeviceLinking : IDeviceLinking
             record.RegistrationCeremonyId = options.CeremonyId;
             if (!_links.Update(record))
             {
-                // Another instance moved the link on (ended it, or claimed it again): finish will settle it.
-                Log.Warn("Device link {0}: recording the claim's registration ceremony was refused", record.LinkId);
+                // The store refuses only a link that is gone or ended elsewhere (finished, denied, expired).  Finish
+                // could never complete this ceremony, so hand out no options: the device would make a passkey for
+                // nothing (bam.useraccounts#80).  The begun ceremony is never completed and expires.
+                DeviceLinkRefusal ended = Settle(_links.Find(record.LinkId));
+                Log.Warn("Device link {0}: claim refused, recording its registration ceremony was refused ({1})", record.LinkId, ended.ToString());
+                return new DeviceLinkClaim { Refusal = ended is DeviceLinkRefusal.None or DeviceLinkRefusal.Pending ? DeviceLinkRefusal.Used : ended, Interval = _options.PollInterval };
             }
             return new DeviceLinkClaim { Refusal = DeviceLinkRefusal.None, Options = options, Interval = _options.PollInterval };
         }
