@@ -297,6 +297,41 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void LookUpOnlyCeremonyIdsOfTheShapeItIssues()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("completes with malformed ceremony ids, then with an issued one (bam.useraccounts#175)", (pinned, reg) =>
+        {
+            CountingChallengeRepository challenges = new CountingChallengeRepository();
+            PinnedPasskeySignIn signIn = new PinnedPasskeySignIn(Options(), Pin(pinned), challenges, new InMemoryPasskeyCounterStore(), new DetachedSignatureVerifier());
+            PasskeyRequestOptions begun = signIn.Begin();
+            byte[] challenge = Decode(begun.Challenge);
+            string issuedId = begun.CeremonyId!;
+            Dictionary<string, PasskeyVerificationFailure?> malformed = new Dictionary<string, PasskeyVerificationFailure?>(StringComparer.Ordinal);
+            foreach (string id in new[] { "not-issued", issuedId + "A", issuedId[..21], issuedId[..21] + "=", issuedId[..21] + "+", issuedId[..21] + ":", new string(' ', 22) })
+            {
+                malformed[id] = signIn.Complete(pinned.Assert(challenge, ceremonyId: id)).Failure;
+            }
+
+            int takesAfterMalformed = challenges.Takes.Count;
+            pinned.SignCount = 1;
+            PasskeySignInResult issued = signIn.Complete(pinned.Assert(challenge, ceremonyId: begun.CeremonyId));
+            return new ShapeOutcome(malformed, takesAfterMalformed, challenges.Takes.ToArray(), issuedId, issued.Success, issued.Message);
+        })
+        .TheTest
+        .ShouldPass<ShapeOutcome>((because, outcome) =>
+        {
+            List<string> accepted = outcome.Malformed.Where(pair => pair.Value != PasskeyVerificationFailure.NoPendingChallenge).Select(pair => pair.Key).ToList();
+            because.ItsTrue($"each malformed id is refused as naming no pending sign-in (otherwise: {string.Join(", ", accepted)})", accepted.Count == 0);
+            because.ItsTrue($"and none of them reached the challenge store ({outcome.TakesAfterMalformed} takes)", outcome.TakesAfterMalformed == 0);
+            because.ItsTrue($"an issued id is looked up once, under its prefix ({string.Join(", ", outcome.Takes)})", outcome.Takes.Length == 1 && outcome.Takes[0] == "pinned-assertion:" + outcome.CeremonyId);
+            because.ItsTrue("and signs in", outcome.Signed, outcome.Message);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseAPinnedCredentialThatDoesNotFit()
     {
         After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: Origin, rpId: RpId)))
@@ -326,6 +361,25 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
         })
         .SoBeHappy()
         .UnlessItFailed();
+    }
+
+    /// <summary>
+    /// An in-memory challenge store that records every handle asked for, so a test can show a malformed id never
+    /// reaches it.
+    /// </summary>
+    private sealed class CountingChallengeRepository : IConfirmationChallengeRepository
+    {
+        private readonly InMemoryConfirmationChallengeRepository _inner = new InMemoryConfirmationChallengeRepository();
+
+        public List<string> Takes { get; } = new List<string>();
+
+        public void Save(ConfirmationChallenge challenge) => _inner.Save(challenge);
+
+        public ConfirmationChallenge? Take(string personHandle)
+        {
+            Takes.Add(personHandle);
+            return _inner.Take(personHandle);
+        }
     }
 
     private static PasskeyOptions Options()
@@ -372,6 +426,8 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
             return true;
         }
     }
+
+    private sealed record ShapeOutcome(Dictionary<string, PasskeyVerificationFailure?> Malformed, int TakesAfterMalformed, string[] Takes, string CeremonyId, bool Signed, string? Message);
 
     private sealed record AcceptOutcome(bool Signed, string? Message, string? Handle, string? Fingerprint, string[] Allowed, string RpId,
         PasskeyVerificationFailure OtherCredential, PasskeyVerificationFailure ForgedKey, PasskeyVerificationFailure WrongRpId, bool Once, PasskeyVerificationFailure Replayed, PasskeyVerificationFailure NoCeremony);

@@ -70,7 +70,7 @@ public sealed class PinnedPasskeySignIn
     public PasskeyRequestOptions Begin()
     {
         byte[] challenge = RandomNumberGenerator.GetBytes(32);
-        string ceremonyId = Base64UrlEncoder.Default.Encode(RandomNumberGenerator.GetBytes(16));
+        string ceremonyId = PasskeyCeremonyId.New();
         _challenges.Save(new ConfirmationChallenge { PersonHandle = ChallengePrefix + ceremonyId, ChallengeBytes = challenge, ExpiresUtc = Now.Add(_options.ChallengeLifetime) });
         return new PasskeyRequestOptions
         {
@@ -90,9 +90,9 @@ public sealed class PinnedPasskeySignIn
     /// <param name="response">The browser's assertion response, carrying the ceremony id from <see cref="Begin"/>.</param>
     public PasskeySignInResult Complete(PasskeyAssertionResponse? response)
     {
-        if (response is null || string.IsNullOrEmpty(response.CeremonyId) || string.IsNullOrEmpty(response.Id))
+        if (response is null || !PasskeyCeremonyId.IsWellFormed(response.CeremonyId) || string.IsNullOrEmpty(response.Id))
         {
-            return Failed(response?.Id, PasskeyVerificationFailure.NoPendingChallenge, "the assertion names no ceremony or credential.");
+            return Failed(response?.Id, PasskeyVerificationFailure.NoPendingChallenge, "the assertion names no issued ceremony or no credential.");
         }
 
         ConfirmationChallenge? challenge = _challenges.Take(ChallengePrefix + response.CeremonyId);

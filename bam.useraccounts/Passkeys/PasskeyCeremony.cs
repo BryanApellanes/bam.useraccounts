@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using Bam.Encryption.Cose;
@@ -48,7 +49,6 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     private const string AdditionalUserHandlePrefix = "passkey-additional-user-handle:";
     private const string AssertionPrefix = "passkey-assertion:";
     private const string AssertionHandlePrefix = "passkey-assertion-handle:";
-    private const int CeremonyIdLength = 22;
 
     // The first byte of an assertion's handle binding row.  A marker byte instead of an empty
     // row for the discoverable case, so no backend that stores an empty value as null can turn
@@ -139,7 +139,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     public PasskeyRequestOptions BeginAssertion(string? personHandle)
     {
         byte[] challenge = RandomBytes(32);
-        string ceremonyId = Base64UrlEncoder.Default.Encode(RandomBytes(16));
+        string ceremonyId = PasskeyCeremonyId.New();
         DateTime expiresUtc = Now.Add(_options.ChallengeLifetime);
         _challenges.Save(new ConfirmationChallenge { PersonHandle = AssertionPrefix + ceremonyId, ChallengeBytes = challenge, ExpiresUtc = expiresUtc });
         // The handle binding row is always written (WebAuthn 7.2 step 6): a marker byte, then the
@@ -242,7 +242,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
             ? Base64UrlEncoder.Default.Decode(existing[0].UserHandle)
             : RandomBytes(32);
         byte[] challenge = RandomBytes(32);
-        string ceremonyId = Base64UrlEncoder.Default.Encode(RandomBytes(16));
+        string ceremonyId = PasskeyCeremonyId.New();
         DateTime expiresUtc = Now.Add(_options.ChallengeLifetime);
         // Sign-up and additional registration keep separate rows, and every ceremony its own: the key
         // carries the ceremony id and the handle, so no begin (anonymous or not) for a handle replaces the
@@ -269,11 +269,8 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         };
     }
 
-    // The shape every begin issues: 16 random bytes, base64url, 22 characters.
-    private static bool IsCeremonyId(string? ceremonyId)
-    {
-        return ceremonyId is { Length: CeremonyIdLength } && ceremonyId.All(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_');
-    }
+    // The shape every begin issues: 16 random bytes, base64url, 22 characters (PasskeyCeremonyId).
+    private static bool IsCeremonyId([NotNullWhen(true)] string? ceremonyId) => PasskeyCeremonyId.IsWellFormed(ceremonyId);
 
     // The ceremony id comes first so the handle (the variable-length part) can't run into it: two different
     // (ceremony id, handle) pairs never make the same key, since completion accepts only a fixed-length base64url id
