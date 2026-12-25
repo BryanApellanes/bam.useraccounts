@@ -81,8 +81,8 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
     {
         When.A<string>("maps registered clients with and without offline_access (bam.useraccounts#160)", () => "dyn", (_) =>
         {
-            OidcClientRecord offline = new DynamicClientRecord { ClientId = "dyn_a", AllowedScopes = "openid offline_access mcp:read", RedirectUris = "http://127.0.0.1/cb" }.ToClient();
-            OidcClientRecord plain = new DynamicClientRecord { ClientId = "dyn_b", AllowedScopes = "openid mcp:read", RedirectUris = "http://127.0.0.1/cb" }.ToClient();
+            OidcClientRecord offline = new DynamicClientRecord { ClientId = "dyn_a", AllowedScopes = "openid offline_access mcp:read", RedirectUris = "http://127.0.0.1/cb" }.ToClient(offlineAccessAllowed: true);
+            OidcClientRecord plain = new DynamicClientRecord { ClientId = "dyn_b", AllowedScopes = "openid mcp:read", RedirectUris = "http://127.0.0.1/cb" }.ToClient(offlineAccessAllowed: true);
             return new RegisteredOfflineOutcome(offline.AllowOfflineAccess, plain.AllowOfflineAccess);
         })
         .TheTest

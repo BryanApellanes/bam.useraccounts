@@ -54,7 +54,7 @@ public class DynamicClientRecord : KeyedAuditRepoData
     /// (<see cref="OidcIssuerOptions.RegistrationOfflineAccess"/>); false keeps <see cref="OidcClientRecord.AllowOfflineAccess"/>
     /// off whatever the client registered.</param>
     /// <returns>The client.</returns>
-    public OidcClientRecord ToClient(bool offlineAccessAllowed = true)
+    public OidcClientRecord ToClient(bool offlineAccessAllowed)
     {
         return new OidcClientRecord
         {

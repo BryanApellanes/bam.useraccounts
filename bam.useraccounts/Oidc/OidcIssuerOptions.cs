@@ -64,7 +64,8 @@ public sealed record OidcIssuerOptions
     /// <summary>
     /// Whether a client that registers itself may hold refresh tokens (bam.useraccounts#170).  True, the default, lets a
     /// registration that asks for <c>offline_access</c> with the <c>refresh_token</c> grant keep both, so an MCP client
-    /// stays connected; the refresh-token store limits (bam.useraccounts#159) bound what one client can hold.  False
+    /// stays connected; the refresh-token store limits (bam.useraccounts#159) bound one family, one person's use of a
+    /// client, and the whole store.  False
     /// strips <c>offline_access</c> and the <c>refresh_token</c> grant from every new registration, and clients that
     /// registered earlier lose <see cref="OidcClientRecord.AllowOfflineAccess"/> at their next lookup, so their refresh
     /// tokens end at their next use.  Configured clients aren't affected.
