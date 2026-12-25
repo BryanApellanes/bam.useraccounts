@@ -62,6 +62,16 @@ public sealed record OidcIssuerOptions
     public bool RegistrationEnabled => RegistrationResources is { Count: > 0 };
 
     /// <summary>
+    /// Whether a client that registers itself may hold refresh tokens (bam.useraccounts#170).  True, the default, lets a
+    /// registration that asks for <c>offline_access</c> with the <c>refresh_token</c> grant keep both, so an MCP client
+    /// stays connected; the refresh-token store limits (bam.useraccounts#159) bound what one client can hold.  False
+    /// strips <c>offline_access</c> and the <c>refresh_token</c> grant from every new registration, and clients that
+    /// registered earlier lose <see cref="OidcClientRecord.AllowOfflineAccess"/> at their next lookup, so their refresh
+    /// tokens end at their next use.  Configured clients aren't affected.
+    /// </summary>
+    public bool RegistrationOfflineAccess { get; init; } = true;
+
+    /// <summary>
     /// How long a registered client lasts without getting a code or a token before it's deleted (design: 30 days),
     /// from 1 to 365 days.
     /// </summary>

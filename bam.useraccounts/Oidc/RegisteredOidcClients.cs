@@ -40,7 +40,7 @@ public sealed class RegisteredOidcClients : IOidcClientStore
             return configured;
         }
         DynamicClientRecord? registered = _dynamic.Find(clientId);
-        return registered is null || Expired(registered) ? null : registered.ToClient();
+        return registered is null || Expired(registered) ? null : registered.ToClient(_options.RegistrationOfflineAccess);
     }
 
     /// <summary>

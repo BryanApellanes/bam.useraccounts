@@ -50,8 +50,11 @@ public class DynamicClientRecord : KeyedAuditRepoData
     }
 
     /// <summary>The client as the provider sees it: public, dynamic, never verified.</summary>
+    /// <param name="offlineAccessAllowed">Whether the operator lets registered clients hold refresh tokens
+    /// (<see cref="OidcIssuerOptions.RegistrationOfflineAccess"/>); false keeps <see cref="OidcClientRecord.AllowOfflineAccess"/>
+    /// off whatever the client registered.</param>
     /// <returns>The client.</returns>
-    public OidcClientRecord ToClient()
+    public OidcClientRecord ToClient(bool offlineAccessAllowed = true)
     {
         return new OidcClientRecord
         {
@@ -64,7 +67,7 @@ public class DynamicClientRecord : KeyedAuditRepoData
             Blocked = Blocked,
             AllowedScopes = Split(AllowedScopes),
             // ClientRegistrationPolicy keeps offline_access only with the refresh_token grant (bam.useraccounts#160).
-            AllowOfflineAccess = Split(AllowedScopes).Contains(OidcScopes.OfflineAccess, StringComparer.Ordinal),
+            AllowOfflineAccess = offlineAccessAllowed && Split(AllowedScopes).Contains(OidcScopes.OfflineAccess, StringComparer.Ordinal),
             AllowedResources = Split(AllowedResources),
             CreatedUtc = CreatedUtc,
             LastUsedUtc = LastUsedUtc

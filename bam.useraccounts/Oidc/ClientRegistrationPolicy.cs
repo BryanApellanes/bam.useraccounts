@@ -177,6 +177,17 @@ public sealed class ClientRegistrationPolicy
                 return RegistrationCheck.Refuse(InvalidClientMetadata, "scope lists a scope this provider doesn't offer to registered clients.");
             }
         }
+        if (!_options.RegistrationOfflineAccess)
+        {
+            // The operator keeps refresh tokens from registered clients (bam.useraccounts#170): drop both halves, so the
+            // registration response says what the client really gets.
+            scopes.Remove(OidcScopes.OfflineAccess);
+            grantTypes = grantTypes.Where(grant => grant != "refresh_token").ToList();
+            if (scopes.Count == 0)
+            {
+                return RegistrationCheck.Refuse(InvalidClientMetadata, "offline_access isn't offered to registered clients here; ask for another scope too.");
+            }
+        }
         if (!grantTypes.Contains("refresh_token", StringComparer.Ordinal))
         {
             scopes.Remove(OidcScopes.OfflineAccess);
