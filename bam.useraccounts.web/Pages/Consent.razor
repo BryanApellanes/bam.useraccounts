@@ -19,12 +19,24 @@
     {
         <div class="account-consent" data-account-consent>
             <p class="account-consent-client">
-                @string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentIntro, _request.Client.Name)
+                @string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentIntro, _request.Client.HasVisibleName ? _request.Client.Name : Site.Strings.ConsentUnnamed)
                 @if (!_request.Client.ShownAsVerified)
                 {
                     <span class="badge text-bg-warning account-consent-unverified" data-account-consent-unverified>@Site.Strings.ConsentUnverified</span>
                 }
             </p>
+            @if (_request.ReturnsToThisComputer)
+            {
+                <p class="account-consent-return small" data-account-consent-return>@Site.Strings.ConsentReturnsToThisComputer</p>
+            }
+            else if (_request.ReturnHost is not null)
+            {
+                <p class="account-consent-return small" data-account-consent-return>@string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentReturnsTo, _request.ReturnHost)</p>
+            }
+            else if (_request.ReturnUnclear)
+            {
+                <p class="account-consent-return small" data-account-consent-return>@Site.Strings.ConsentReturnsToUnclear</p>
+            }
             <p class="mb-1">@Site.Strings.ConsentResourceLabel</p>
             <p class="account-consent-resource"><strong>@_request.Resource.Name</strong> <span class="text-muted small">@_request.Resource.Resource</span></p>
             <p class="mb-1">@Site.Strings.ConsentScopesLabel</p>

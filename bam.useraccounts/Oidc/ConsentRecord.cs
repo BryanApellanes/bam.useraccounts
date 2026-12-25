@@ -28,6 +28,20 @@ public class ConsentRecord : KeyedAuditRepoData
     /// <summary>When the person last approved.</summary>
     public DateTime GrantedUtc { get; set; }
 
+    /// <summary>
+    /// For a self-registered client, the return targets the person was shown when approving (<see cref="AuthorizationRequest.ReturnTarget"/>),
+    /// space-separated and sorted; empty for a configured client (bam.useraccounts#166 review).
+    /// </summary>
+    public string ReturnTargets { get; set; } = string.Empty;
+
+    /// <summary>Whether the person approved <paramref name="returnTarget"/>.</summary>
+    /// <param name="returnTarget">The request's return target.</param>
+    /// <returns>True when they were shown it before.</returns>
+    public bool CoversReturnTarget(string returnTarget)
+    {
+        return (ReturnTargets ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(returnTarget, StringComparer.Ordinal);
+    }
+
     /// <summary>The approved scopes as a set.</summary>
     /// <returns>The scopes.</returns>
     public HashSet<string> ScopeSet()
@@ -48,7 +62,17 @@ public class ConsentRecord : KeyedAuditRepoData
     /// <returns>The copy.</returns>
     public ConsentRecord Copy()
     {
-        return new ConsentRecord { Handle = Handle, ClientId = ClientId, Resource = Resource, Scopes = Scopes, GrantedUtc = GrantedUtc };
+        return new ConsentRecord { Handle = Handle, ClientId = ClientId, Resource = Resource, Scopes = Scopes, GrantedUtc = GrantedUtc, ReturnTargets = ReturnTargets };
+    }
+
+    /// <summary>Joins stored return targets with a new one, the way they're stored: distinct, sorted, space-separated.</summary>
+    /// <param name="stored">The stored forms.</param>
+    /// <param name="added">The target just approved, or null.</param>
+    /// <returns>The stored form.</returns>
+    public static string JoinTargets(IEnumerable<string?> stored, string? added)
+    {
+        IEnumerable<string> before = stored.SelectMany(each => (each ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return Join(string.IsNullOrEmpty(added) ? before : before.Append(added));
     }
 
     /// <summary>Joins scopes the way they're stored: distinct, sorted, space-separated.</summary>
@@ -70,8 +94,9 @@ public interface IConsentStore
     /// Records that the person approved <paramref name="scopes"/> for this client and resource,
     /// adding them to any scopes approved before.
     /// </summary>
+    /// <param name="returnTarget">For a self-registered client, the return target the person was shown (<see cref="AuthorizationRequest.ReturnTarget"/>), added to any approved before.</param>
     /// <returns>The stored record.</returns>
-    ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc);
+    ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc, string? returnTarget = null);
 
     /// <summary>Removes the person's consent for this client and resource.</summary>
     /// <returns>Whether there was one.</returns>
@@ -102,6 +127,14 @@ public sealed class StoredConsentDecision : IConsentDecision
     {
         ArgumentNullException.ThrowIfNull(request);
         ConsentRecord? record = _store.Find(handle, request.Client.ClientId, request.Resource.Resource);
-        return Task.FromResult(record is not null && record.Covers(request.Scopes) ? ConsentAnswer.Approved : ConsentAnswer.Ask);
+        bool covered = record is not null && record.Covers(request.Scopes);
+        if (covered && request.Client.Origin == OidcClientOrigin.Dynamic)
+        {
+            // The person approved where they were shown they'd be sent back; a new place means asking again (bam.useraccounts#166 review).
+            // A redirect that can't be read has no target, so it's asked every time; registration refuses such redirects, so a stored
+            // client only has one if its record predates that check.
+            covered = request.ReturnTarget is string target && record!.CoversReturnTarget(target);
+        }
+        return Task.FromResult(covered ? ConsentAnswer.Approved : ConsentAnswer.Ask);
     }
 }

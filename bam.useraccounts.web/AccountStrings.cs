@@ -26,6 +26,18 @@ public sealed class AccountStrings
     /// <summary>The label on a client nobody has verified, such as one that registered itself (design A11).</summary>
     public string ConsentUnverified { get; set; } = "Not verified by Three Headz";
 
+    /// <summary>Where a self-registered client sends the person back; {0} is the host (bam.useraccounts#165).</summary>
+    public string ConsentReturnsTo { get; set; } = "Sends you back to {0}";
+
+    /// <summary>A self-registered client with a loopback redirect (bam.useraccounts#165).</summary>
+    public string ConsentReturnsToThisComputer { get; set; } = "Sends you back to this computer";
+
+    /// <summary>A self-registered client whose redirect couldn't be read (bam.useraccounts#166 review).</summary>
+    public string ConsentReturnsToUnclear { get; set; } = "Sends you back to an address it didn't state clearly";
+
+    /// <summary>Shown in place of a client name with no visible character (bam.useraccounts#165).</summary>
+    public string ConsentUnnamed { get; set; } = "Unnamed app";
+
     /// <summary>Introduces the resource the client wants.</summary>
     public string ConsentResourceLabel { get; set; } = "It wants access to:";
 

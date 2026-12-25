@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Bam.UserAccounts.Oidc;
 
 /// <summary>Where a client came from: the level's configuration, or dynamic registration (bam.useraccounts#113).</summary>
@@ -72,6 +74,18 @@ public sealed record OidcClientRecord
     /// flag says, so a registrar or admin action that sets the flag can't take the label away (bam.useraccounts#133 review).
     /// </summary>
     public bool ShownAsVerified => Verified && Origin == OidcClientOrigin.Static;
+
+    /// <summary>
+    /// Whether <see cref="Name"/> has a character a person can see.  Some characters pass the registration's plain-text check
+    /// but render as nothing, such as U+3164 (Hangul filler) or U+2800 (blank Braille); the consent page shows such a client
+    /// as unnamed rather than as a blank (bam.useraccounts#165).
+    /// </summary>
+    public bool HasVisibleName => Name is not null && Name.EnumerateRunes().Any(rune => !Rune.IsWhiteSpace(rune) && !BlankLooking.Contains(rune.Value)
+        && Rune.GetUnicodeCategory(rune) is not (System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.Control
+            or System.Globalization.UnicodeCategory.NonSpacingMark or System.Globalization.UnicodeCategory.EnclosingMark));
+
+    // Letters and symbols by category that draw nothing.
+    private static readonly HashSet<int> BlankLooking = new HashSet<int> { 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0 };
 
     /// <summary>
     /// Whether <paramref name="redirectUri"/> is one of <see cref="RedirectUris"/>, compared ordinally.  A loopback
