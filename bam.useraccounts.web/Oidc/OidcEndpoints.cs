@@ -35,6 +35,12 @@ public static class OidcEndpoints
         routes.MapPost(OidcRoutes.Revoke, OidcTokenEndpoints.RevokeAsync).WithMetadata(new AnonymousAccessAttribute());
         OidcConnectedAppsEndpoints.Map(routes);
         routes.MapMethods(OidcRoutes.UserInfo, new[] { Microsoft.AspNetCore.Http.HttpMethods.Get, Microsoft.AspNetCore.Http.HttpMethods.Post }, OidcTokenEndpoints.UserInfoAsync).WithMetadata(new AnonymousAccessAttribute());
+        // Client registration (bam.useraccounts#113) exists only when the owner has opened it for a resource.
+        if (routes.ServiceProvider.GetRequiredService<OidcIssuerOptions>().RegistrationEnabled)
+        {
+            routes.MapPost(OidcRoutes.Register, OidcRegistrationEndpoint.RegisterAsync).WithMetadata(new AnonymousAccessAttribute());
+            routes.MapMethods(OidcRoutes.Register, new[] { Microsoft.AspNetCore.Http.HttpMethods.Options }, OidcRegistrationEndpoint.Preflight).WithMetadata(new AnonymousAccessAttribute());
+        }
         return routes;
     }
 
@@ -64,7 +70,7 @@ public static class OidcEndpoints
 
     // GET /oauth/authorize (bam.useraccounts#110): validate, make sure the person is signed in
     // with a passkey, ask the consent decision, then send a single-use code back to the client.
-    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options, FreshSignInTickets fresh, ConsentGivenTickets consentGiven, TimeProvider clock, OidcRequestLimits limits)
+    private static async Task<IResult> AuthorizeAsync(HttpContext context, AuthorizationRequestValidator validator, AuthorizationCodes codes, IConsentDecision consent, AccountSession session, OidcIssuerOptions options, FreshSignInTickets fresh, ConsentGivenTickets consentGiven, TimeProvider clock, OidcRequestLimits limits, RegisteredOidcClients registered)
     {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -102,7 +108,7 @@ public static class OidcEndpoints
         {
             if (request.PromptNone)
             {
-                return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.LoginRequired), ("error_description", "The person is not signed in."));
+                return Fail(request, options, AuthorizationErrors.LoginRequired, "The person is not signed in.");
             }
             // Sign in with a passkey, then come back to this same request.  When the client asked
             // for a fresh sign-in, the ticket lets that sign-in count when the person returns.
@@ -113,7 +119,7 @@ public static class OidcEndpoints
         {
             if (request.PromptNone)
             {
-                return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.LoginRequired), ("error_description", "The person's sign-in is older than max_age."));
+                return Fail(request, options, AuthorizationErrors.LoginRequired, "The person's sign-in is older than max_age.");
             }
             return SignInAgain(context, query, fresh, ticket: true);
         }
@@ -124,7 +130,7 @@ public static class OidcEndpoints
         {
             if (request.PromptNone)
             {
-                return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.ConsentRequired), ("error_description", "The person has not approved this client yet."));
+                return Fail(request, options, AuthorizationErrors.ConsentRequired, "The person has not approved this client yet.");
             }
             // Ask on the consent page (bam.sites#193), carrying the query, fresh_signin included, so
             // approving comes straight back here.  A stale consent ticket is left behind.
@@ -134,7 +140,7 @@ public static class OidcEndpoints
         {
             // Redeemed codes are remembered to catch reuse, so a person looping authorize and token is bounded here (bam.useraccounts#129 review).
             Log.Warn("OpenID authorization for {0} refused: over the per-person code limit", handle!);
-            return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.TemporarilyUnavailable), ("error_description", "Too many sign-ins for this person; wait a minute."));
+            return Fail(request, options, AuthorizationErrors.TemporarilyUnavailable, "Too many sign-ins for this person; wait a minute.");
         }
         string? code = await codes.IssueAsync(new AuthorizationCodeContext
         {
@@ -152,9 +158,32 @@ public static class OidcEndpoints
         if (code is null)
         {
             Log.Warn("OpenID authorization for {0} refused: the person already holds {1} unredeemed codes", handle!, options.MaxLiveCodesPerPerson);
-            return Back(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.TemporarilyUnavailable), ("error_description", "Too many sign-ins are in progress for this person; finish or wait a minute."));
+            return Fail(request, options, AuthorizationErrors.TemporarilyUnavailable, "Too many sign-ins are in progress for this person; finish or wait a minute.");
         }
+        MarkUsed(registered, request.Client.ClientId);
         return Back(request.RedirectUri, options, request.State, ("code", code));
+    }
+
+    /// <summary>
+    /// Records that a client got a code or a token, so a registered client doesn't expire while it's in use
+    /// (bam.useraccounts#113).  A store failure is logged and never fails the request that used the client.
+    /// </summary>
+    /// <param name="registered">The client lookup.</param>
+    /// <param name="clientId">The client's id.</param>
+    internal static void MarkUsed(RegisteredOidcClients registered, string? clientId)
+    {
+        if (string.IsNullOrEmpty(clientId))
+        {
+            return;
+        }
+        try
+        {
+            registered.MarkUsed(clientId);
+        }
+        catch (Exception e)
+        {
+            Log.Warn("OpenID client {0} couldn't be marked used: {1}", clientId, e.GetType().Name);
+        }
     }
 
     // Sends the person to the passkey sign-in page with this request as the way back, carrying a
@@ -168,6 +197,18 @@ public static class OidcEndpoints
             back += (back.Contains('?') ? "&" : "?") + FreshSignInTickets.Parameter + "=" + Uri.EscapeDataString(fresh.Issue(query));
         }
         return Results.Redirect(AccountRoutes.WithReturnUrl(AccountRoutes.SignIn, back));
+    }
+
+    // Answers an authorize error after the request was validated.  A client that registered itself has a redirect URI
+    // nobody vouches for, so its errors are shown here rather than redirected (RFC 9700 section 4.11.2, the #164 reviews);
+    // everyone else's go back with state and iss.
+    private static IResult Fail(AuthorizationRequest request, OidcIssuerOptions options, string error, string description)
+    {
+        if (request.Client.Origin == OidcClientOrigin.Dynamic)
+        {
+            return Results.Content($"{error}: {description}", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
+        }
+        return Back(request.RedirectUri, options, request.State, ("error", error), ("error_description", description));
     }
 
     // Redirects to the client's (already trusted) redirect URI with the response parameters,

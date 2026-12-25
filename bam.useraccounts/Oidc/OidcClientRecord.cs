@@ -29,7 +29,10 @@ public sealed record OidcClientRecord
     /// <summary>The name shown on the consent screen.</summary>
     public required string Name { get; init; }
 
-    /// <summary>The redirect URIs, each matched exactly (no wildcards, no prefix matching).</summary>
+    /// <summary>
+    /// The redirect URIs, each matched exactly (no wildcards, no prefix matching), except that a loopback
+    /// redirect matches on any port (RFC 8252 section 7.3, see <see cref="Allows"/>).
+    /// </summary>
     public required IReadOnlyList<string> RedirectUris { get; init; }
 
     /// <summary><see cref="PublicClient"/> or <see cref="ActorClient"/>.</summary>
@@ -45,18 +48,88 @@ public sealed record OidcClientRecord
     public bool Blocked { get; init; }
 
     /// <summary>
+    /// The resources the client may ask tokens for, or null for any resource the level offers.  Configured
+    /// clients leave it null; a registered client gets the level's <see cref="OidcIssuerOptions.RegistrationResources"/>
+    /// (bam.useraccounts#113, from the #133 review).
+    /// </summary>
+    public IReadOnlyList<string>? AllowedResources { get; init; }
+
+    /// <summary>
+    /// The scopes the client may ask for, or null for any scope its resource offers.  A registered client gets the
+    /// scopes it registered, which <see cref="ClientRegistrationPolicy"/> keeps within its allowed resources.
+    /// </summary>
+    public IReadOnlyList<string>? AllowedScopes { get; init; }
+
+    /// <summary>When a registered client registered; null for a configured client.</summary>
+    public DateTime? CreatedUtc { get; init; }
+
+    /// <summary>When a registered client last got a code or a token; null until it does, or for a configured client.</summary>
+    public DateTime? LastUsedUtc { get; init; }
+
+    /// <summary>
     /// Whether the consent page may show this client without the "not verified" label: only a verified client configured
     /// for the level (design A11).  A self-registered client always carries the label, whatever its <see cref="Verified"/>
     /// flag says, so a registrar or admin action that sets the flag can't take the label away (bam.useraccounts#133 review).
     /// </summary>
     public bool ShownAsVerified => Verified && Origin == OidcClientOrigin.Static;
 
-    /// <summary>Whether <paramref name="redirectUri"/> is one of <see cref="RedirectUris"/>, compared ordinally.</summary>
+    /// <summary>
+    /// Whether <paramref name="redirectUri"/> is one of <see cref="RedirectUris"/>, compared ordinally.  A loopback
+    /// redirect (<c>http://127.0.0.1</c> or <c>http://[::1]</c>) matches on everything but the port, since a native or
+    /// MCP client picks a free port each run (RFC 8252 section 7.3, bam.useraccounts#125 review).
+    /// </summary>
     /// <param name="redirectUri">The redirect URI from the request.</param>
-    /// <returns>True for an exact match.</returns>
+    /// <returns>True for a match.</returns>
     public bool Allows(string redirectUri)
     {
-        return RedirectUris.Any(registered => string.Equals(registered, redirectUri, StringComparison.Ordinal));
+        if (redirectUri is null)
+        {
+            return false;
+        }
+        string? requested = WithoutLoopbackPort(redirectUri);
+        return RedirectUris.Any(registered => string.Equals(registered, redirectUri, StringComparison.Ordinal)
+            || (requested is not null && string.Equals(WithoutLoopbackPort(registered), requested, StringComparison.Ordinal)));
+    }
+
+    /// <summary>Whether the client may ask for <paramref name="resource"/>.</summary>
+    /// <param name="resource">The resource indicator.</param>
+    /// <returns>True when it's allowed.</returns>
+    public bool MayUseResource(string resource)
+    {
+        return AllowedResources is null || AllowedResources.Contains(resource, StringComparer.Ordinal);
+    }
+
+    /// <summary>Whether the client may ask for <paramref name="scope"/>.</summary>
+    /// <param name="scope">The scope.</param>
+    /// <returns>True when it's allowed.</returns>
+    public bool MayAskFor(string scope)
+    {
+        return AllowedScopes is null || AllowedScopes.Contains(scope, StringComparer.Ordinal);
+    }
+
+    // A loopback redirect with its port taken out, compared as text: "http://127.0.0.1" + path and query; null when the
+    // URI isn't a loopback redirect with an explicit port, so every other redirect is compared exactly.
+    private static string? WithoutLoopbackPort(string uri)
+    {
+        foreach (string host in new[] { "http://127.0.0.1:", "http://[::1]:" })
+        {
+            if (!uri.StartsWith(host, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            int digits = 0;
+            while (host.Length + digits < uri.Length && char.IsAsciiDigit(uri[host.Length + digits]))
+            {
+                digits++;
+            }
+            if (digits == 0 || digits > 5 || int.Parse(uri.AsSpan(host.Length, digits), System.Globalization.CultureInfo.InvariantCulture) is < 1 or > 65535)
+            {
+                return null;
+            }
+            string rest = uri.Substring(host.Length + digits);
+            return rest.Length == 0 || rest[0] == '/' || rest[0] == '?' ? host.TrimEnd(':') + rest : null;
+        }
+        return null;
     }
 
     /// <summary>
@@ -94,7 +167,10 @@ public sealed record OidcClientRecord
     }
 }
 
-/// <summary>Finds the provider's clients.  bam.useraccounts#113 adds the dynamic-registration operations.</summary>
+/// <summary>
+/// Finds the provider's clients.  Registered clients are kept by <see cref="IDynamicClientStore"/>, and
+/// <see cref="RegisteredOidcClients"/> finds both kinds (bam.useraccounts#113).
+/// </summary>
 public interface IOidcClientStore
 {
     /// <summary>The client with this id, or null.</summary>

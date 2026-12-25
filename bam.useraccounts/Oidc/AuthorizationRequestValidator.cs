@@ -69,44 +69,44 @@ public sealed class AuthorizationRequestValidator
         {
             if (query.TryGetValue(name, out IReadOnlyList<string>? values) && (values.Count > 1 || values.Any(value => value.Length > MaxParameterLength)))
             {
-                return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, $"{name} is given more than once or is too long.");
+                return Fail(client, redirectUri, state, AuthorizationErrors.InvalidRequest, $"{name} is given more than once or is too long.");
             }
         }
         if (Has(query, "request"))
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.RequestNotSupported, "Request objects are not supported.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.RequestNotSupported, "Request objects are not supported.");
         }
         if (Has(query, "request_uri"))
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.RequestUriNotSupported, "request_uri is not supported.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.RequestUriNotSupported, "request_uri is not supported.");
         }
         if (One(query, "response_type") != "code")
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.UnsupportedResponseType, "Only response_type=code is supported.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.UnsupportedResponseType, "Only response_type=code is supported.");
         }
         string? responseMode = One(query, "response_mode");
         if (responseMode is not null && responseMode != "query")
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "Only response_mode=query is supported.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidRequest, "Only response_mode=query is supported.");
         }
         string? challenge = One(query, "code_challenge");
         if (One(query, "code_challenge_method") != PkceVerifier.S256 || !PkceVerifier.IsChallenge(challenge))
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "A code_challenge with code_challenge_method=S256 is required.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidRequest, "A code_challenge with code_challenge_method=S256 is required.");
         }
         if (Has(query, "tenant"))
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "Organization sign-in is not available yet.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidRequest, "Organization sign-in is not available yet.");
         }
         string? prompt = One(query, "prompt");
         List<string> prompts = prompt is null ? new List<string>() : prompt.Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal).ToList();
         if (prompts.Any(value => value != "none" && value != "login" && value != "consent"))
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "Only the prompt values none, login and consent are supported.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidRequest, "Only the prompt values none, login and consent are supported.");
         }
         if (prompts.Contains("none") && prompts.Count > 1)
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "prompt=none can't be combined with other prompt values.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidRequest, "prompt=none can't be combined with other prompt values.");
         }
         int? maxAge = null;
         if (Has(query, "max_age"))
@@ -114,20 +114,24 @@ public sealed class AuthorizationRequestValidator
             string? maxAgeText = One(query, "max_age");
             if (maxAgeText is null || maxAgeText.Length > 9 || !int.TryParse(maxAgeText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int parsed))
             {
-                return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "max_age must be a whole number of seconds.");
+                return Fail(client, redirectUri, state, AuthorizationErrors.InvalidRequest, "max_age must be a whole number of seconds.");
             }
             maxAge = parsed;
         }
         string? dpopJkt = One(query, "dpop_jkt");
         if (dpopJkt is not null && (dpopJkt.Length != 43 || !dpopJkt.All(PkceVerifier.IsBase64Url)))
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidRequest, "dpop_jkt is not a JWK thumbprint.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidRequest, "dpop_jkt is not a JWK thumbprint.");
         }
         string? resourceIndicator = One(query, "resource");
         ProtectedResourceRecord? resource = string.IsNullOrEmpty(resourceIndicator) ? null : _resources.Find(resourceIndicator);
         if (resource is null)
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidTarget, "resource is missing or not a resource this provider issues tokens for.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidTarget, "resource is missing or not a resource this provider issues tokens for.");
+        }
+        if (!client.MayUseResource(resource.Resource))
+        {
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidTarget, "This client may not ask for tokens for that resource.");
         }
         List<string> scopes = new List<string>();
         foreach (string scope in (One(query, "scope") ?? string.Empty).Split(' '))
@@ -136,15 +140,15 @@ public sealed class AuthorizationRequestValidator
             {
                 continue;
             }
-            if (!OidcScopes.All.Contains(scope) && !resource.Scopes.ContainsKey(scope))
+            if ((!OidcScopes.All.Contains(scope) && !resource.Scopes.ContainsKey(scope)) || !client.MayAskFor(scope))
             {
-                return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidScope, "A requested scope is not offered for this resource.");
+                return Fail(client, redirectUri, state, AuthorizationErrors.InvalidScope, "A requested scope is not offered for this resource.");
             }
             scopes.Add(scope);
         }
         if (scopes.Count == 0)
         {
-            return AuthorizationRequestCheck.Back(redirectUri, state, AuthorizationErrors.InvalidScope, "scope is missing.");
+            return Fail(client, redirectUri, state, AuthorizationErrors.InvalidScope, "scope is missing.");
         }
         return new AuthorizationRequestCheck
         {
@@ -167,6 +171,14 @@ public sealed class AuthorizationRequestValidator
                 MaxAge = maxAge
             }
         };
+    }
+
+    // Stage 2 errors go back to the client, except for a client that registered itself: nobody vouches for its redirect
+    // URI, so the error is shown here rather than sending the person there automatically (RFC 9700 section 4.11.2,
+    // bam.useraccounts#125 review), the way an unregistered redirect URI is handled.
+    private static AuthorizationRequestCheck Fail(OidcClientRecord client, string redirectUri, string? state, string error, string description)
+    {
+        return client.Origin == OidcClientOrigin.Dynamic ? AuthorizationRequestCheck.Show(error, description) : AuthorizationRequestCheck.Back(redirectUri, state, error, description);
     }
 
     private static bool TryOne(IReadOnlyDictionary<string, IReadOnlyList<string>> query, string name, out string? value)
