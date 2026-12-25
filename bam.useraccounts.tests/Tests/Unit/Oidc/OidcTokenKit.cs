@@ -23,6 +23,7 @@ internal sealed class OidcTokenKit
     public const string ActorHandle = "bambot";
     public const string OtherRedirect = "https://test.bamapps.net/samples/other/callback";
 
+    public const string SignedOutRedirect = "https://test.bamapps.net/samples/oidc/signedout";
     public const string ThirdRedirect = "https://test.bamapps.net/samples/third/callback";
 
     public static readonly DateTimeOffset Now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
@@ -35,7 +36,7 @@ internal sealed class OidcTokenKit
             Issuer = Issuer,
             Clients = new[]
             {
-                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, AllowOfflineAccess = true },
+                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, AllowOfflineAccess = true, PostLogoutRedirectUris = new[] { SignedOutRedirect } },
                 new OidcClientRecord { ClientId = "other", Name = "Other", RedirectUris = new[] { OtherRedirect }, AllowOfflineAccess = true },
                 new OidcClientRecord { ClientId = "plain", Name = "Plain", RedirectUris = new[] { OtherRedirect } },
                 new OidcClientRecord { ClientId = "third", Name = "Third", RedirectUris = new[] { ThirdRedirect }, AllowOfflineAccess = true },

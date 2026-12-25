@@ -216,6 +216,7 @@ public class OidcMetadataShould : UnitTestMenuContainer
                 Only(json, "subject_types_supported", "public") && (bool?)json["authorization_response_iss_parameter_supported"] == true);
             because.ItsTrue("openid is a supported scope", json["scopes_supported"]!.Values<string>().Contains("openid"));
             because.ItsTrue($"userinfo is advertised under the issuer ({json["userinfo_endpoint"]})", (string?)json["userinfo_endpoint"] == Issuer + OidcRoutes.UserInfo);
+            because.ItsTrue($"logout is advertised under the issuer ({json["end_session_endpoint"]})", (string?)json["end_session_endpoint"] == Issuer + OidcRoutes.EndSession);
             because.ItsTrue($"revocation is advertised under the issuer ({json["revocation_endpoint"]})", (string?)json["revocation_endpoint"] == Issuer + OidcRoutes.Revoke);
             because.ItsTrue($"revocation names how clients authenticate ({json["revocation_endpoint_auth_methods_supported"]})",
                 json["revocation_endpoint_auth_methods_supported"]!.Values<string>().SequenceEqual(new[] { "none", "private_key_jwt" }));

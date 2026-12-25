@@ -37,6 +37,15 @@ public static class OidcRoutes
     /// <summary>The signed-in person's connected apps: GET lists them, DELETE <c>/{appId}</c> (its client and resource) disconnects one.</summary>
     public const string ConnectedApps = "/account/connected-apps";
 
+    /// <summary>The end-session endpoint (OpenID Connect RP-Initiated Logout 1.0; bam.useraccounts#161), GET or POST.</summary>
+    public const string EndSession = "/oauth/logout";
+
+    /// <summary>The page that asks the person before signing them out, when the request doesn't prove whose sign-in it ends.</summary>
+    public const string Logout = "/account/logout";
+
+    /// <summary>Where the logout page posts the person's answer.</summary>
+    public const string LogoutDecision = "/account/logout/decision";
+
     /// <summary>The RFC 7591 client registration endpoint (bam.useraccounts#113), mapped only when registration is on.</summary>
     public const string Register = "/oauth/register";
 }

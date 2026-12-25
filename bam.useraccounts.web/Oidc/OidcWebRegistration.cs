@@ -71,6 +71,7 @@ public static class OidcWebRegistration
         // The same clock AddPasskeyAccounts registers, whichever is called first (bam.useraccounts#131, #141).
         AccountClock.Register(services, registry);
         services.AddSingleton(provider => new AuthorizationRequestValidator(provider.GetRequiredService<IOidcClientStore>(), provider.GetRequiredService<IProtectedResourceRegistry>()));
+        services.AddSingleton(provider => new EndSessionRequestValidator(provider.GetRequiredService<IOidcClientStore>(), provider.GetRequiredService<OidcSigningKeys>(), options));
         services.AddSingleton(provider => new FreshSignInTickets(provider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new ConsentGivenTickets(provider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new AuthorizationCodes(provider.GetRequiredService<IAuthorizationCodeStore>(), options, provider.GetRequiredService<TimeProvider>()));

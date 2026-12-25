@@ -77,6 +77,33 @@ public sealed class AccountStrings
     /// <summary>Shown instead of the choice when the request can't be honoured.</summary>
     public string ConsentInvalid { get; set; } = "This sign-in request isn't valid, so there's nothing to approve. Go back to the app and try again.";
 
+    /// <summary>Logout page heading (bam.useraccounts#161).</summary>
+    public string LogoutTitle { get; set; } = "Sign out?";
+
+    /// <summary>Logout page lead when an app is named; {0} is its name.</summary>
+    public string LogoutIntro { get; set; } = "{0} is asking to sign you out here.";
+
+    /// <summary>Logout page lead when no app is named.</summary>
+    public string LogoutIntroUnknown { get; set; } = "A link is asking to sign you out here.";
+
+    /// <summary>What signing out means.</summary>
+    public string LogoutExplained { get; set; } = "You'll need your passkey to sign in again, here and in apps that use this account.";
+
+    /// <summary>The sign-out button.</summary>
+    public string LogoutConfirm { get; set; } = "Sign out";
+
+    /// <summary>The link that keeps the person signed in.</summary>
+    public string LogoutStay { get; set; } = "Stay signed in";
+
+    /// <summary>Shown when nobody is signed in; the link after it goes back to the app.</summary>
+    public string LogoutAlreadySignedOut { get; set; } = "You're already signed out.";
+
+    /// <summary>The link back to the app; {0} is its host.</summary>
+    public string LogoutContinue { get; set; } = "Continue to {0}";
+
+    /// <summary>Shown instead of the choice when the request can't be honoured.</summary>
+    public string LogoutInvalid { get; set; } = "This sign-out link isn't valid, so nothing was changed.";
+
     /// <summary>Signed-out page heading.</summary>
     public string SignedOutTitle { get; set; } = "You're signed out";
 

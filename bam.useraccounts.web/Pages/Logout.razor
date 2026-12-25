@@ -1,0 +1,82 @@
+@page "/account/logout"
+@* RP-initiated logout's confirmation (bam.useraccounts#161): /oauth/logout sends people here when the request
+   doesn't prove whose sign-in it ends.  The request is checked here the same way the endpoint checks it, and
+   again when the answer is posted. *@
+@using System.Globalization
+@using Bam.UserAccounts.Oidc
+@using Microsoft.AspNetCore.Http
+@using Microsoft.Extensions.DependencyInjection
+@inject AccountSiteOptions Site
+@inject IServiceProvider Services
+
+<AccountLayout Title="@Site.Strings.LogoutTitle">
+    @if (_check is null)
+    {
+        <p class="account-warning alert alert-warning" data-account-logout-invalid>@Site.Strings.LogoutInvalid</p>
+    }
+    else if (_handle is null)
+    {
+        <p data-account-logout-signedout>@Site.Strings.LogoutAlreadySignedOut</p>
+        @if (_returnHost is not null)
+        {
+            <p class="account-alternate"><a href="@_next" data-enhance-nav="false" data-account-logout-continue>@string.Format(CultureInfo.InvariantCulture, Site.Strings.LogoutContinue, _returnHost)</a></p>
+        }
+    }
+    else
+    {
+        <div class="account-logout" data-account-logout>
+            <p>@(_check.Client is null ? Site.Strings.LogoutIntroUnknown : string.Format(CultureInfo.InvariantCulture, Site.Strings.LogoutIntro, _check.Client.HasVisibleName ? _check.Client.Name : Site.Strings.ConsentUnnamed))</p>
+            <p class="small">@Site.Strings.LogoutExplained</p>
+            <p class="text-muted small">@string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentSignedInAs, _handle)</p>
+            <div class="account-consent-actions">
+                <button type="button" class="btn btn-primary account-button" data-account-action="logoutconfirm" data-account-query="@_query">@Site.Strings.LogoutConfirm</button>
+                <a class="btn btn-outline-secondary account-button" href="@AccountRoutes.Prefix" data-enhance-nav="false" data-account-logout-stay>@Site.Strings.LogoutStay</a>
+            </div>
+        </div>
+    }
+</AccountLayout>
+
+@code {
+    private EndSessionCheck? _check;
+    private string _query = string.Empty;
+    private string? _handle;
+    private string? _next;
+    private string? _returnHost;
+
+    /// <summary>The current request, supplied by static server rendering.</summary>
+    [CascadingParameter]
+    public HttpContext? HttpContext { get; set; }
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        EndSessionRequestValidator? validator = Services.GetService<EndSessionRequestValidator>();
+        if (HttpContext is null || validator is null)
+        {
+            // A host without the OpenID provider has no logout requests to answer.
+            return;
+        }
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        HttpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
+        // A framed sign-out button is a clickjacking target, as the consent page's buttons are.
+        HttpContext.Response.Headers.XFrameOptions = "DENY";
+        HttpContext.Response.Headers.ContentSecurityPolicy = "frame-ancestors 'none'";
+        _query = HttpContext.Request.QueryString.Value ?? string.Empty;
+        if (_query.Length > Bam.UserAccounts.Web.Oidc.OidcLogoutEndpoints.MaxQueryLength)
+        {
+            return;
+        }
+        EndSessionCheck check = await validator.ValidateAsync(Bam.UserAccounts.Web.Oidc.OidcLogoutEndpoints.Parse(_query));
+        if (check.Kind != EndSessionCheckKind.Valid)
+        {
+            return;
+        }
+        _check = check;
+        _handle = HttpContext.User.Identity?.IsAuthenticated == true ? AccountPrincipal.Handle(HttpContext.User) : null;
+        if (check.RedirectUri is not null && Uri.TryCreate(check.RedirectUri, UriKind.Absolute, out Uri? back))
+        {
+            _next = check.NextUrl(Site.SignedOutUrl);
+            _returnHost = back.IdnHost;
+        }
+    }
+}
