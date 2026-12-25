@@ -88,7 +88,7 @@ public static class OidcConsentEndpoint
             string denied = OidcEndpoints.BackUrl(request.RedirectUri, options, request.State, ("error", AuthorizationErrors.AccessDenied), ("error_description", "The person did not approve this client."));
             return AccountEndpoints.Json(new ConsentDecisionResponse { NextUrl = denied });
         }
-        store.Approve(handle, request.Client.ClientId, request.Resource.Resource, request.Scopes, clock.GetUtcNow().UtcDateTime);
+        store.Approve(handle, request.Client.ClientId, request.Resource.Resource, request.Scopes, clock.GetUtcNow().UtcDateTime, request.ReturnTarget);
         Log.Info("OpenID consent: {0} approved client {1} for {2} ({3})", handle, request.Client.ClientId, request.Resource.Resource, string.Join(" ", request.Scopes));
         // prompt=consent would ask again on the way back; the ticket says this person just answered (bam.useraccounts#134).
         string next = OidcRoutes.Authorize + AuthorizeQuery.Without(query, ConsentGivenTickets.Parameter);

@@ -18,7 +18,7 @@ public sealed class InMemoryConsentStore : IConsentStore
     }
 
     /// <inheritdoc />
-    public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc)
+    public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc, string? returnTarget = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(handle);
         ArgumentException.ThrowIfNullOrEmpty(clientId);
@@ -26,8 +26,10 @@ public sealed class InMemoryConsentStore : IConsentStore
         ArgumentNullException.ThrowIfNull(scopes);
         lock (_lock)
         {
-            IEnumerable<string> before = _records.TryGetValue((handle, clientId, resource), out ConsentRecord? existing) ? existing.ScopeSet() : Enumerable.Empty<string>();
-            ConsentRecord record = new ConsentRecord { Handle = handle, ClientId = clientId, Resource = resource, Scopes = ConsentRecord.Join(before.Concat(scopes)), GrantedUtc = grantedUtc };
+            _records.TryGetValue((handle, clientId, resource), out ConsentRecord? existing);
+            IEnumerable<string> before = existing is not null ? existing.ScopeSet() : Enumerable.Empty<string>();
+            ConsentRecord record = new ConsentRecord { Handle = handle, ClientId = clientId, Resource = resource, Scopes = ConsentRecord.Join(before.Concat(scopes)), GrantedUtc = grantedUtc,
+                ReturnTargets = ConsentRecord.JoinTargets(existing is null ? Enumerable.Empty<string>() : new[] { existing.ReturnTargets }, returnTarget) };
             _records[(handle, clientId, resource)] = record;
             return record.Copy();
         }
@@ -85,7 +87,7 @@ public sealed class PersistedConsentStore : IConsentStore
     }
 
     /// <inheritdoc />
-    public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc)
+    public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc, string? returnTarget = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(handle);
         ArgumentException.ThrowIfNullOrEmpty(clientId);
@@ -95,7 +97,8 @@ public sealed class PersistedConsentStore : IConsentStore
         {
             List<ConsentRecord> existing = Rows(handle, clientId, resource);
             IEnumerable<string> before = existing.SelectMany(row => row.ScopeSet());
-            ConsentRecord record = new ConsentRecord { Handle = handle, ClientId = clientId, Resource = resource, Scopes = ConsentRecord.Join(before.Concat(scopes)), GrantedUtc = grantedUtc };
+            ConsentRecord record = new ConsentRecord { Handle = handle, ClientId = clientId, Resource = resource, Scopes = ConsentRecord.Join(before.Concat(scopes)), GrantedUtc = grantedUtc,
+                ReturnTargets = ConsentRecord.JoinTargets(existing.Select(row => row.ReturnTargets), returnTarget) };
             foreach (ConsentRecord row in existing)
             {
                 _repository.Delete(typeof(ConsentRecord), row);
