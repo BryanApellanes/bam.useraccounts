@@ -452,6 +452,47 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void LookUpOnlyRegistrationCeremonyIdsOfTheShapeItIssues()
+    {
+        After.Setup(reg => reg.Set(new PasskeyFixture()))
+        .When<PasskeyFixture>("completes sign-up and add-a-passkey registrations with malformed ceremony ids, then a well-formed unissued one (bam.useraccounts#177)", (fixture, reg) =>
+        {
+            CountingChallenges counting = new CountingChallenges(fixture.Challenges);
+            PasskeyCeremony ceremony = new PasskeyCeremony(fixture.Options, counting, fixture.Credentials, new PasskeyRegistrationVerifier(fixture.Options),
+                new PasskeyAssertionVerifier(fixture.Options, fixture.SignatureVerifier), fixture.Registrar, fixture.Clock);
+            SyntheticAuthenticator attacker = new SyntheticAuthenticator();
+            string wellFormed = new string('A', 22);
+            List<string> malformed = new List<string> { "not-issued", wellFormed + "A", wellFormed[..21], wellFormed[..21] + "=", wellFormed[..21] + "+", wellFormed[..21] + ":", new string(' ', 22) };
+            List<string> letThrough = new List<string>();
+            foreach (string id in malformed)
+            {
+                PasskeyRegistrationResponse response = attacker.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = id };
+                if (ceremony.CompleteRegistration(PasskeyFixture.Handle, response).Failure != PasskeyVerificationFailure.NoPendingChallenge)
+                {
+                    letThrough.Add("sign-up " + id);
+                }
+                if (ceremony.CompleteAdditionalRegistration(PasskeyFixture.Handle, response).Failure != PasskeyVerificationFailure.NoPendingChallenge)
+                {
+                    letThrough.Add("add " + id);
+                }
+            }
+            int takesAfterMalformed = counting.Takes.Count;
+            PasskeyRegistrationResult unissued = ceremony.CompleteRegistration(PasskeyFixture.Handle, attacker.Register(SyntheticAuthenticator.RandomBytes(32)) with { CeremonyId = wellFormed });
+            return new RegistrationShapeOutcome(letThrough, takesAfterMalformed, counting.Takes.Count - takesAfterMalformed, unissued.Failure);
+        })
+        .TheTest
+        .ShouldPass<RegistrationShapeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"each malformed id is refused as naming no pending registration (otherwise: {string.Join(", ", outcome.LetThrough)})", outcome.LetThrough.Count == 0);
+            because.ItsTrue($"and none reached the challenge store ({outcome.TakesAfterMalformed} takes)", outcome.TakesAfterMalformed == 0);
+            because.ItsTrue($"a well-formed id is looked up: its challenge and its user handle ({outcome.WellFormedTakes} takes)", outcome.WellFormedTakes == 2);
+            because.ItsTrue($"and, never issued, it is refused ({outcome.Unissued})", outcome.Unissued == PasskeyVerificationFailure.NoPendingChallenge);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void SignInWithAnAssertion()
     {
         After.Setup(reg => reg.Set(new PasskeyFixture()))
@@ -1075,6 +1116,29 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
         PasskeySignInResult Orphaned, bool OrphanedChallengeConsumed);
     private sealed record RegistrarOutcome(PasskeyRegistrationResult Successor, bool SuccessorStored, Exception? Fault, bool FaultStored, int RegistrarCallsAfterFault,
         Exception? SaveFault, int RegistrarCallsAfterSaveFault, PasskeyRegistrationResult AfterFaults);
+    private sealed record RegistrationShapeOutcome(List<string> LetThrough, int TakesAfterMalformed, int WellFormedTakes, PasskeyVerificationFailure Unissued);
+
+    /// <summary>A challenge store that records every handle asked for, so a test can show a malformed id never reaches it.</summary>
+    private sealed class CountingChallenges : IConfirmationChallengeRepository
+    {
+        private readonly IConfirmationChallengeRepository _inner;
+
+        public CountingChallenges(IConfirmationChallengeRepository inner)
+        {
+            _inner = inner;
+        }
+
+        public List<string> Takes { get; } = new List<string>();
+
+        public void Save(ConfirmationChallenge challenge) => _inner.Save(challenge);
+
+        public ConfirmationChallenge? Take(string personHandle)
+        {
+            Takes.Add(personHandle);
+            return _inner.Take(personHandle);
+        }
+    }
+
     private sealed record CeremonyOutcome(string? FirstId, string? SecondId, PasskeyRegistrationResult NoCeremony, PasskeyRegistrationResult Malformed, PasskeyRegistrationResult OtherHandle,
         PasskeyRegistrationResult Junk, PasskeyRegistrationResult SignedUp, PasskeyRegistrationResult PhoneAdded, PasskeyRegistrationResult LaptopAdded,
         int CredentialCount, bool AttackerStored);
