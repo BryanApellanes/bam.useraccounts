@@ -36,10 +36,11 @@ internal sealed class OidcTokenKit
             Clients = new[]
             {
                 new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, AllowOfflineAccess = true },
-                new OidcClientRecord { ClientId = "other", Name = "Other", RedirectUris = new[] { OtherRedirect } },
-                new OidcClientRecord { ClientId = "third", Name = "Third", RedirectUris = new[] { ThirdRedirect } },
+                new OidcClientRecord { ClientId = "other", Name = "Other", RedirectUris = new[] { OtherRedirect }, AllowOfflineAccess = true },
+                new OidcClientRecord { ClientId = "plain", Name = "Plain", RedirectUris = new[] { OtherRedirect } },
+                new OidcClientRecord { ClientId = "third", Name = "Third", RedirectUris = new[] { ThirdRedirect }, AllowOfflineAccess = true },
                 new OidcClientRecord { ClientId = "blocked", Name = "Blocked", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, Blocked = true },
-                new OidcClientRecord { ClientId = ActorHandle, Name = "bambot", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient },
+                new OidcClientRecord { ClientId = ActorHandle, Name = "bambot", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient, AllowOfflineAccess = true },
             },
         };
         Storage = new MemoryNamedKeyStorage();

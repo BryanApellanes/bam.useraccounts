@@ -71,12 +71,6 @@ public sealed class RefreshExchange
             return client.Failure;
         }
 
-        if (!client.Client!.AllowOfflineAccess)
-        {
-            // The client may no longer hold refresh tokens (bam.useraccounts#160): it signs the person in again.
-            return TokenResult.Failed(400, TokenErrors.InvalidGrant, "This client may not use refresh tokens.");
-        }
-
         if (string.IsNullOrEmpty(dpopProof))
         {
             return TokenResult.Failed(400, TokenErrors.InvalidDpopProof, "A DPoP proof is required.");
@@ -116,6 +110,13 @@ public sealed class RefreshExchange
             return grant.ClientId != client.Client.ClientId
                 ? Invalid()
                 : TokenResult.Failed(400, TokenErrors.InvalidDpopProof, "The proof's key isn't the one the token is bound to.");
+        }
+
+        if (!client.Client.AllowOfflineAccess)
+        {
+            // The token's own client may no longer hold refresh tokens (bam.useraccounts#160): it signs the person in
+            // again.  Checked after the theft checks above, so a token presented by another client still ends its family.
+            return TokenResult.Failed(400, TokenErrors.InvalidGrant, "This client may not use refresh tokens.");
         }
 
         KeyBinding binding = KeyBinding.Of(key.Jwk);
