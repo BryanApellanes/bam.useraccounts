@@ -280,7 +280,7 @@
         }
         catch (Exception ex)
         {
-            // A store failure hides the section; the rest of the account page still works (#112 review).
+            // A store failure shows a "couldn't be loaded" line in place of the list; the rest of the account page still works (#112 review).
             Bam.Logging.Log.Warn("Account page: connected apps couldn't be listed: {0}", ex.GetType().Name);
             _connectedAppsFailed = true;
         }
