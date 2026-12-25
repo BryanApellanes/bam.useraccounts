@@ -14,7 +14,7 @@
     {
         <p class="account-warning alert alert-warning" data-account-logout-invalid>@Site.Strings.LogoutInvalid</p>
     }
-    else if (_handle is null)
+    else if (_handle is null && !_cookieUnseen)
     {
         <p data-account-logout-signedout>@Site.Strings.LogoutAlreadySignedOut</p>
         @if (_returnHost is not null)
@@ -27,7 +27,10 @@
         <div class="account-logout" data-account-logout>
             <p>@(_check.Client is null ? Site.Strings.LogoutIntroUnknown : string.Format(CultureInfo.InvariantCulture, Site.Strings.LogoutIntro, _check.Client.HasVisibleName ? _check.Client.Name : Site.Strings.ConsentUnnamed))</p>
             <p class="small">@Site.Strings.LogoutExplained</p>
-            <p class="text-muted small">@string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentSignedInAs, _handle)</p>
+            @if (_handle is not null)
+            {
+                <p class="text-muted small">@string.Format(CultureInfo.InvariantCulture, Site.Strings.ConsentSignedInAs, _handle)</p>
+            }
             <div class="account-consent-actions">
                 <button type="button" class="btn btn-primary account-button" data-account-action="logoutconfirm" data-account-query="@_query">@Site.Strings.LogoutConfirm</button>
                 <a class="btn btn-outline-secondary account-button" href="@AccountRoutes.Prefix" data-enhance-nav="false" data-account-logout-stay>@Site.Strings.LogoutStay</a>
@@ -42,6 +45,9 @@
     private string? _handle;
     private string? _next;
     private string? _returnHost;
+    // A Strict session cookie doesn't come on a visit from another site, so not seeing one doesn't mean nobody is signed
+    // in: the page asks anyway, and the button's same-site request carries the cookie (#173 review).
+    private bool _cookieUnseen;
 
     /// <summary>The current request, supplied by static server rendering.</summary>
     [CascadingParameter]
@@ -73,6 +79,7 @@
         }
         _check = check;
         _handle = HttpContext.User.Identity?.IsAuthenticated == true ? AccountPrincipal.Handle(HttpContext.User) : null;
+        _cookieUnseen = _handle is null && Site.Cookie.SameSite != SameSiteMode.Lax;
         if (check.RedirectUri is not null && Uri.TryCreate(check.RedirectUri, UriKind.Absolute, out Uri? back))
         {
             _next = check.NextUrl(Site.SignedOutUrl);

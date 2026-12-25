@@ -24,17 +24,18 @@ public sealed class LogoutDecisionResponse
 /// <summary>
 /// RP-initiated logout (OpenID Connect RP-Initiated Logout 1.0; bam.useraccounts#161).
 /// <para>
-/// <c>GET</c> or <c>POST {iss}/oauth/logout</c> checks the request (<see cref="EndSessionRequestValidator"/>).  A
-/// refused request is answered here, signing nobody out and redirecting nowhere.  When the request carries an
-/// <c>id_token_hint</c> for the person signed in, or nobody's session is visible, the person is signed out and sent
-/// on: to the client's registered <c>post_logout_redirect_uri</c> with <c>state</c>, or to this site's signed-out page.
-/// Otherwise (no hint, or a hint for someone else) the logout page asks first, so a forged link can't silently sign
-/// people out.
+/// <c>GET {iss}/oauth/logout</c> checks the request (<see cref="EndSessionRequestValidator"/>).  A refused request is
+/// answered here, signing nobody out and redirecting nowhere.  When the request carries an <c>id_token_hint</c> for the
+/// person whose session cookie came with it, they're signed out and sent on: to the client's registered
+/// <c>post_logout_redirect_uri</c> with <c>state</c>, or to this site's signed-out page.  When the cookie is
+/// <c>SameSite=Lax</c> and none came, nobody is signed in here, so the person is just sent on.  Otherwise (no hint, a
+/// hint for someone else, or a <c>Strict</c> cookie a cross-site visit can't carry) the logout page asks first, so a
+/// forged link can't silently sign people out.
 /// </para>
 /// <para>
-/// The session cookie is SameSite, so a cross-site <c>POST</c> arrives without it.  With a valid hint the cookie is
-/// cleared anyway (the response's <c>Set-Cookie</c> still applies); without one, the logout page is shown, since it's
-/// reached by a top-level <c>GET</c> that does carry the cookie and so sees whether anyone is signed in.
+/// A cross-site <c>POST</c> never carries the SameSite cookie, so it can't show whose sign-in the hint ends, and a hint
+/// alone isn't proof: anyone can hold an ID token of their own (#173 reviews).  So a <c>POST</c> is checked and sent on
+/// as the same request by <c>GET</c> (303), a top-level navigation that carries a <c>Lax</c> cookie.
 /// </para>
 /// </summary>
 public static class OidcLogoutEndpoints
@@ -46,24 +47,33 @@ public static class OidcLogoutEndpoints
     /// <param name="context">The request.</param>
     /// <param name="validator">The end-session validator.</param>
     /// <param name="session">The account session.</param>
-    /// <param name="site">The account site options, for the signed-out page.</param>
+    /// <param name="site">The account site options, for the signed-out page and the cookie's SameSite mode.</param>
+    /// <param name="limits">The per-address limit the token and revocation routes use, since each hint costs a signature check.</param>
     /// <returns>A redirect, or the reason the request was refused.</returns>
-    public static async Task<IResult> EndSessionAsync(HttpContext context, EndSessionRequestValidator validator, AccountSession session, AccountSiteOptions site)
+    public static async Task<IResult> EndSessionAsync(HttpContext context, EndSessionRequestValidator validator, AccountSession session, AccountSiteOptions site, OidcRequestLimits limits)
     {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
-        Dictionary<string, IReadOnlyList<string>> parameters = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-        IEnumerable<KeyValuePair<string, StringValues>> source = context.Request.Query;
-        if (HttpMethods.IsPost(context.Request.Method))
+        if (!limits.TryAddress(context))
         {
-            if (!context.Request.HasFormContentType)
-            {
-                return Refused("The request must be form-encoded.");
-            }
-
-            source = await context.Request.ReadFormAsync();
+            context.Response.Headers.RetryAfter = ((long)Math.Ceiling(limits.RetryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return Results.Content($"{AuthorizationErrors.InvalidRequest}: Too many requests.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status429TooManyRequests);
         }
 
+        bool posted = HttpMethods.IsPost(context.Request.Method);
+        IEnumerable<KeyValuePair<string, StringValues>> source = context.Request.Query;
+        if (posted)
+        {
+            OidcTokenEndpoints.SmallForm read = await OidcTokenEndpoints.ReadSmallFormAsync(context);
+            if (read.Form is null)
+            {
+                return Refused(read.Problem!);
+            }
+
+            source = read.Form;
+        }
+
+        Dictionary<string, IReadOnlyList<string>> parameters = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         foreach (KeyValuePair<string, StringValues> pair in source)
         {
             parameters[pair.Key] = pair.Value.Select(value => value ?? string.Empty).ToList();
@@ -76,23 +86,41 @@ public static class OidcLogoutEndpoints
             return Refused(check.ErrorDescription!);
         }
 
-        string? handle = AccountPrincipal.Handle(context.User);
-        bool signedIn = context.User.Identity?.IsAuthenticated == true && handle is not null;
-        bool proven = signedIn ? check.EndsSignInOf(handle!) : check.HasHint;
-        if (!proven)
+        string query = QueryString.Create(parameters.SelectMany(pair => pair.Value.Select(value => new KeyValuePair<string, string?>(pair.Key, value)))).Value ?? string.Empty;
+        if (query.Length > MaxQueryLength)
         {
-            // Ask first: no hint, a hint for someone else, or a cross-site POST that couldn't show whether anyone is signed in.
-            string query = QueryString.Create(parameters.SelectMany(pair => pair.Value.Select(value => new KeyValuePair<string, string?>(pair.Key, value)))).Value ?? string.Empty;
-            if (query.Length > MaxQueryLength)
+            return Refused("The request is too long.");
+        }
+
+        if (posted)
+        {
+            // The same request by GET, which carries a Lax cookie and so can tell whose sign-in the hint ends.
+            context.Response.Headers.Location = OidcRoutes.EndSession + query;
+            return Results.StatusCode(StatusCodes.Status303SeeOther);
+        }
+
+        string? handle = AccountPrincipal.Handle(context.User);
+        if (context.User.Identity?.IsAuthenticated == true && handle is not null)
+        {
+            if (!check.EndsSignInOf(handle))
             {
-                return Refused("The request is too long.");
+                // No hint, or someone else's: ask.
+                return Results.Redirect(OidcRoutes.Logout + query);
             }
 
+            await session.SignOutAsync(context);
+            Log.Info("OpenID logout: {0} signed out by client {1}", handle, check.Client?.ClientId ?? string.Empty);
+            return Results.Redirect(check.NextUrl(site.SignedOutUrl));
+        }
+
+        if (site.Cookie.SameSite != SameSiteMode.Lax)
+        {
+            // A Strict cookie doesn't come on a visit from another site, so not seeing one proves nothing: the page asks,
+            // and its button's same-site request carries the cookie.
             return Results.Redirect(OidcRoutes.Logout + query);
         }
 
-        await session.SignOutAsync(context);
-        Log.Info("OpenID logout: {0} signed out by client {1}", handle ?? "(no visible session)", check.Client?.ClientId ?? string.Empty);
+        // A top-level GET carries a Lax cookie, so nobody is signed in here: nothing to sign out.
         return Results.Redirect(check.NextUrl(site.SignedOutUrl));
     }
 

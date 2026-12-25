@@ -36,10 +36,13 @@ public class OidcLogoutShould : UnitTestMenuContainer
             string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
             AccountReply bySample = host.Get(EndSession(("id_token_hint", Hint(host, "sample", handle)), ("post_logout_redirect_uri", AfterLogout), ("state", "s-1")), cookie);
             AccountReply noRedirect = host.Get(EndSession(("id_token_hint", Hint(host, "sample", handle))), cookie);
-            // A cross-site POST arrives without the SameSite cookie; with a valid hint the cookie is cleared anyway.
+            // A cross-site POST arrives without the SameSite cookie, so it's sent on by GET, which carries it.
             AccountReply posted = host.Send(Form(("id_token_hint", Hint(host, "sample", handle)), ("post_logout_redirect_uri", AfterLogout)));
+            AccountReply postedThenGot = posted.Location is null ? posted : host.Get(posted.Location, cookie);
+            // Nobody signed in, Lax cookie: nothing to sign out, so straight back.
+            AccountReply nobody = host.Get(EndSession(("id_token_hint", Hint(host, "sample", handle)), ("post_logout_redirect_uri", AfterLogout)));
             JObject discovery = JObject.Parse(host.Get(OidcRoutes.OpenIdConfiguration).Body);
-            return new HintOutcome(bySample, noRedirect, posted, discovery["end_session_endpoint"]?.ToString());
+            return new HintOutcome(bySample, noRedirect, posted, postedThenGot, nobody, discovery["end_session_endpoint"]?.ToString());
         })
         .TheTest
         .ShouldPass<HintOutcome>((because, outcome) =>
@@ -49,8 +52,11 @@ public class OidcLogoutShould : UnitTestMenuContainer
             because.ItsTrue("signed out, without being asked", outcome.BySample.ClearsSession);
             because.ItsTrue($"and it isn't cached ({outcome.BySample.CacheControl})", outcome.BySample.CacheControl is not null && outcome.BySample.CacheControl.Contains("no-store", StringComparison.Ordinal));
             because.ItsTrue($"without a redirect she ends on the signed-out page ({outcome.NoRedirect.Location})", outcome.NoRedirect.Location == AccountRoutes.SignedOut && outcome.NoRedirect.ClearsSession);
-            because.ItsTrue($"a form POST without the cookie still clears it and redirects ({outcome.Posted.Status} {outcome.Posted.Location})",
-                outcome.Posted.Status == HttpStatusCode.Redirect && outcome.Posted.Location == AfterLogout && outcome.Posted.ClearsSession);
+            because.ItsTrue($"a form POST is sent on by GET, clearing nothing itself ({outcome.Posted.Status} {outcome.Posted.Location})",
+                outcome.Posted.Status == HttpStatusCode.SeeOther && outcome.Posted.Location!.StartsWith(OidcRoutes.EndSession + "?", StringComparison.Ordinal) && !outcome.Posted.ClearsSession);
+            because.ItsTrue($"and that GET, carrying her cookie, signs her out and sends her back ({outcome.PostedThenGot.Location})",
+                outcome.PostedThenGot.Location == AfterLogout && outcome.PostedThenGot.ClearsSession);
+            because.ItsTrue($"with nobody signed in it goes straight back, clearing nothing ({outcome.Nobody.Location})", outcome.Nobody.Location == AfterLogout && !outcome.Nobody.ClearsSession);
             because.ItsTrue($"discovery advertises the endpoint ({outcome.Discovery})", outcome.Discovery == Issuer + OidcRoutes.EndSession);
         })
         .SoBeHappy()
@@ -67,6 +73,9 @@ public class OidcLogoutShould : UnitTestMenuContainer
             AccountReply noHint = host.Get(EndSession(("client_id", "sample"), ("post_logout_redirect_uri", AfterLogout), ("state", "s-1")), cookie);
             AccountReply page = noHint.Location is null ? noHint : host.Get(noHint.Location, cookie);
             AccountReply othersHint = host.Get(EndSession(("id_token_hint", Hint(host, "sample", "bob"))), cookie);
+            // Bob's page auto-posts his own ID token: the browser sends no cookie with it (#173 reviews).
+            AccountReply bobsPost = host.Send(Form(("id_token_hint", Hint(host, "sample", "bob"))));
+            AccountReply bobsPostThenGot = bobsPost.Location is null ? bobsPost : host.Get(bobsPost.Location, cookie);
             AccountReply bare = host.Get(OidcRoutes.EndSession, cookie);
             AccountReply barePage = bare.Location is null ? bare : host.Get(bare.Location, cookie);
             string query = noHint.Location is null ? string.Empty : noHint.Location.Substring(noHint.Location.IndexOf('?'));
@@ -74,7 +83,7 @@ public class OidcLogoutShould : UnitTestMenuContainer
             AccountReply noHeader = host.Post(OidcRoutes.LogoutDecision, new LogoutDecisionRequest { Query = query }, cookie, withHeader: false, origin: OwnOrigin);
             AccountReply badQuery = host.Post(OidcRoutes.LogoutDecision, new LogoutDecisionRequest { Query = "?post_logout_redirect_uri=https%3A%2F%2Fevil.example%2F&client_id=sample" }, cookie, origin: OwnOrigin);
             AccountReply decided = host.Post(OidcRoutes.LogoutDecision, new LogoutDecisionRequest { Query = query }, cookie, origin: OwnOrigin);
-            return new AskOutcome(noHint, page, othersHint, bare, barePage, crossSite, noHeader, badQuery, decided);
+            return new AskOutcome(noHint, page, othersHint, bobsPost, bobsPostThenGot, bare, barePage, crossSite, noHeader, badQuery, decided);
         })
         .TheTest
         .ShouldPass<AskOutcome>((because, outcome) =>
@@ -87,6 +96,8 @@ public class OidcLogoutShould : UnitTestMenuContainer
             because.ItsTrue($"and can't be framed ({outcome.Page.FrameOptions})", outcome.Page.FrameOptions == "DENY" && outcome.Page.CacheControl == "no-store");
             because.ItsTrue($"bob's hint doesn't sign alice out: she's asked ({outcome.OthersHint.Location})",
                 outcome.OthersHint.Location!.StartsWith(OidcRoutes.Logout + "?", StringComparison.Ordinal) && !outcome.OthersHint.ClearsSession);
+            because.ItsTrue($"nor does bob's hint posted cross-site: it clears nothing and, by GET, she's asked ({outcome.BobsPost.Status} {outcome.BobsPostThenGot.Location})",
+                !outcome.BobsPost.ClearsSession && !outcome.BobsPostThenGot.ClearsSession && outcome.BobsPostThenGot.Location!.StartsWith(OidcRoutes.Logout + "?", StringComparison.Ordinal));
             because.ItsTrue($"a bare logout asks too, naming no app ({outcome.Bare.Location})",
                 outcome.Bare.Location == OidcRoutes.Logout && outcome.BarePage.Body.Contains("A link is asking to sign you out here.", StringComparison.Ordinal));
             because.ItsTrue($"the answer is refused from another origin ({outcome.CrossSite.Status}) or without the header ({outcome.NoHeader.Status})",
@@ -132,22 +143,80 @@ public class OidcLogoutShould : UnitTestMenuContainer
     }
 
     [UnitTest]
-    public void SayWhenNobodyIsSignedInAndOfferTheWayBack()
+    public void SendThePersonStraightBackWhenNobodyIsSignedIn()
     {
-        When.A<string>("nobody is signed in when the sample's logout arrives without a hint (bam.useraccounts#161)", () => "sample", (_) =>
+        When.A<string>("nobody is signed in when the sample's logout arrives without a hint, and the logout page is opened directly (bam.useraccounts#161)", () => "sample", (_) =>
         {
             using AccountHost host = OidcHost();
-            AccountReply toPage = host.Get(EndSession(("client_id", "sample"), ("post_logout_redirect_uri", AfterLogout), ("state", "s-1")));
-            AccountReply page = toPage.Location is null ? toPage : host.Get(toPage.Location);
-            return new SignedOutOutcome(toPage, page);
+            string query = "?client_id=sample&post_logout_redirect_uri=" + Uri.EscapeDataString(AfterLogout) + "&state=s-1";
+            AccountReply back = host.Get(OidcRoutes.EndSession + query);
+            AccountReply page = host.Get(OidcRoutes.Logout + query);
+            return new SignedOutOutcome(back, page);
         })
         .TheTest
         .ShouldPass<SignedOutOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"it goes to the logout page, which can see the cookie a POST couldn't ({outcome.ToPage.Location})", outcome.ToPage.Location!.StartsWith(OidcRoutes.Logout + "?", StringComparison.Ordinal));
-            because.ItsTrue("which says she's already signed out, with no button", outcome.Page.Body.Contains("data-account-logout-signedout", StringComparison.Ordinal) && !outcome.Page.Body.Contains("logoutconfirm", StringComparison.Ordinal));
+            because.ItsTrue($"a top-level GET carries a Lax cookie, so with none it goes straight back with state ({outcome.Back.Location})",
+                outcome.Back.Location == AfterLogout + "?state=s-1" && !outcome.Back.ClearsSession);
+            because.ItsTrue("the logout page says she's already signed out, with no button", outcome.Page.Body.Contains("data-account-logout-signedout", StringComparison.Ordinal) && !outcome.Page.Body.Contains("logoutconfirm", StringComparison.Ordinal));
             because.ItsTrue("and links back to the app with state",
                 outcome.Page.Body.Contains("Continue to test.bamapps.net", StringComparison.Ordinal) && outcome.Page.Body.Contains(AfterLogout + "?state=s-1", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void LimitAndBoundTheEndpointLikeTheTokenRoutes()
+    {
+        When.A<string>("sends logout requests over the address limit, an oversized form and a malformed one (#173 reviews)", () => "guards", (_) =>
+        {
+            AccountReply oversized;
+            AccountReply malformed;
+            using (AccountHost roomy = OidcHost())
+            {
+                oversized = roomy.Send(Form(("state", new string('s', OidcTokenEndpoints.MaxTokenBody + 1))));
+                using HttpRequestMessage broken = new HttpRequestMessage(HttpMethod.Post, OidcRoutes.EndSession)
+                {
+                    Content = new StringContent("--x\r\nnot a part", System.Text.Encoding.UTF8)
+                };
+                broken.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("multipart/form-data; boundary=x");
+                malformed = roomy.Send(broken);
+            }
+            using AccountHost host = OidcHost(site => site.RateLimits.OidcPermitLimit = 2);
+            List<AccountReply> burst = Enumerable.Range(0, 3).Select(_ => host.Get(OidcRoutes.EndSession + "?client_id=sample")).ToList();
+            return new GuardOutcome(oversized, malformed, burst);
+        })
+        .TheTest
+        .ShouldPass<GuardOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"an oversized form is a 400 ({outcome.Oversized.Status} {outcome.Oversized.Body})", outcome.Oversized.Status == HttpStatusCode.BadRequest);
+            because.ItsTrue($"so is a malformed one, not a 500 ({outcome.Malformed.Status} {outcome.Malformed.Body})", outcome.Malformed.Status == HttpStatusCode.BadRequest);
+            because.ItsTrue($"over the address limit it's a 429 with Retry-After ({string.Join(" ", outcome.Burst.Select(reply => (int)reply.Status))} {outcome.Burst[2].RetryAfter})",
+                outcome.Burst[0].Status == HttpStatusCode.Redirect && outcome.Burst[2].Status == HttpStatusCode.TooManyRequests && outcome.Burst[2].RetryAfter is not null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void AskWhenAStrictCookieCannotBeSeenFromAnotherSite()
+    {
+        When.A<string>("the site uses a Strict cookie and alice's own hint arrives without it (#173 review)", () => "alice", (handle) =>
+        {
+            using AccountHost host = OidcHost(site => site.Cookie.SameSite = Microsoft.AspNetCore.Http.SameSiteMode.Strict);
+            string hint = Hint(host, "sample", handle);
+            AccountReply arrived = host.Get(EndSession(("id_token_hint", hint), ("post_logout_redirect_uri", AfterLogout)));
+            AccountReply page = arrived.Location is null ? arrived : host.Get(arrived.Location);
+            return new StrictOutcome(arrived, page);
+        })
+        .TheTest
+        .ShouldPass<StrictOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"it isn't taken as nobody signed in: the page asks ({outcome.Arrived.Location})",
+                outcome.Arrived.Location!.StartsWith(OidcRoutes.Logout + "?", StringComparison.Ordinal) && !outcome.Arrived.ClearsSession);
+            because.ItsTrue("and offers the button, whose same-site request carries the cookie",
+                outcome.Page.Body.Contains("data-account-action=\"logoutconfirm\"", StringComparison.Ordinal) && !outcome.Page.Body.Contains("data-account-logout-signedout", StringComparison.Ordinal));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -174,7 +243,7 @@ public class OidcLogoutShould : UnitTestMenuContainer
         return host.Services.GetRequiredService<OidcSigningKeys>().Sign(OidcTokenIssuer.IdTokenType, claims);
     }
 
-    private static AccountHost OidcHost()
+    private static AccountHost OidcHost(Action<AccountSiteOptions>? configure = null)
     {
         INamedKeyStorage storage = new MemoryNamedKeyStorage();
         OidcIssuerOptions options = new OidcIssuerOptions
@@ -189,16 +258,21 @@ public class OidcLogoutShould : UnitTestMenuContainer
             Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } }
         };
         return new AccountHost(
+            configure: configure,
             bind: registry => registry.For<INamedKeyStorage>().UseSingleton(storage),
             services: (services, registry) => services.AddOidcProvider(registry, options),
             routes: app => app.MapOidc());
     }
 
-    private sealed record HintOutcome(AccountReply BySample, AccountReply NoRedirect, AccountReply Posted, string? Discovery);
+    private sealed record HintOutcome(AccountReply BySample, AccountReply NoRedirect, AccountReply Posted, AccountReply PostedThenGot, AccountReply Nobody, string? Discovery);
 
-    private sealed record AskOutcome(AccountReply NoHint, AccountReply Page, AccountReply OthersHint, AccountReply Bare, AccountReply BarePage, AccountReply CrossSite, AccountReply NoHeader, AccountReply BadQuery, AccountReply Decided);
+    private sealed record AskOutcome(AccountReply NoHint, AccountReply Page, AccountReply OthersHint, AccountReply BobsPost, AccountReply BobsPostThenGot, AccountReply Bare, AccountReply BarePage, AccountReply CrossSite, AccountReply NoHeader, AccountReply BadQuery, AccountReply Decided);
 
     private sealed record RefuseOutcome(Dictionary<string, AccountReply> Refused, AccountReply InvalidPage);
 
-    private sealed record SignedOutOutcome(AccountReply ToPage, AccountReply Page);
+    private sealed record GuardOutcome(AccountReply Oversized, AccountReply Malformed, List<AccountReply> Burst);
+
+    private sealed record StrictOutcome(AccountReply Arrived, AccountReply Page);
+
+    private sealed record SignedOutOutcome(AccountReply Back, AccountReply Page);
 }
