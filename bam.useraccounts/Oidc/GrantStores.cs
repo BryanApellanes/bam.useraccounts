@@ -64,7 +64,7 @@ public enum GrantAddOutcome
     /// <summary>Its code was reported reused: no grant, no tokens.</summary>
     CodeRevoked,
 
-    /// <summary>The person holds as many live grants as one may, none of them to this client: refused for now.</summary>
+    /// <summary>The person holds as many live grants as one may, none to this client and no client more than its share: refused.</summary>
     PersonFull,
 }
 
@@ -96,9 +96,9 @@ public interface IGrantStore
     /// <param name="now">The current time, for pruning.</param>
     /// <returns>
     /// Whether it was added.  A store that bounds what one person holds may make room by dropping a
-    /// grant that is no longer live, or the person's oldest grant to the <b>same</b> client, which it then
-    /// names so its tokens can be ended; it never drops another client's live grant, and refuses instead
-    /// (#159 reviews).
+    /// grant that is no longer live, then the person's oldest grant to the <b>same</b> client, then the
+    /// oldest grant of a client holding more than its share; it names the grant dropped so its tokens can
+    /// be ended.  A client within its share never loses a live grant: the store refuses instead (#159 reviews).
     /// </returns>
     Task<GrantAddResult> AddAsync(GrantRecord grant, DateTimeOffset now);
 
@@ -137,10 +137,11 @@ public interface IGrantStore
 /// <summary>
 /// An in-memory <see cref="IGrantStore"/>, bounded (#159 review).  A revoked grant is kept until its
 /// expiry so tokens that name it still fail.  Grants leave in expiry order through a queue, never by
-/// scanning, and an extended grant is queued again at its new expiry.  One person may hold only so many
-/// grants.  A new one beyond that first drops the person's grants that are no longer live, then their
-/// oldest grant to the same client; another client's live grant is never dropped, and the new grant is
-/// refused instead (#159 reviews).
+/// scanning, with one entry per grant: an extended grant's entry moves on when it comes due.  One person
+/// may hold only so many grants.  A new one beyond that first drops the person's grants that are no
+/// longer live, then their oldest grant to the same client, then the oldest grant of the client holding
+/// the most of theirs if it holds more than a quarter of the limit.  A client within its share never
+/// loses a live grant; the new grant is refused instead (#159 reviews).
 /// </summary>
 public sealed class InMemoryGrantStore : IGrantStore
 {
@@ -194,13 +195,13 @@ public sealed class InMemoryGrantStore : IGrantStore
 
                 if (held.Count >= MaxGrantsPerPerson)
                 {
-                    replaced = held.FirstOrDefault(id => _grants[id].ClientId == grant.ClientId);
+                    replaced = held.FirstOrDefault(id => _grants[id].ClientId == grant.ClientId) ?? OverShare(held);
                     if (replaced is null)
                     {
                         return Task.FromResult(new GrantAddResult(GrantAddOutcome.PersonFull));
                     }
 
-                    Bam.Logging.Log.Warn("OIDC grants: person reached {0} grants, so their oldest grant {1} to client {2} is replaced.", MaxGrantsPerPerson, replaced, grant.ClientId);
+                    Bam.Logging.Log.Warn("OIDC grants: a person reached {0} grants, so grant {1} of client {2} gives way to a new grant to client {3}.", MaxGrantsPerPerson, replaced, _grants[replaced].ClientId, grant.ClientId);
                     Remove(replaced);
                 }
             }
@@ -258,9 +259,9 @@ public sealed class InMemoryGrantStore : IGrantStore
 
             if (expiresAt > grant.ExpiresAt)
             {
+                // Not queued again: Prune moves the grant's one entry on when it comes due (#159 review).
                 grant = grant with { ExpiresAt = expiresAt };
                 _grants[grantId] = grant;
-                _expiry.Enqueue(grantId, expiresAt);
             }
 
             return Task.FromResult<GrantRecord?>(grant);
@@ -299,6 +300,29 @@ public sealed class InMemoryGrantStore : IGrantStore
         }
     }
 
+    /// <summary>
+    /// The oldest grant of the client holding the most of this person's grants, when that client holds
+    /// more than a fair share (a quarter of the limit, at least one): the client that filled the limit
+    /// gives way, not one that didn't (#159 review).  Null when no client is over its share.
+    /// </summary>
+    private string? OverShare(List<string> held)
+    {
+        IGrouping<string, string>? heaviest = held.GroupBy(id => _grants[id].ClientId, StringComparer.Ordinal).MaxBy(group => group.Count());
+        return heaviest is not null && heaviest.Count() > Math.Max(1, MaxGrantsPerPerson / 4) ? heaviest.First() : null;
+    }
+
+    /// <summary>Queue entries held (for tests): one per grant, however often grants are extended.</summary>
+    public int QueuedCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _expiry.Count;
+            }
+        }
+    }
+
     private void Remove(string grantId)
     {
         if (!_grants.Remove(grantId, out GrantRecord? grant))
@@ -322,10 +346,29 @@ public sealed class InMemoryGrantStore : IGrantStore
         while (_expiry.TryPeek(out string? grantId, out DateTimeOffset expires) && now >= expires)
         {
             _expiry.Dequeue();
-            // An extended grant has a later entry too; only drop it once its current expiry has passed.
-            if (_grants.TryGetValue(grantId, out GrantRecord? grant) && now >= grant.ExpiresAt)
+            if (!_grants.TryGetValue(grantId, out GrantRecord? grant))
+            {
+                continue;
+            }
+
+            if (now >= grant.ExpiresAt)
             {
                 Remove(grantId);
+            }
+            else
+            {
+                // Extended since it was queued: its one entry moves to the new expiry.
+                _expiry.Enqueue(grantId, grant.ExpiresAt);
+            }
+        }
+
+        // A grant removed early (replaced) leaves its entry behind; rebuild when stale entries dominate.
+        if (_expiry.Count > (2 * _grants.Count) + 64)
+        {
+            _expiry.Clear();
+            foreach (GrantRecord kept in _grants.Values)
+            {
+                _expiry.Enqueue(kept.GrantId, kept.ExpiresAt);
             }
         }
 

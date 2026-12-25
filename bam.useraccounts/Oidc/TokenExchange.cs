@@ -146,8 +146,9 @@ public sealed class TokenExchange
 
         if (added.Outcome == GrantAddOutcome.PersonFull)
         {
-            // Another client's live grant is never dropped to make room (#159 review).
-            return TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "This account is connected to as many apps as it may be; disconnect one first.", TimeSpan.FromSeconds(30));
+            // No client holds more than its share, so none gives way (#159 reviews).  The code is spent, so
+            // a retry can't succeed: the client must start sign-in again.
+            return TokenResult.Failed(400, TokenErrors.InvalidGrant, "This account is connected to as many apps as it may be; disconnect one, then sign in again.");
         }
 
         if (added.Replaced is not null)
@@ -169,7 +170,8 @@ public sealed class TokenExchange
             // a token, counting against the person's grants (#159 review).
             Bam.Logging.Log.Warn("OIDC token: a refresh token couldn't be stored for new grant {0} (client {1}); the grant is revoked.", grant.GrantId, grant.ClientId);
             await _grants.RevokeAsync(grant.GrantId, now).ConfigureAwait(false);
-            return TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "Try again shortly.", TimeSpan.FromSeconds(30));
+            // The code is spent, so a retry can't succeed: the client must start sign-in again (#159 review).
+            return TokenResult.Failed(400, TokenErrors.InvalidGrant, "The sign-in couldn't be completed; sign in again.");
         }
 
         return TokenResult.Issued(tokens with { RefreshToken = refresh.Token });

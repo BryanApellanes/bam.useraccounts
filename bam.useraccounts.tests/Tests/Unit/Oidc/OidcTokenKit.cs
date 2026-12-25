@@ -23,6 +23,8 @@ internal sealed class OidcTokenKit
     public const string ActorHandle = "bambot";
     public const string OtherRedirect = "https://test.bamapps.net/samples/other/callback";
 
+    public const string ThirdRedirect = "https://test.bamapps.net/samples/third/callback";
+
     public static readonly DateTimeOffset Now = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
 
     public OidcTokenKit(NonceClaimResult? forcedDpopClaim = null, bool actorKeysRegistered = true, NonceClaimResult? forcedAssertionClaim = null, bool assertionStoreThrows = false, InMemoryRefreshTokenStore? refreshStore = null, Func<IRefreshTokenStore, IRefreshTokenStore>? wrapRefreshStore = null, int maxGrantsPerPerson = InMemoryGrantStore.DefaultMaxGrantsPerPerson)
@@ -35,6 +37,7 @@ internal sealed class OidcTokenKit
             {
                 new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { OidcAuthorizationShould.Redirect } },
                 new OidcClientRecord { ClientId = "other", Name = "Other", RedirectUris = new[] { OtherRedirect } },
+                new OidcClientRecord { ClientId = "third", Name = "Third", RedirectUris = new[] { ThirdRedirect } },
                 new OidcClientRecord { ClientId = "blocked", Name = "Blocked", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, Blocked = true },
                 new OidcClientRecord { ClientId = ActorHandle, Name = "bambot", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient },
             },

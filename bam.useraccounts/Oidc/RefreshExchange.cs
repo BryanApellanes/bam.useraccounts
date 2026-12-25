@@ -6,9 +6,11 @@ namespace Bam.UserAccounts.Oidc;
 
 /// <summary>
 /// The <c>refresh_token</c> grant (RFC 6749 §6; design A7; bam.useraccounts#112).  In order: client
-/// authentication, the DPoP proof, taking the token once, then the token's grant: it must be live,
-/// the same client's, bound to the same key as the proof (an actor client's still its registered
-/// key), and its passkey still held.  Each use rotates the token and moves the grant's expiry on.
+/// authentication, the DPoP proof, looking the token up without spending it, then the token's grant:
+/// it must be live, the same client's, bound to the same key as the proof (an actor client's still its
+/// registered key), and its passkey still held.  Then the scope, room in the store and signing; only
+/// then is the token taken, which is the commit point (#159 review), the grant's expiry moved on and
+/// the rotated token stored.
 /// A token used twice, or presented by another client or with another key, means someone else holds
 /// it, so its whole family and its grant are revoked (RFC 9700 §4.14.2).  An optional <c>scope</c> may narrow what the new access token carries.
 /// </summary>

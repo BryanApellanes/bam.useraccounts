@@ -56,7 +56,7 @@ public enum RefreshTakeOutcome
 
 /// <summary>The result of taking a refresh token.</summary>
 /// <param name="Outcome">What was found.</param>
-/// <param name="Record">The token's record, for <see cref="RefreshTakeOutcome.Taken"/> and <see cref="RefreshTakeOutcome.Reused"/>.</param>
+/// <param name="Record">The token's record, for <see cref="RefreshTakeOutcome.Found"/>, <see cref="RefreshTakeOutcome.Taken"/> and <see cref="RefreshTakeOutcome.Reused"/>.</param>
 public sealed record RefreshTake(RefreshTakeOutcome Outcome, RefreshTokenRecord? Record);
 
 /// <summary>Whether a family may take one more token (<see cref="IRefreshTokenStore.RoomAsync"/>).</summary>
@@ -334,7 +334,7 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
         string owner = Owner(record);
         while ((_perOwner.TryGetValue(owner, out int held) ? held : 0) >= MaxTokensPerOwner)
         {
-            if (!ShedLargestFamily(owner, record.FamilyId, now, shed))
+            if (!ShedLargestFamily(owner, record.FamilyId, now, shed, "a person reached the limit of tokens they may hold with one client"))
             {
                 return RefreshRoom.OwnerFull;
             }
@@ -344,7 +344,7 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
         {
             // Rare: the scan for the heaviest holder runs only when the store is full.
             string heaviest = _perOwner.MaxBy(entry => entry.Value).Key;
-            if (!ShedLargestFamily(heaviest, record.FamilyId, now, shed))
+            if (!ShedLargestFamily(heaviest, record.FamilyId, now, shed, "the store reached its limit, so its heaviest holder gives way"))
             {
                 return RefreshRoom.OwnerFull;
             }
@@ -354,7 +354,7 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
     }
 
     /// <summary>Revokes the owner's largest family; false, revoking it, when that family is the one asking.</summary>
-    private bool ShedLargestFamily(string owner, string askingFamily, DateTimeOffset now, List<RefreshTokenRecord> shed)
+    private bool ShedLargestFamily(string owner, string askingFamily, DateTimeOffset now, List<RefreshTokenRecord> shed, string limit)
     {
         string largest = _ownerFamilies[owner].MaxBy(FamilySize)!;
         if (largest == askingFamily)
@@ -363,9 +363,49 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
             return false;
         }
 
-        shed.Add(_tokens[_families[largest].First()]);
+        RefreshTokenRecord named = _tokens[_families[largest].First()];
+        Bam.Logging.Log.Warn("OIDC refresh store: {0}; family {1} of grant {2} (client {3}) is shed.", limit, largest, named.GrantId, named.ClientId);
+        shed.Add(named);
         RevokeFamily(largest, now);
         return true;
+    }
+
+    /// <summary>Queue entries held, live or stale (for tests): bounded by the records held, not by traffic.</summary>
+    public int QueuedCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _expiry.Count + _forget.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removing a record leaves its queue entry until the token would have expired.  When stale entries
+    /// outnumber live ones, the queue is rebuilt from the records held, so memory follows the limits
+    /// rather than the number of refreshes in the last 30 days (#159 review).  Amortized O(1).
+    /// </summary>
+    private void CompactQueues()
+    {
+        if (_expiry.Count > (2 * _tokens.Count) + 64)
+        {
+            _expiry.Clear();
+            foreach (RefreshTokenRecord held in _tokens.Values)
+            {
+                _expiry.Enqueue(held.TokenHash, held.ExpiresAt);
+            }
+        }
+
+        if (_forget.Count > (2 * _revokedFamilies.Count) + 64)
+        {
+            _forget.Clear();
+            foreach (KeyValuePair<string, DateTimeOffset> revoked in _revokedFamilies)
+            {
+                _forget.Enqueue(revoked.Key, revoked.Value);
+            }
+        }
     }
 
     private void Insert(RefreshTokenRecord record)
@@ -377,6 +417,7 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
         Index(_ownerFamilies, owner, record.FamilyId);
         _perOwner[owner] = (_perOwner.TryGetValue(owner, out int held) ? held : 0) + 1;
         _expiry.Enqueue(record.TokenHash, record.ExpiresAt);
+        CompactQueues();
     }
 
     private static void Index(Dictionary<string, HashSet<string>> index, string key, string value)
@@ -437,6 +478,8 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
                 Remove(hash);
             }
         }
+
+        CompactQueues();
     }
 
     private void Prune(DateTimeOffset now)
@@ -536,7 +579,7 @@ public sealed class RefreshTokens
         ArgumentNullException.ThrowIfNull(shed);
         foreach (RefreshTokenRecord record in shed)
         {
-            Bam.Logging.Log.Warn("OIDC refresh: the refresh token store reached a limit, so the largest family of its heaviest holder is shed; grant {0} (client {1}, family {2}) is revoked.", record.GrantId, record.ClientId, record.FamilyId);
+            Bam.Logging.Log.Warn("OIDC refresh: grant {0} (client {1}) is revoked because the store shed its family {2} to make room.", record.GrantId, record.ClientId, record.FamilyId);
             await grants.RevokeAsync(record.GrantId, now).ConfigureAwait(false);
         }
     }

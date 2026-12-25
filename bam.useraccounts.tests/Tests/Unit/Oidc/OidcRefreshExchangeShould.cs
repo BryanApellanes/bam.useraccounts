@@ -559,7 +559,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
         .TheTest
         .ShouldPass<PersonGrantOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"another client's grant is refused for now, not made by dropping the first ({outcome.Other.Status} {outcome.Other.Error})", outcome.Other.Status == 503 && outcome.Other.Error == TokenErrors.TemporarilyUnavailable);
+            because.ItsTrue($"another client's grant is refused, telling it to sign in again, not made by dropping the first, which is within its share ({outcome.Other.Status} {outcome.Other.Error})", outcome.Other.Status == 400 && outcome.Other.Error == TokenErrors.InvalidGrant && outcome.Other.RetryAfter is null);
             because.ItsTrue("and the first client's grant stays live", outcome.FirstLiveAfterOther);
             because.ItsTrue("a new grant to the same client replaces its oldest, and drops its refresh tokens", outcome.FirstGoneAfterSame);
             because.ItsTrue($"whose refresh token no longer works ({outcome.OldRefresh.Status} {outcome.OldRefresh.Error})", outcome.OldRefresh.Status == 400);
@@ -664,8 +664,74 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
         .TheTest
         .ShouldPass<MintRefusedOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"the sign-in is told to try again ({outcome.Refused.Status} {outcome.Refused.Error})", outcome.Refused.Status == 503 && outcome.Refused.Error == TokenErrors.TemporarilyUnavailable);
+            because.ItsTrue($"the sign-in is told to start again, not to retry a spent code ({outcome.Refused.Status} {outcome.Refused.Error})", outcome.Refused.Status == 400 && outcome.Refused.Error == TokenErrors.InvalidGrant && outcome.Refused.RetryAfter is null);
             because.ItsTrue($"and leaves no live grant behind: the next sign-in, to another client, has room ({outcome.Other.Status} {outcome.Other.Error})", outcome.Other.Status == 200);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void MakeTheClientOverItsShareGiveWay()
+    {
+        When.A<string>("fills a person's limit of four grants with one grant to client other and three to client sample, then signs in to a third client (#159 review r3)", () => "fair share", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit(maxGrantsPerPerson: 4);
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            string otherCode = kit.Code("other", new[] { OidcScopes.OpenId, OidcScopes.OfflineAccess }, redirect: OidcTokenKit.OtherRedirect);
+            TokenResult other = kit.Redeem(OidcTokenKit.Form(otherCode, "other", OidcTokenKit.OtherRedirect), kit.ProofNow(key));
+            TokenSet heavyOldest = kit.RedeemOffline(key);
+            string heavyOldestGrant = kit.Keys.Verify(heavyOldest.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            kit.RedeemOffline(key);
+            kit.RedeemOffline(key);
+            string thirdCode = kit.Code("third", new[] { OidcScopes.OpenId }, redirect: OidcTokenKit.ThirdRedirect);
+            TokenResult third = kit.Redeem(OidcTokenKit.Form(thirdCode, "third", OidcTokenKit.ThirdRedirect), kit.ProofNow(key));
+            bool heavyOldestGone = kit.Grants.FindAsync(heavyOldestGrant).GetAwaiter().GetResult() is null;
+            TokenResult otherRefresh = kit.UseRefresh(OidcTokenKit.RefreshForm(other.Tokens!.RefreshToken!, "other"), kit.ProofNow(key));
+            return new FairShareOutcome(third, heavyOldestGone, otherRefresh);
+        })
+        .TheTest
+        .ShouldPass<FairShareOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the third client's sign-in succeeds ({outcome.Third.Status} {outcome.Third.Error})", outcome.Third.Status == 200);
+            because.ItsTrue("by dropping the oldest grant of the client holding more than its share", outcome.HeavyOldestGone);
+            because.ItsTrue($"while the client within its share keeps a live grant that refreshes ({outcome.OtherRefresh.Status} {outcome.OtherRefresh.Error})", outcome.OtherRefresh.Status == 200);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepTheQueuesBoundedByWhatIsHeld()
+    {
+        When.A<string>("extends one grant a thousand times, and adds then revokes five hundred token families (#159 review r3)", () => "queues", (_) =>
+        {
+            DateTimeOffset now = OidcTokenKit.Now;
+            InMemoryGrantStore grants = new InMemoryGrantStore();
+            grants.AddAsync(Grant("g", now), now).GetAwaiter().GetResult();
+            for (int i = 1; i <= 1000; i++)
+            {
+                DateTimeOffset at = now.AddSeconds(i);
+                grants.ExtendAsync("g", at + RefreshTokens.Lifetime, at).GetAwaiter().GetResult();
+            }
+
+            int grantQueue = grants.QueuedCount;
+            InMemoryRefreshTokenStore tokens = new InMemoryRefreshTokenStore();
+            for (int i = 0; i < 500; i++)
+            {
+                tokens.AddAsync(Record("h" + i, "f" + i, now), now).GetAwaiter().GetResult();
+                tokens.RevokeFamilyAsync("f" + i, now).GetAwaiter().GetResult();
+            }
+
+            bool grantStillLive = grants.FindAsync("g").GetAwaiter().GetResult()?.LiveAt(now + RefreshTokens.Lifetime) == true;
+            return new QueueOutcome(grantQueue, grantStillLive, tokens.QueuedCount, tokens.Count);
+        })
+        .TheTest
+        .ShouldPass<QueueOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"an extended grant keeps one queue entry ({outcome.GrantQueue})", outcome.GrantQueue == 1);
+            because.ItsTrue("and still lives to its latest expiry", outcome.GrantStillLive);
+            because.ItsTrue($"revoked families' token entries are compacted away ({outcome.TokenQueue} queued: 500 revoked ids plus at most 64 stale, {outcome.TokensHeld} held)", outcome.TokensHeld == 0 && outcome.TokenQueue <= 500 + 64 + 1);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -833,6 +899,10 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
     private sealed record ShedAtRefreshOutcome(TokenResult Refreshed, bool FirstLive);
 
     private sealed record MintRefusedOutcome(TokenResult Refused, TokenResult Other);
+
+    private sealed record FairShareOutcome(TokenResult Third, bool HeavyOldestGone, TokenResult OtherRefresh);
+
+    private sealed record QueueOutcome(int GrantQueue, bool GrantStillLive, int TokenQueue, int TokensHeld);
 
     private sealed record TwoGrantsOutcome(bool SecondHasToken, bool FirstLive, bool SecondLive);
 
