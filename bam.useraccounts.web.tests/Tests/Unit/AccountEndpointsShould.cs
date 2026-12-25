@@ -584,6 +584,43 @@ public class AccountEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void CountIpv6ClientsByTheirSlash64()
+    {
+        When.A<AccountRateLimitOptions>("partitions requests from IPv6 addresses in one /64 and another, IPv4 and IPv4-mapped IPv6, and with limits off (bam.useraccounts#149)", () => new AccountRateLimitOptions(), (limits) =>
+        {
+            AccountRateLimitOptions off = new AccountRateLimitOptions { Enabled = false };
+            return new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["a"] = Key("2001:db8:1:2::1", limits),
+                ["b"] = Key("2001:db8:1:2:ffff:abcd:1234:5678", limits),
+                ["other"] = Key("2001:db8:1:3::1", limits),
+                ["v4"] = Key("203.0.113.7", limits),
+                ["mapped"] = Key("::ffff:203.0.113.7", limits),
+                ["none"] = Key(null, limits),
+                ["off"] = Key("2001:db8:1:2::1", off),
+            };
+        })
+        .TheTest
+        .ShouldPass<Dictionary<string, string>>((because, keys) =>
+        {
+            because.ItsTrue($"two addresses in one /64 share a partition ({keys["a"]}, {keys["b"]})", keys["a"] == keys["b"] && keys["a"] == "2001:db8:1:2::/64");
+            because.ItsTrue($"another /64 gets its own ({keys["other"]})", keys["other"] != keys["a"]);
+            because.ItsTrue($"IPv4 is itself and IPv4-mapped IPv6 joins it ({keys["v4"]}, {keys["mapped"]})", keys["v4"] == "203.0.113.7" && keys["mapped"] == keys["v4"]);
+            because.ItsTrue($"no address is one shared partition ({keys["none"]})", keys["none"] == "unknown");
+            because.ItsTrue($"with limits off nothing is partitioned by address ({keys["off"]})", keys["off"] == "unlimited");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static string Key(string? address, AccountRateLimitOptions limits)
+    {
+        Microsoft.AspNetCore.Http.DefaultHttpContext context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Connection.RemoteIpAddress = address is null ? null : IPAddress.Parse(address);
+        return AccountWebRegistration.Partition(context, limits, limits.PermitLimit).PartitionKey;
+    }
+
+    [UnitTest]
     public void AnswerHandleAvailabilityOnlyWhenTheHostAllowsIt()
     {
         When.A<AccountHost>("is asked whether handles are available",
