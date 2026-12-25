@@ -598,7 +598,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         {
             Issuer = Issuer,
             CreateSigningKeyIfMissing = true,
-            Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } },
+            Clients = new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true, AllowOfflineAccess = true } },
             Resources = new[]
             {
                 new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" },
@@ -657,10 +657,10 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             Issuer = Issuer,
             CreateSigningKeyIfMissing = true,
             Clients = actorClient is null
-                ? new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true } }
+                ? new[] { new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true, AllowOfflineAccess = true } }
                 : new[]
                 {
-                    new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true },
+                    new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true, AllowOfflineAccess = true },
                     new OidcClientRecord { ClientId = actorClient, Name = actorClient, RedirectUris = new[] { Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient },
                 },
             Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },

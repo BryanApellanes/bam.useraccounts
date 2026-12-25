@@ -336,6 +336,28 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void LeaveOfflineAccessOffTheConsentPageForAClientNotAllowedIt()
+    {
+        When.A<string>("a client without AllowOfflineAccess asks for openid and offline_access (bam.useraccounts#160)",
+            () => Authorize().Replace("client_id=sample", "client_id=lookalike", StringComparison.Ordinal).Replace("scope=openid%20profile", "scope=openid%20offline_access", StringComparison.Ordinal), (path) =>
+        {
+            using AccountHost host = OidcHost(approve: false);
+            string cookie = host.SignUp("hana", "Hana", new SyntheticAuthenticator()).SessionCookie!;
+            AccountReply toConsent = host.Get(path, cookie);
+            AccountReply page = toConsent.Location is null ? toConsent : host.Get(toConsent.Location, cookie);
+            return new OfflineConsentOutcome(toConsent, page);
+        })
+        .TheTest
+        .ShouldPass<OfflineConsentOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the sign-in goes on to consent rather than failing ({outcome.ToConsent.Status} {outcome.ToConsent.Location})", outcome.ToConsent.Status == HttpStatusCode.Redirect && outcome.Page.Status == HttpStatusCode.OK);
+            because.ItsTrue("and the page doesn't offer to stay connected", !outcome.Page.Body.Contains("Stay connected", StringComparison.Ordinal));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void DescribeEmailAndOfflineAccessInPlainWords()
     {
         When.A<string>("reads the consent page for openid, email and offline_access (bam.useraccounts#112)", () => Authorize().Replace("scope=openid%20profile", "scope=openid%20email%20offline_access", StringComparison.Ordinal), (path) =>
@@ -667,7 +689,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             MaxLiveCodesPerPerson = maxLiveCodes,
             Clients = new[]
             {
-                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true },
+                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true, AllowOfflineAccess = true },
                 new OidcClientRecord { ClientId = "lookalike", Name = "OIDC sampel", RedirectUris = new[] { Redirect }, Verified = false },
                 new OidcClientRecord { ClientId = "registered", Name = "Three Headz", RedirectUris = new[] { Redirect }, Verified = true, Origin = OidcClientOrigin.Dynamic }
             },
@@ -758,4 +780,6 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
     private sealed record RemovedOutcome(string Path, AccountReply Before, AccountReply Removed, AccountReply Silent, AccountReply Interactive, AccountReply Survivor);
 
     private sealed record CodeOutcome(AccountReply Reply, Dictionary<string, StringValues> Parameters, CodeTake Take, CodeTake Again);
+
+    private sealed record OfflineConsentOutcome(AccountReply ToConsent, AccountReply Page);
 }

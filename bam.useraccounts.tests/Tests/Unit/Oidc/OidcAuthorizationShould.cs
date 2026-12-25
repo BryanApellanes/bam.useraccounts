@@ -62,6 +62,30 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void DropOfflineAccessForAClientNotAllowedIt()
+    {
+        When.A<AuthorizationRequestValidator>("validates offline_access for a client without AllowOfflineAccess and one with it (bam.useraccounts#160)", () =>
+        {
+            OidcIssuerOptions options = Options(Client(), Client() with { ClientId = "offline", AllowOfflineAccess = true });
+            return new AuthorizationRequestValidator(new ConfiguredOidcClients(options.Clients), new ConfiguredProtectedResources(options.Resources));
+        }, (validator) => new OfflineScopeOutcome(
+            Check(validator, QueryWith(("scope", "openid offline_access"))),
+            Check(validator, QueryWith(("scope", "offline_access"))),
+            Check(validator, QueryWith(("scope", "openid offline_access"), ("client_id", "offline")))))
+        .TheTest
+        .ShouldPass<OfflineScopeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the client not allowed it still signs in, without the scope ({outcome.Dropped.Kind} {string.Join(" ", outcome.Dropped.Request?.Scopes ?? new List<string>())})",
+                outcome.Dropped.Kind == AuthorizationCheckKind.Valid && string.Join(" ", outcome.Dropped.Request!.Scopes) == "openid");
+            because.ItsTrue($"asking for nothing else is a missing scope ({outcome.Alone.Error})", outcome.Alone.Error == AuthorizationErrors.InvalidScope);
+            because.ItsTrue($"the client allowed it keeps it ({string.Join(" ", outcome.Kept.Request?.Scopes ?? new List<string>())})",
+                outcome.Kept.Kind == AuthorizationCheckKind.Valid && string.Join(" ", outcome.Kept.Request!.Scopes) == "openid offline_access");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void AcceptTheWriteScopeOnlyForTheResourceThatHasIt()
     {
         When.A<AuthorizationRequestValidator>("validates mcp:read mcp:write for bambot's MCP resource, and mcp:write for userinfo", Validator, (validator) =>
@@ -436,4 +460,6 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
     private sealed record OptionsOutcome(Dictionary<string, bool> Accepted, bool LoopbackWithPort);
 
     private sealed record WriteScopeOutcome(AuthorizationRequestCheck Mcp, AuthorizationRequestCheck Userinfo);
+
+    private sealed record OfflineScopeOutcome(AuthorizationRequestCheck Dropped, AuthorizationRequestCheck Alone, AuthorizationRequestCheck Kept);
 }

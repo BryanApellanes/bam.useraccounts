@@ -140,6 +140,11 @@ public sealed class AuthorizationRequestValidator
             {
                 continue;
             }
+            if (scope == OidcScopes.OfflineAccess && !client.AllowOfflineAccess)
+            {
+                // Not an error: the client signs in as asked, without a refresh token (bam.useraccounts#160).
+                continue;
+            }
             if ((!OidcScopes.All.Contains(scope) && !resource.Scopes.ContainsKey(scope)) || !client.MayAskFor(scope))
             {
                 return Fail(client, redirectUri, state, AuthorizationErrors.InvalidScope, "A requested scope is not offered for this resource.");

@@ -63,6 +63,8 @@ public class DynamicClientRecord : KeyedAuditRepoData
             Verified = false,
             Blocked = Blocked,
             AllowedScopes = Split(AllowedScopes),
+            // ClientRegistrationPolicy keeps offline_access only with the refresh_token grant (bam.useraccounts#160).
+            AllowOfflineAccess = Split(AllowedScopes).Contains(OidcScopes.OfflineAccess, StringComparer.Ordinal),
             AllowedResources = Split(AllowedResources),
             CreatedUtc = CreatedUtc,
             LastUsedUtc = LastUsedUtc

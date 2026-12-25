@@ -121,13 +121,15 @@ public sealed class TokenExchange
             return TokenResult.Failed(400, TokenErrors.InvalidGrant, "The passkey used to sign in is no longer held.");
         }
 
+        // A code issued while the client could hold refresh tokens doesn't give it one after that's turned off (#160).
+        IReadOnlyList<string> scopes = client.Client!.AllowOfflineAccess ? context.Scopes : context.Scopes.Where(scope => scope != OidcScopes.OfflineAccess).ToList();
         GrantRecord grant = new GrantRecord
         {
             GrantId = Guid.NewGuid().ToString("N"),
             Handle = context.Handle,
             ClientId = context.ClientId,
             Resource = context.Resource,
-            Scopes = context.Scopes,
+            Scopes = scopes,
             Jkt = binding.Jkt,
             CredentialId = context.CredentialId,
             Tenant = context.Tenant,
@@ -136,7 +138,7 @@ public sealed class TokenExchange
             CodeIssued = context.IssuedAt,
             AuthTime = context.AuthTime,
             // With offline_access the grant lives as long as its refresh token, and each refresh moves both on (#112).
-            ExpiresAt = now + (context.Scopes.Contains(OidcScopes.OfflineAccess) ? RefreshTokens.Lifetime : OidcTokenIssuer.AccessTokenLifetime),
+            ExpiresAt = now + (scopes.Contains(OidcScopes.OfflineAccess) ? RefreshTokens.Lifetime : OidcTokenIssuer.AccessTokenLifetime),
         };
         GrantAddResult added = await _grants.AddAsync(grant, now).ConfigureAwait(false);
         if (added.Outcome == GrantAddOutcome.CodeRevoked || added.Outcome == GrantAddOutcome.CutOff)

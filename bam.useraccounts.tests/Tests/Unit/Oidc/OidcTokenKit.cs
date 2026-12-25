@@ -35,7 +35,7 @@ internal sealed class OidcTokenKit
             Issuer = Issuer,
             Clients = new[]
             {
-                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { OidcAuthorizationShould.Redirect } },
+                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, AllowOfflineAccess = true },
                 new OidcClientRecord { ClientId = "other", Name = "Other", RedirectUris = new[] { OtherRedirect } },
                 new OidcClientRecord { ClientId = "third", Name = "Third", RedirectUris = new[] { ThirdRedirect } },
                 new OidcClientRecord { ClientId = "blocked", Name = "Blocked", RedirectUris = new[] { OidcAuthorizationShould.Redirect }, Blocked = true },
@@ -62,13 +62,17 @@ internal sealed class OidcTokenKit
         RefreshStore = refreshStore ?? new InMemoryRefreshTokenStore();
         RefreshTokens refresh = new RefreshTokens(wrapRefreshStore is null ? RefreshStore : wrapRefreshStore(RefreshStore));
         OidcTokenIssuer issuer = new OidcTokenIssuer(Keys, Options, People, Clock);
-        ClientAuthentication clients = new ClientAuthentication(new ConfiguredOidcClients(Options.Clients), KeySetResolver, AssertionNonces, Options, Clock);
+        ClientStore = new KitClientStore(new ConfiguredOidcClients(Options.Clients));
+        ClientAuthentication clients = new ClientAuthentication(ClientStore, KeySetResolver, AssertionNonces, Options, Clock);
         DpopProofVerifier dpop = new DpopProofVerifier(DpopNonces, Clock);
         Exchange = new TokenExchange(clients, dpop, Codes, Grants, Credentials, issuer, refresh, Options, Clock);
         Refresh = new RefreshExchange(clients, dpop, refresh, Grants, Credentials, issuer, Options, Clock);
     }
 
     public InMemoryRefreshTokenStore RefreshStore { get; }
+
+    /// <summary>The clients, where a test can withdraw a client's <c>AllowOfflineAccess</c> (bam.useraccounts#160).</summary>
+    public KitClientStore ClientStore { get; }
 
     public RefreshExchange Refresh { get; }
 
@@ -195,6 +199,22 @@ internal sealed class OidcTokenKit
     {
         string code = Code(scopes: scopes ?? new[] { OidcScopes.OpenId, OidcScopes.Profile, OidcScopes.OfflineAccess });
         return Redeem(Form(code), ProofNow(key)).Tokens ?? throw new InvalidOperationException("no tokens");
+    }
+}
+
+/// <summary>The configured clients, with <c>AllowOfflineAccess</c> withdrawn from the ones a test names.</summary>
+internal sealed class KitClientStore : IOidcClientStore
+{
+    private readonly IOidcClientStore _inner;
+
+    public KitClientStore(IOidcClientStore inner) => _inner = inner;
+
+    public HashSet<string> OfflineWithdrawn { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+    public async Task<OidcClientRecord?> FindAsync(string clientId)
+    {
+        OidcClientRecord? client = await _inner.FindAsync(clientId);
+        return client is not null && OfflineWithdrawn.Contains(clientId) ? client with { AllowOfflineAccess = false } : client;
     }
 }
 

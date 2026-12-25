@@ -71,6 +71,12 @@ public sealed class RefreshExchange
             return client.Failure;
         }
 
+        if (!client.Client!.AllowOfflineAccess)
+        {
+            // The client may no longer hold refresh tokens (bam.useraccounts#160): it signs the person in again.
+            return TokenResult.Failed(400, TokenErrors.InvalidGrant, "This client may not use refresh tokens.");
+        }
+
         if (string.IsNullOrEmpty(dpopProof))
         {
             return TokenResult.Failed(400, TokenErrors.InvalidDpopProof, "A DPoP proof is required.");
