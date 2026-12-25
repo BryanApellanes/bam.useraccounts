@@ -504,7 +504,10 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             AccountReply otherPerson = host.Get(next, otherCookie);
             AccountReply forged = host.Get(path + "&prompt=consent&" + ConsentGivenTickets.Parameter + "=forged", cookie);
             AccountReply silent = host.Get(path + "&prompt=none%20consent", cookie);
-            return new ConsentAgainOutcome(firstNext, stored, asked, next, back, moved, otherPerson, forged, silent);
+            // The ticket only cancels the extra ask: once Ivy's stored consent is gone, a still-valid ticket can't stand in for it.
+            host.Services.GetRequiredService<IConsentStore>().Remove("ivy", "sample", Resource);
+            AccountReply revoked = host.Get(next, cookie);
+            return new ConsentAgainOutcome(firstNext, stored, asked, next, back, moved, otherPerson, forged, silent, revoked);
         })
         .TheTest
         .ShouldPass<ConsentAgainOutcome>((because, outcome) =>
@@ -519,6 +522,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
             because.ItsTrue($"a forged ticket asks again, and the consent page doesn't get it ({outcome.Forged.Location})",
                 outcome.Forged.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal) && !Params(outcome.Forged.Location).ContainsKey(ConsentGivenTickets.Parameter));
             because.ItsTrue($"prompt=none can't be combined with consent ({outcome.Silent.Location})", Params(outcome.Silent.Location)["error"] == "invalid_request");
+            because.ItsTrue($"a valid ticket doesn't replace consent that has since been removed ({outcome.Revoked.Location})", outcome.Revoked.Location!.StartsWith(OidcRoutes.Consent + "?", StringComparison.Ordinal));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -721,7 +725,7 @@ public class OidcAuthorizeShould : UnitTestMenuContainer
 
     private sealed record FreshSignInOutcome(AccountReply Forced, string Back, AccountReply OldSessionBack, AccountReply FreshBack, AccountReply Moved, AccountReply Forged);
 
-    private sealed record ConsentAgainOutcome(string FirstNext, AccountReply Stored, AccountReply Asked, string Next, AccountReply Back, AccountReply Moved, AccountReply OtherPerson, AccountReply Forged, AccountReply Silent);
+    private sealed record ConsentAgainOutcome(string FirstNext, AccountReply Stored, AccountReply Asked, string Next, AccountReply Back, AccountReply Moved, AccountReply OtherPerson, AccountReply Forged, AccountReply Silent, AccountReply Revoked);
 
     private sealed record PromptOutcome(AccountReply WithinWindow, AccountReply Login, AccountReply Silent, AccountReply NoSession, AccountReply AfterSignIn);
 
