@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using Bam.Encryption.Cose;
@@ -269,7 +270,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     }
 
     // The shape every begin issues: 16 random bytes, base64url, 22 characters (PasskeyCeremonyId).
-    private static bool IsCeremonyId(string? ceremonyId) => PasskeyCeremonyId.IsWellFormed(ceremonyId);
+    private static bool IsCeremonyId([NotNullWhen(true)] string? ceremonyId) => PasskeyCeremonyId.IsWellFormed(ceremonyId);
 
     // The ceremony id comes first so the handle (the variable-length part) can't run into it: two different
     // (ceremony id, handle) pairs never make the same key, since completion accepts only a fixed-length base64url id

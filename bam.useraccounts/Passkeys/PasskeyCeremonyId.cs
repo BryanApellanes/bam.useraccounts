@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using Bam.Encryption.WebAuthn;
 
@@ -23,7 +24,7 @@ internal static class PasskeyCeremonyId
     /// <summary>Whether the id has the shape <see cref="New"/> issues.</summary>
     /// <param name="ceremonyId">The id a completion carries.</param>
     /// <returns>True for 22 base64url characters.</returns>
-    public static bool IsWellFormed(string? ceremonyId)
+    public static bool IsWellFormed([NotNullWhen(true)] string? ceremonyId)
     {
         return ceremonyId is { Length: Length } && ceremonyId.All(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_');
     }

@@ -306,8 +306,9 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
             PinnedPasskeySignIn signIn = new PinnedPasskeySignIn(Options(), Pin(pinned), challenges, new InMemoryPasskeyCounterStore(), new DetachedSignatureVerifier());
             PasskeyRequestOptions begun = signIn.Begin();
             byte[] challenge = Decode(begun.Challenge);
+            string issuedId = begun.CeremonyId!;
             Dictionary<string, PasskeyVerificationFailure?> malformed = new Dictionary<string, PasskeyVerificationFailure?>(StringComparer.Ordinal);
-            foreach (string id in new[] { "not-issued", begun.CeremonyId + "A", begun.CeremonyId[..21], begun.CeremonyId[..21] + "=", begun.CeremonyId[..21] + "+", begun.CeremonyId[..21] + ":", new string(' ', 22) })
+            foreach (string id in new[] { "not-issued", issuedId + "A", issuedId[..21], issuedId[..21] + "=", issuedId[..21] + "+", issuedId[..21] + ":", new string(' ', 22) })
             {
                 malformed[id] = signIn.Complete(pinned.Assert(challenge, ceremonyId: id)).Failure;
             }
