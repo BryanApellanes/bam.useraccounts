@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using Bam.Encryption.Cose;
@@ -160,7 +159,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     /// <inheritdoc />
     public PasskeySignInResult CompleteAssertion(PasskeyAssertionResponse? response)
     {
-        if (response is null || !IsCeremonyId(response.CeremonyId) || string.IsNullOrEmpty(response.Id))
+        if (response is null || !PasskeyCeremonyId.IsWellFormed(response.CeremonyId) || string.IsNullOrEmpty(response.Id))
         {
             // Nothing is taken, as for registration (bam.useraccounts#80): an id no begin could have issued, oversized
             // or ':'-bearing, never reaches a store lookup.
@@ -269,12 +268,10 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         };
     }
 
-    // The shape every begin issues: 16 random bytes, base64url, 22 characters (PasskeyCeremonyId).
-    private static bool IsCeremonyId([NotNullWhen(true)] string? ceremonyId) => PasskeyCeremonyId.IsWellFormed(ceremonyId);
 
     // The ceremony id comes first so the handle (the variable-length part) can't run into it: two different
     // (ceremony id, handle) pairs never make the same key, since completion accepts only a fixed-length base64url id
-    // (IsCeremonyId).
+    // (PasskeyCeremonyId.IsWellFormed).
     private static string RegistrationKey(string prefix, string ceremonyId, string personHandle)
     {
         return prefix + ceremonyId + ":" + personHandle;
@@ -283,7 +280,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     private PasskeyRegistrationResult Complete(string personHandle, PasskeyRegistrationResponse? response, bool additional)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(personHandle);
-        if (response is null || !IsCeremonyId(response.CeremonyId))
+        if (response is null || !PasskeyCeremonyId.IsWellFormed(response.CeremonyId))
         {
             // Nothing is taken: a completion that names no ceremony, or something no begin could have issued, can't
             // consume anyone's, and an oversized or ':'-bearing id never reaches a store lookup.

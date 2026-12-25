@@ -74,7 +74,7 @@ public sealed record OidcClientRecord
     /// A client without it that asks for <c>offline_access</c> has the scope dropped at authorize, so its sign-in
     /// still works, the consent page doesn't mention it, and no refresh token is issued.  Turning it off later ends
     /// the client's existing refresh tokens and their grants at their next use, so turning it back on revives none.  A registered client has it when it registered <c>offline_access</c> with the
-    /// <c>refresh_token</c> grant.
+    /// <c>refresh_token</c> grant, unless <see cref="OidcIssuerOptions.RegistrationOfflineAccess"/> is false.
     /// </summary>
     public bool AllowOfflineAccess { get; init; }
 
