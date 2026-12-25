@@ -161,7 +161,9 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             JObject tokens = JObject.Parse(host.Send(TokenRequest(Form(CodeFor(host, cookie, key, "openid offline_access")), Proof(key, "POST", TokenUrl))).Body);
             AccountReply anonymous = host.Get(OidcRoutes.ConnectedApps);
             AccountReply listed = host.Get(OidcRoutes.ConnectedApps, cookie);
-            string grantId = JObject.Parse(listed.Body)["apps"]?[0]?["grantId"]?.ToString() ?? "none";
+            string grantId = JObject.Parse(listed.Body)["apps"]?[0]?["appId"]?.ToString() ?? "none";
+            IConsentStore consent = host.Services.GetRequiredService<IConsentStore>();
+            consent.Approve(handle, "sample", Resource, new[] { "openid" }, DateTime.UtcNow);
             HttpRequestMessage headerless = new HttpRequestMessage(HttpMethod.Delete, OidcRoutes.ConnectedApps + "/" + grantId);
             headerless.Headers.Add("Cookie", cookie);
             AccountReply noHeader = host.Send(headerless);
@@ -170,7 +172,8 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             AccountReply disconnected = host.Delete(OidcRoutes.ConnectedApps + "/" + grantId, cookie);
             AccountReply after = host.Get(OidcRoutes.ConnectedApps, cookie);
             AccountReply refreshed = host.Send(TokenRequest(RefreshForm(tokens["refresh_token"]!.ToString()), Proof(key, "POST", TokenUrl)));
-            return new ConnectedOutcome(anonymous, listed, noHeader, byBob, page, disconnected, after, refreshed);
+            bool consentGone = consent.Find(handle, "sample", Resource) is null;
+            return new ConnectedOutcome(anonymous, listed, noHeader, byBob, page, disconnected, after, refreshed, consentGone);
         })
         .TheTest
         .ShouldPass<ConnectedOutcome>((because, outcome) =>
@@ -185,6 +188,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             because.ItsTrue($"the person's disconnect succeeds ({outcome.Disconnected.Status})", outcome.Disconnected.Status == HttpStatusCode.NoContent);
             because.ItsTrue($"the list is then empty ({outcome.After.Body})", JObject.Parse(outcome.After.Body)["apps"]?.Count() == 0);
             because.ItsTrue($"and the app's refresh token is dead ({outcome.Refreshed.Status})", outcome.Refreshed.Status == HttpStatusCode.BadRequest);
+            because.ItsTrue("and the host's consent store forgot the approval", outcome.ConsentGone);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -686,7 +690,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
 
     private sealed record RefreshOutcome(AccountReply Token, AccountReply Refreshed, AccountReply UserInfo, AccountReply Replay, AccountReply WithoutOffline);
     private sealed record RevokeRouteOutcome(AccountReply Revoked, AccountReply Refreshed, AccountReply UserInfo, AccountReply Unknown, List<AccountReply> Missing, AccountReply BadClient, string? Advertised);
-    private sealed record ConnectedOutcome(AccountReply Anonymous, AccountReply Listed, AccountReply NoHeader, AccountReply ByBob, AccountReply Page, AccountReply Disconnected, AccountReply After, AccountReply Refreshed);
+    private sealed record ConnectedOutcome(AccountReply Anonymous, AccountReply Listed, AccountReply NoHeader, AccountReply ByBob, AccountReply Page, AccountReply Disconnected, AccountReply After, AccountReply Refreshed, bool ConsentGone);
     private sealed record SplitOutcome(AccountReply BadCode, AccountReply Token, string? Name, bool PersistedConsent);
 
     private sealed record FlowOutcome(AccountReply Token, AccountReply Get, AccountReply Post, AccountReply Email);

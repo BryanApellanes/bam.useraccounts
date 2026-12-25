@@ -98,7 +98,7 @@ public class GrantRevocationShould : UnitTestMenuContainer
     [UnitTest]
     public void DisconnectTheWholeAppForOnlyItsOwnerAndForgetTheConsent()
     {
-        When.A<string>("alice signs in to the sample twice and to another app once; bob tries to disconnect the sample, then alice does (bam.useraccounts#112 review)", () => "disconnect", (_) =>
+        When.A<string>("alice signs in to the sample twice, to it for another resource and to another app; bob disconnects the sample, then alice does (bam.useraccounts#112 reviews)", () => "disconnect", (_) =>
         {
             OidcTokenKit kit = new OidcTokenKit();
             using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -112,16 +112,20 @@ public class GrantRevocationShould : UnitTestMenuContainer
             string otherCode = kit.Code("other", new[] { OidcScopes.OpenId }, redirect: OidcTokenKit.OtherRedirect);
             kit.Redeem(OidcTokenKit.Form(otherCode, "other", OidcTokenKit.OtherRedirect), kit.ProofNow(key));
             GrantRecord grant = kit.Grants.FindAsync(GrantOf(kit, older)).GetAwaiter().GetResult()!;
-            // Alice's grant to the sample for another resource is another app; bob's own grant to the sample is his.
             GrantRecord otherResource = grant with { GrantId = "alice-mcp", Resource = "https://test.bambot.net/mcp", CodeHash = "h-mcp", Created = kit.Clock.GetUtcNow() };
             GrantRecord bobs = grant with { GrantId = "bob-sample", Handle = "bob", CodeHash = "h-bob" };
             kit.Grants.AddAsync(otherResource, kit.Clock.GetUtcNow()).GetAwaiter().GetResult();
             kit.Grants.AddAsync(bobs, kit.Clock.GetUtcNow()).GetAwaiter().GetResult();
-            consent.Approve(OidcTokenKit.Handle, grant.ClientId, grant.Resource, grant.Scopes, kit.Clock.GetUtcNow().UtcDateTime);
+            consent.Approve(OidcTokenKit.Handle, grant.ClientId, grant.Resource, grant.Scopes, OidcTokenKit.Now.UtcDateTime);
+            kit.Clock.Advance(TimeSpan.FromSeconds(1));
+            string sampleApp = ConnectedApp.IdOf(grant.ClientId, grant.Resource);
             List<ConnectedApp> listed = revocation.AppsAsync(OidcTokenKit.Handle, clients).GetAwaiter().GetResult().ToList();
-            DisconnectOutcome byBob = revocation.DisconnectAsync("bob", grant.GrantId).GetAwaiter().GetResult();
-            DisconnectOutcome byAlice = revocation.DisconnectAsync(OidcTokenKit.Handle, grant.GrantId).GetAwaiter().GetResult();
-            DisconnectOutcome again = revocation.DisconnectAsync(OidcTokenKit.Handle, GrantOf(kit, newer)).GetAwaiter().GetResult();
+            DisconnectOutcome byBob = revocation.DisconnectAsync("bob", sampleApp).GetAwaiter().GetResult();
+            bool aliceLiveAfterBob = kit.Grants.FindAsync(grant.GrantId).GetAwaiter().GetResult()!.LiveAt(kit.Clock.GetUtcNow());
+            bool consentAfterBob = consent.Find(OidcTokenKit.Handle, grant.ClientId, grant.Resource) is not null;
+            DisconnectOutcome byAlice = revocation.DisconnectAsync(OidcTokenKit.Handle, sampleApp).GetAwaiter().GetResult();
+            DisconnectOutcome again = revocation.DisconnectAsync(OidcTokenKit.Handle, sampleApp).GetAwaiter().GetResult();
+            DisconnectOutcome garbage = revocation.DisconnectAsync(OidcTokenKit.Handle, "not an id").GetAwaiter().GetResult();
             DateTimeOffset now = kit.Clock.GetUtcNow();
             GrantRecord olderAfter = kit.Grants.FindAsync(GrantOf(kit, older)).GetAwaiter().GetResult()!;
             bool newerLive = kit.Grants.FindAsync(GrantOf(kit, newer)).GetAwaiter().GetResult()!.LiveAt(now);
@@ -130,23 +134,184 @@ public class GrantRevocationShould : UnitTestMenuContainer
             bool consentGone = consent.Find(OidcTokenKit.Handle, grant.ClientId, grant.Resource) is null;
             bool otherResourceLive = kit.Grants.FindAsync("alice-mcp").GetAwaiter().GetResult()!.LiveAt(now);
             bool bobsLive = kit.Grants.FindAsync("bob-sample").GetAwaiter().GetResult()!.LiveAt(now);
-            return new DisconnectTestOutcome(listed, GrantOf(kit, older), byBob, byAlice, again, olderAfter.RevokedBy, newerLive, newerRefresh, left, consentGone, otherResourceLive, bobsLive);
+            return new DisconnectTestOutcome(listed, sampleApp, byBob, aliceLiveAfterBob && consentAfterBob, byAlice, again, garbage, olderAfter.RevokedBy, newerLive, newerRefresh, left, consentGone, otherResourceLive, bobsLive);
         })
         .TheTest
         .ShouldPass<DisconnectTestOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"two sign-ins to the sample list as one app, earliest first ({string.Join(", ", outcome.Listed.Select(app => app.ClientId + "x" + app.Grants))})",
-                outcome.Listed.Count == 3 && outcome.Listed[0].ClientId == "sample" && outcome.Listed[0].Grants == 2 && outcome.Listed[0].GrantId == outcome.Older && outcome.Listed[1].ClientId == "other"
-                && outcome.Listed[2].ClientId == "sample" && outcome.Listed[2].Grants == 1);
+            because.ItsTrue($"two sign-ins to the sample list as one app, earliest first, named by client and resource ({string.Join(", ", outcome.Listed.Select(app => app.ClientId + "x" + app.Grants))})",
+                outcome.Listed.Count == 3 && outcome.Listed[0].ClientId == "sample" && outcome.Listed[0].Grants == 2 && outcome.Listed[0].Id == outcome.SampleApp && outcome.Listed[0].Approved
+                && outcome.Listed[1].ClientId == "other" && outcome.Listed[2].ClientId == "sample" && outcome.Listed[2].Grants == 1 && !outcome.Listed[2].Approved);
             because.ItsTrue("named from the client store, staying connected", outcome.Listed[0].Name == "Sample app" && outcome.Listed[0].Verified && outcome.Listed[0].StaysConnected && !outcome.Listed[1].StaysConnected);
-            because.ItsTrue($"another person can't disconnect it, even holding a grant to the same app ({outcome.ByBob})", outcome.ByBob == DisconnectOutcome.NotFound && outcome.BobsLive);
-            because.ItsTrue("the same client for another resource is another app and stays connected", outcome.OtherResourceLive);
-            because.ItsTrue($"the person can ({outcome.ByAlice}, by {outcome.By})", outcome.ByAlice == DisconnectOutcome.Disconnected && outcome.By == GrantRevokers.Person);
+            because.ItsTrue($"bob's disconnect ends only his own grant ({outcome.ByBob})", outcome.ByBob == DisconnectOutcome.Disconnected && !outcome.BobsLive && outcome.AliceUntouchedByBob);
+            because.ItsTrue($"alice's disconnects the app ({outcome.ByAlice}, by {outcome.By})", outcome.ByAlice == DisconnectOutcome.Disconnected && outcome.By == GrantRevokers.Person);
             because.ItsTrue("the second sign-in ends too", !outcome.NewerLive);
             because.ItsTrue($"so its refresh token no longer works ({outcome.NewerRefresh.Status} {outcome.NewerRefresh.Error})", outcome.NewerRefresh.Status == 400);
-            because.ItsTrue($"a second disconnect finds nothing ({outcome.Again})", outcome.Again == DisconnectOutcome.NotFound);
+            because.ItsTrue($"a second disconnect finds nothing, nor does a malformed id ({outcome.Again}, {outcome.Garbage})", outcome.Again == DisconnectOutcome.NotFound && outcome.Garbage == DisconnectOutcome.NotFound);
+            because.ItsTrue("the same client for another resource is another app and stays connected", outcome.OtherResourceLive);
             because.ItsTrue($"the other apps are left ({string.Join(", ", outcome.Left)})", outcome.Left.SequenceEqual(new[] { "other", "sample" }));
             because.ItsTrue("and the consent is forgotten, so connecting again asks again", outcome.ConsentGone);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ListAndDisconnectAnApprovedAppWithNoLiveGrant()
+    {
+        When.A<string>("alice approves the sample, its 10-minute grant ends, then she looks and disconnects (bam.useraccounts#112 review, #132)", () => "approved", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            InMemoryConsentStore consent = new InMemoryConsentStore();
+            GrantRevocation revocation = new GrantRevocation(kit.Grants, kit.RefreshStore, consent, kit.Keys, kit.Clock);
+            TokenResult signedIn = kit.Redeem(OidcTokenKit.Form(kit.Code()), kit.Proof(key));
+            GrantRecord grant = kit.Grants.FindAsync(GrantOf(kit, signedIn.Tokens!)).GetAwaiter().GetResult()!;
+            consent.Approve(OidcTokenKit.Handle, grant.ClientId, grant.Resource, grant.Scopes, OidcTokenKit.Now.UtcDateTime);
+            kit.Clock.Advance(TimeSpan.FromMinutes(11));
+            List<ConnectedApp> listed = revocation.AppsAsync(OidcTokenKit.Handle, new KitClients()).GetAwaiter().GetResult().ToList();
+            DisconnectOutcome disconnected = revocation.DisconnectAsync(OidcTokenKit.Handle, listed.Count == 1 ? listed[0].Id : "none").GetAwaiter().GetResult();
+            bool consentGone = consent.Find(OidcTokenKit.Handle, grant.ClientId, grant.Resource) is null;
+            int left = revocation.AppsAsync(OidcTokenKit.Handle, new KitClients()).GetAwaiter().GetResult().Count;
+            return new ApprovedOutcome(listed, disconnected, consentGone, left);
+        })
+        .TheTest
+        .ShouldPass<ApprovedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the approved app is still listed, with no live sign-in ({string.Join(", ", outcome.Listed.Select(app => app.ClientId + " approved=" + app.Approved + " grants=" + app.Grants))})",
+                outcome.Listed.Count == 1 && outcome.Listed[0].Approved && outcome.Listed[0].Grants == 0 && outcome.Listed[0].Expires is null && !outcome.Listed[0].StaysConnected);
+            because.ItsTrue($"it can be disconnected ({outcome.Disconnected})", outcome.Disconnected == DisconnectOutcome.Disconnected);
+            because.ItsTrue("which forgets the approval, so the app is asked again", outcome.ConsentGone);
+            because.ItsTrue($"and the list is empty ({outcome.Left})", outcome.Left == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void DisconnectAnAppWhoseEarliestGrantHasEnded()
+    {
+        When.A<string>("alice signs in to the sample without offline_access, then with it, and disconnects 11 minutes later (bam.useraccounts#112 review)", () => "short-then-long", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            GrantRevocation revocation = Revocation(kit);
+            TokenResult shortGrant = kit.Redeem(OidcTokenKit.Form(kit.Code()), kit.Proof(key));
+            kit.Clock.Advance(TimeSpan.FromSeconds(1));
+            TokenSet longGrant = kit.RedeemOffline(key);
+            kit.Clock.Advance(TimeSpan.FromMinutes(11));
+            List<ConnectedApp> listed = revocation.AppsAsync(OidcTokenKit.Handle, new KitClients()).GetAwaiter().GetResult().ToList();
+            DisconnectOutcome disconnected = revocation.DisconnectAsync(OidcTokenKit.Handle, listed[0].Id).GetAwaiter().GetResult();
+            TokenResult refreshed = kit.UseRefresh(OidcTokenKit.RefreshForm(longGrant.RefreshToken!), kit.ProofNow(key));
+            return new ShortLongOutcome(shortGrant.Tokens is not null, listed.Count, disconnected, refreshed);
+        })
+        .TheTest
+        .ShouldPass<ShortLongOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"both sign-ins worked and list as one app ({outcome.Listed})", outcome.ShortIssued && outcome.Listed == 1);
+            because.ItsTrue($"the disconnect succeeds though the earliest grant has ended ({outcome.Disconnected})", outcome.Disconnected == DisconnectOutcome.Disconnected);
+            because.ItsTrue($"and the long grant's refresh token no longer works ({outcome.Refreshed.Status} {outcome.Refreshed.Error})", outcome.Refreshed.Status == 400 && outcome.Refreshed.Error == TokenErrors.InvalidGrant);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseACodeIssuedBeforeADisconnect()
+    {
+        When.A<string>("alice is issued a code, disconnects the sample, then the code is redeemed; then a fresh code (bam.useraccounts#112 review)", () => "cutoff", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            InMemoryConsentStore consent = new InMemoryConsentStore();
+            GrantRevocation revocation = new GrantRevocation(kit.Grants, kit.RefreshStore, consent, kit.Keys, kit.Clock);
+            consent.Approve(OidcTokenKit.Handle, "sample", OidcAuthorizationShould.Resource, new[] { OidcScopes.OpenId }, OidcTokenKit.Now.UtcDateTime);
+            string early = kit.Code();
+            kit.Clock.Advance(TimeSpan.FromSeconds(5));
+            DisconnectOutcome disconnected = revocation.DisconnectAsync(OidcTokenKit.Handle, ConnectedApp.IdOf("sample", OidcAuthorizationShould.Resource)).GetAwaiter().GetResult();
+            kit.Clock.Advance(TimeSpan.FromSeconds(5));
+            TokenResult late = kit.Redeem(OidcTokenKit.Form(early), kit.ProofNow(key));
+            int liveAfterLate = revocation.ConnectedAsync(OidcTokenKit.Handle).GetAwaiter().GetResult().Count;
+            TokenResult fresh = kit.Redeem(OidcTokenKit.Form(kit.Code()), kit.ProofNow(key));
+            return new CutoffOutcome(disconnected, late, liveAfterLate, fresh, kit.Grants.CutoffCount);
+        })
+        .TheTest
+        .ShouldPass<CutoffOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the approval alone is enough to disconnect ({outcome.Disconnected})", outcome.Disconnected == DisconnectOutcome.Disconnected);
+            because.ItsTrue($"the earlier code is refused ({outcome.Late.Status} {outcome.Late.Error})", outcome.Late.Status == 400 && outcome.Late.Error == TokenErrors.InvalidGrant && outcome.Late.Tokens is null);
+            because.ItsTrue($"and leaves no live grant ({outcome.LiveAfterLate})", outcome.LiveAfterLate == 0);
+            because.ItsTrue($"a code issued after the disconnect still works ({outcome.Fresh.Status})", outcome.Fresh.Tokens is not null);
+            because.ItsTrue($"the cutoff is remembered ({outcome.Cutoffs})", outcome.Cutoffs == 1);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseACodeIssuedBeforeARevocation()
+    {
+        When.A<string>("alice is issued a code, the owner revokes her grants, then the code is redeemed (bam.useraccounts#112 review)", () => "owner-cutoff", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            GrantRevocation revocation = Revocation(kit);
+            kit.RedeemOffline(key);
+            string early = kit.Code();
+            kit.Clock.Advance(TimeSpan.FromSeconds(5));
+            int revoked = revocation.RevokePersonAsync(OidcTokenKit.Handle, GrantRevokers.Owner).GetAwaiter().GetResult();
+            TokenResult late = kit.Redeem(OidcTokenKit.Form(early), kit.ProofNow(key));
+            kit.Clock.Advance(TimeSpan.FromMinutes(30));
+            int cutoffsLater = kit.Grants.CutoffCount;
+            return new OwnerCutoffOutcome(revoked, late, cutoffsLater);
+        })
+        .TheTest
+        .ShouldPass<OwnerCutoffOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the owner revoked the grant ({outcome.Revoked})", outcome.Revoked == 1);
+            because.ItsTrue($"the code issued before it is refused ({outcome.Late.Status} {outcome.Late.Error})", outcome.Late.Status == 400 && outcome.Late.Tokens is null);
+            because.ItsTrue($"the cutoff is remembered at least as long as a code lives, then forgotten ({outcome.CutoffsLater})", outcome.CutoffsLater <= 1);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void LetAFailedDisconnectBeRetried()
+    {
+        When.A<string>("the consent store fails once while alice disconnects, and she tries again (bam.useraccounts#112 review)", () => "retry", (_) =>
+        {
+            OidcTokenKit kit = new OidcTokenKit();
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            FailOnceConsentStore consent = new FailOnceConsentStore();
+            GrantRevocation revocation = new GrantRevocation(kit.Grants, kit.RefreshStore, consent, kit.Keys, kit.Clock);
+            TokenSet tokens = kit.RedeemOffline(key);
+            GrantRecord grant = kit.Grants.FindAsync(GrantOf(kit, tokens)).GetAwaiter().GetResult()!;
+            consent.Approve(OidcTokenKit.Handle, grant.ClientId, grant.Resource, grant.Scopes, OidcTokenKit.Now.UtcDateTime);
+            string app = ConnectedApp.IdOf(grant.ClientId, grant.Resource);
+            bool threw = false;
+            try
+            {
+                revocation.DisconnectAsync(OidcTokenKit.Handle, app).GetAwaiter().GetResult();
+            }
+            catch (InvalidOperationException)
+            {
+                threw = true;
+            }
+
+            int listedAfterFailure = revocation.AppsAsync(OidcTokenKit.Handle, new KitClients()).GetAwaiter().GetResult().Count;
+            DisconnectOutcome retried = revocation.DisconnectAsync(OidcTokenKit.Handle, app).GetAwaiter().GetResult();
+            bool consentGone = consent.Find(OidcTokenKit.Handle, grant.ClientId, grant.Resource) is null;
+            bool live = kit.Grants.FindAsync(grant.GrantId).GetAwaiter().GetResult()!.LiveAt(kit.Clock.GetUtcNow());
+            return new RetryOutcome(threw, listedAfterFailure, retried, consentGone, live);
+        })
+        .TheTest
+        .ShouldPass<RetryOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the first disconnect fails", outcome.Threw);
+            because.ItsTrue($"and leaves the app listed, so the person can try again ({outcome.ListedAfterFailure})", outcome.ListedAfterFailure == 1);
+            because.ItsTrue($"the retry disconnects ({outcome.Retried})", outcome.Retried == DisconnectOutcome.Disconnected);
+            because.ItsTrue("forgetting the consent and ending the grant", outcome.ConsentGone && !outcome.Live);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -204,7 +369,7 @@ public class GrantRevocationShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
-    private static GrantRevocation Revocation(OidcTokenKit kit) => new GrantRevocation(kit.Grants, kit.RefreshStore, null, kit.Keys, kit.Clock);
+    private static GrantRevocation Revocation(OidcTokenKit kit) => new GrantRevocation(kit.Grants, kit.RefreshStore, new InMemoryConsentStore(), kit.Keys, kit.Clock);
 
     private static string GrantOf(OidcTokenKit kit, TokenSet tokens) => kit.Keys.Verify(tokens.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
 
@@ -214,7 +379,41 @@ public class GrantRevocationShould : UnitTestMenuContainer
 
     private sealed record IgnoredOutcome(bool ForeignRefresh, bool ForeignAccess, bool Unknown, bool StillLive, bool Again);
 
-    private sealed record DisconnectTestOutcome(List<ConnectedApp> Listed, string Older, DisconnectOutcome ByBob, DisconnectOutcome ByAlice, DisconnectOutcome Again, string? By, bool NewerLive, TokenResult NewerRefresh, List<string> Left, bool ConsentGone, bool OtherResourceLive, bool BobsLive);
+    private sealed record DisconnectTestOutcome(List<ConnectedApp> Listed, string SampleApp, DisconnectOutcome ByBob, bool AliceUntouchedByBob, DisconnectOutcome ByAlice, DisconnectOutcome Again, DisconnectOutcome Garbage, string? By, bool NewerLive, TokenResult NewerRefresh, List<string> Left, bool ConsentGone, bool OtherResourceLive, bool BobsLive);
+
+    private sealed record ApprovedOutcome(List<ConnectedApp> Listed, DisconnectOutcome Disconnected, bool ConsentGone, int Left);
+
+    private sealed record ShortLongOutcome(bool ShortIssued, int Listed, DisconnectOutcome Disconnected, TokenResult Refreshed);
+
+    private sealed record CutoffOutcome(DisconnectOutcome Disconnected, TokenResult Late, int LiveAfterLate, TokenResult Fresh, int Cutoffs);
+
+    private sealed record OwnerCutoffOutcome(int Revoked, TokenResult Late, int CutoffsLater);
+
+    private sealed record RetryOutcome(bool Threw, int ListedAfterFailure, DisconnectOutcome Retried, bool ConsentGone, bool Live);
+
+    /// <summary>A consent store whose first <c>Remove</c> fails, as a store outage would.</summary>
+    private sealed class FailOnceConsentStore : IConsentStore
+    {
+        private readonly InMemoryConsentStore _inner = new InMemoryConsentStore();
+        private bool _failed;
+
+        public ConsentRecord? Find(string handle, string clientId, string resource) => _inner.Find(handle, clientId, resource);
+
+        public ConsentRecord Approve(string handle, string clientId, string resource, IEnumerable<string> scopes, DateTime grantedUtc) => _inner.Approve(handle, clientId, resource, scopes, grantedUtc);
+
+        public bool Remove(string handle, string clientId, string resource)
+        {
+            if (!_failed)
+            {
+                _failed = true;
+                throw new InvalidOperationException("The consent store is unavailable.");
+            }
+
+            return _inner.Remove(handle, clientId, resource);
+        }
+
+        public IReadOnlyList<ConsentRecord> ListFor(string handle) => _inner.ListFor(handle);
+    }
 
     private sealed record ReuseOutcome(bool Revoked, bool HasRevokedAt, string? By);
 

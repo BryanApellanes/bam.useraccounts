@@ -29,6 +29,9 @@ public sealed record AuthorizationCodeContext
 
     /// <summary>When the person signed in.</summary>
     public required DateTimeOffset AuthTime { get; init; }
+
+    /// <summary>When the code was issued; set by <see cref="AuthorizationCodes.IssueAsync"/>.  A disconnect refuses codes issued at or before it (bam.useraccounts#112 review).</summary>
+    public DateTimeOffset? IssuedAt { get; init; }
 }
 
 /// <summary>A stored code: its context, when it expires, and whether it was taken.</summary>
@@ -225,7 +228,7 @@ public sealed class AuthorizationCodes
         ArgumentNullException.ThrowIfNull(context);
         string code = Base64UrlEncoder.Default.Encode(RandomNumberGenerator.GetBytes(32));
         DateTimeOffset now = _clock.GetUtcNow();
-        bool stored = await _store.TryAddAsync(Hash(code), new StoredAuthorizationCode(context, now + _options.CodeLifetime, false), now, _options.MaxLiveCodesPerPerson);
+        bool stored = await _store.TryAddAsync(Hash(code), new StoredAuthorizationCode(context with { IssuedAt = now }, now + _options.CodeLifetime, false), now, _options.MaxLiveCodesPerPerson);
         return stored ? code : null;
     }
 

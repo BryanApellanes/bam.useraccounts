@@ -295,7 +295,7 @@ public sealed class AccountStrings
     public string ConnectedAppsTitle { get; set; } = "Connected apps";
 
     /// <summary>Shown when no app is connected.</summary>
-    public string ConnectedAppsNone { get; set; } = "No apps are connected to your account.";
+    public string ConnectedAppsNone { get; set; } = "You haven't approved or connected any apps.";
 
     /// <summary>The button that disconnects an app.</summary>
     public string Disconnect { get; set; } = "Disconnect";
@@ -308,6 +308,9 @@ public sealed class AccountStrings
 
     /// <summary>After the day, when the app holds more than one sign-in; {0} is how many.</summary>
     public string SignInsNote { get; set; } = "{0} sign-ins";
+
+    /// <summary>For an app the person approved that holds no live sign-in now.</summary>
+    public string NotConnectedNote { get; set; } = "Approved, not connected now";
 
     /// <summary>Badge for an app whose name nobody has checked.</summary>
     public string UnverifiedBadge { get; set; } = "unverified";

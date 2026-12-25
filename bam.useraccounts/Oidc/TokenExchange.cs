@@ -133,13 +133,15 @@ public sealed class TokenExchange
             Tenant = context.Tenant,
             CodeHash = AuthorizationCodes.Hash(request.Code),
             Created = now,
+            CodeIssued = context.IssuedAt,
             AuthTime = context.AuthTime,
             // With offline_access the grant lives as long as its refresh token, and each refresh moves both on (#112).
             ExpiresAt = now + (context.Scopes.Contains(OidcScopes.OfflineAccess) ? RefreshTokens.Lifetime : OidcTokenIssuer.AccessTokenLifetime),
         };
         GrantAddResult added = await _grants.AddAsync(grant, now).ConfigureAwait(false);
-        if (added.Outcome == GrantAddOutcome.CodeRevoked)
+        if (added.Outcome == GrantAddOutcome.CodeRevoked || added.Outcome == GrantAddOutcome.CutOff)
         {
+            // CutOff: the person disconnected the app (or a grant was revoked) after this code was issued (#112 review).
             // The code was reported reused while this redemption was being checked: no tokens (RFC 6749 §4.1.2).
             return TokenResult.Failed(400, TokenErrors.InvalidGrant, "The code isn't valid for this request.");
         }

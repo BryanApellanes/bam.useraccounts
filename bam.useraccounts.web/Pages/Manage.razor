@@ -121,7 +121,7 @@
                 <ul class="account-connected-apps list-group">
                     @foreach (Bam.UserAccounts.Oidc.ConnectedApp app in _connectedApps)
                     {
-                        <li class="account-connected-app list-group-item" data-account-connected="@app.GrantId">
+                        <li class="account-connected-app list-group-item" data-account-connected="@app.Id">
                             <strong>@app.Name</strong>
                             @if (!app.Verified)
                             {
@@ -133,12 +133,16 @@
                                 {
                                     <span>· @string.Format(CultureInfo.CurrentCulture, Site.Strings.SignInsNote, app.Grants)</span>
                                 }
+                                @if (app.Grants == 0)
+                                {
+                                    <span>· @Site.Strings.NotConnectedNote</span>
+                                }
                                 @if (app.StaysConnected)
                                 {
                                     <span>· @Site.Strings.StaysConnectedNote</span>
                                 }
                             </span>
-                            <PasskeyButton Mode="disconnect" GrantId="@app.GrantId" Label="@Site.Strings.Disconnect" CssClass="btn-outline-danger btn-sm" />
+                            <PasskeyButton Mode="disconnect" AppId="@app.Id" Label="@Site.Strings.Disconnect" CssClass="btn-outline-danger btn-sm" />
                         </li>
                     }
                 </ul>

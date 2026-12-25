@@ -230,11 +230,11 @@ export function remove(credentialId, keepKeySet) {
 }
 
 /**
- * Disconnects one of the signed-in person's connected apps (bam.useraccounts#112): the grant is
- * revoked, its refresh tokens end, and the app asks again before it can reconnect.
+ * Disconnects one of the signed-in person's connected apps (bam.useraccounts#112): the consent is
+ * forgotten, every grant for the app is revoked, and the app asks again before it can reconnect.
  */
-export function disconnect(grantId) {
-    return call("DELETE", "/connected-apps/" + encodeURIComponent(grantId));
+export function disconnect(appId) {
+    return call("DELETE", "/connected-apps/" + encodeURIComponent(appId));
 }
 
 /**
@@ -628,7 +628,7 @@ const actions = {
         }
     },
     async disconnect(button) {
-        await disconnect(button.dataset.accountGrant);
+        await disconnect(button.dataset.accountApp);
         location.reload();
     },
     async cancelrecovery(button) {

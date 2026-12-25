@@ -105,7 +105,7 @@ public static class OidcWebRegistration
         services.AddSingleton(provider => new GrantRevocation(
             provider.GetRequiredService<IGrantStore>(),
             provider.GetRequiredService<RefreshTokens>().Store,
-            provider.GetService<IConsentStore>(),
+            provider.GetRequiredService<IConsentStore>(),
             provider.GetRequiredService<OidcSigningKeys>(),
             provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new UserInfoReader(

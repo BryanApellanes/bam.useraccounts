@@ -2,7 +2,7 @@
    signout, recover, cancelrecovery, pin, disconnect; the module reads the named form's fields and runs that action. *@
 
 <button type="button" class="btn @CssClass account-button" data-account-action="@Mode" data-account-form="@FormId"
-        data-account-return="@ReturnUrl" data-account-credential="@CredentialId" data-account-recovery="@RecoveryId" data-account-grant="@GrantId">@Label</button>
+        data-account-return="@ReturnUrl" data-account-credential="@CredentialId" data-account-recovery="@RecoveryId" data-account-app="@AppId">@Label</button>
 
 @code {
     /// <summary>The action: <c>register</c>, <c>signin</c>, <c>add</c>, <c>rename</c>, <c>remove</c>, <c>profile</c>, <c>signout</c>, <c>recover</c>, <c>cancelrecovery</c> or <c>pin</c>.</summary>
@@ -29,9 +29,9 @@
     [Parameter]
     public string? RecoveryId { get; set; }
 
-    /// <summary>The connected app's grant a <c>disconnect</c> acts on (bam.useraccounts#112).</summary>
+    /// <summary>The connected app a <c>disconnect</c> acts on: its client and resource id (bam.useraccounts#112).</summary>
     [Parameter]
-    public string? GrantId { get; set; }
+    public string? AppId { get; set; }
 
     /// <summary>Bootstrap button classes.  Defaults to <c>btn-primary</c>.</summary>
     [Parameter]
