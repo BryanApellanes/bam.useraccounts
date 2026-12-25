@@ -31,6 +31,12 @@ public static class OidcRoutes
     /// <summary>The userinfo endpoint (bam.useraccounts#111).</summary>
     public const string UserInfo = "/oauth/userinfo";
 
+    /// <summary>The revocation endpoint (RFC 7009; bam.useraccounts#112).</summary>
+    public const string Revoke = "/oauth/revoke";
+
+    /// <summary>The signed-in person's connected apps: GET lists them, DELETE <c>/{appId}</c> (its client and resource) disconnects one.</summary>
+    public const string ConnectedApps = "/account/connected-apps";
+
     /// <summary>The RFC 7591 client registration endpoint (bam.useraccounts#113), mapped only when registration is on.</summary>
     public const string Register = "/oauth/register";
 }

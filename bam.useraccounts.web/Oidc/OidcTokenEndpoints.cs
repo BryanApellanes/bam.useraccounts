@@ -99,6 +99,72 @@ internal static class OidcTokenEndpoints
         return Results.Content(JsonConvert.SerializeObject(body, Settings), "application/json", System.Text.Encoding.UTF8, StatusCodes.Status200OK);
     }
 
+    // POST /oauth/revoke (RFC 7009; #112): the client authenticates as at the token endpoint, and the answer is 200 whether
+    // or not the token was known, so the route can't be used to test tokens.
+    public static async Task<IResult> RevokeAsync(HttpContext context, ClientAuthentication clients, GrantRevocation revocation, OidcRequestLimits limits)
+    {
+        NoStore(context);
+        if (!limits.TryAddress(context))
+        {
+            return Error(context, TokenResult.Failed(429, TokenErrors.InvalidRequest, "Too many requests.", limits.RetryAfter));
+        }
+
+        if (!context.Request.HasFormContentType || context.Request.ContentLength > MaxTokenBody)
+        {
+            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, "Send the request as a form of at most 16 KB."));
+        }
+
+        IHttpMaxRequestBodySizeFeature? size = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (size is not null && !size.IsReadOnly)
+        {
+            size.MaxRequestBodySize = MaxTokenBody;
+        }
+
+        IFormCollection form;
+        try
+        {
+            form = await context.Request.ReadFormAsync(context.RequestAborted);
+        }
+        catch (Exception e) when (e is InvalidDataException || e is BadHttpRequestException || e is IOException)
+        {
+            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, "The form can't be read."));
+        }
+
+        if (form.Any(pair => pair.Value.Count > 1))
+        {
+            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, "A parameter is repeated."));
+        }
+
+        string? token = Single(form, "token");
+        if (string.IsNullOrEmpty(token) || token.Length > 4096)
+        {
+            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, "Send the token to revoke."));
+        }
+
+        try
+        {
+            ClientCheck client = await clients.AuthenticateAsync(new TokenRequest
+            {
+                ClientId = Single(form, "client_id"),
+                ClientAssertionType = Single(form, "client_assertion_type"),
+                ClientAssertion = Single(form, "client_assertion"),
+            }, context.RequestAborted);
+            if (client.Failure is not null)
+            {
+                return Error(context, client.Failure);
+            }
+
+            await revocation.RevokeTokenAsync(token, Single(form, "token_type_hint"), client.Client!.ClientId);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !context.RequestAborted.IsCancellationRequested)
+        {
+            Log.Warn("OpenID revocation failed: {0}", e.GetType().Name);
+            return Error(context, TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "Try again shortly.", TimeSpan.FromSeconds(5)));
+        }
+
+        return Results.Ok();
+    }
+
     // GET or POST /oauth/userinfo
     public static async Task<IResult> UserInfoAsync(HttpContext context, UserInfoReader reader, OidcRequestLimits limits)
     {

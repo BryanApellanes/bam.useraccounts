@@ -230,6 +230,14 @@ export function remove(credentialId, keepKeySet) {
 }
 
 /**
+ * Disconnects one of the signed-in person's connected apps (bam.useraccounts#112): the consent is
+ * forgotten, every grant for the app is revoked, and the app asks again before it can reconnect.
+ */
+export function disconnect(appId) {
+    return call("DELETE", "/connected-apps/" + encodeURIComponent(appId));
+}
+
+/**
  * Moves the key set from the passkey being removed to another of the person's passkeys (the one
  * this session signed in with unless heir is given), then removes it. The browser asks for the
  * passkey being removed. Resolves to { signedOut, nextUrl }.
@@ -619,6 +627,10 @@ const actions = {
             status(shell, message("pinShown", "Copy the pin settings below."), false);
         }
     },
+    async disconnect(button) {
+        await disconnect(button.dataset.accountApp);
+        location.reload();
+    },
     async cancelrecovery(button) {
         await cancelRecovery(button.dataset.accountRecovery);
         location.reload();
@@ -742,7 +754,7 @@ const actions = {
 const ceremonies = new Set(["register", "signin", "add", "recover", "linkapprove", "linkfinish"]);
 
 // Actions only the manage page renders: those that change a signed-in account, and pin, which reads one.
-const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery", "pin", "linkpreview", "linkapprove", "linkdeny", "linktakeback"]);
+const manageActions = new Set(["add", "rename", "remove", "profile", "recover", "cancelrecovery", "pin", "disconnect", "linkpreview", "linkapprove", "linkdeny", "linktakeback"]);
 
 // Actions only the sign-in page renders: a device linking itself.
 const signInActions = new Set(["linkdevice", "linkfinish"]);

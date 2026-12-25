@@ -93,10 +93,11 @@ public static class AccountEndpoints
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/profile")
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/keyset")
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/handle")
-            || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/devices");
+            || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/devices")
+            || request.Path.StartsWithSegments(Bam.UserAccounts.Oidc.OidcRoutes.ConnectedApps);
     }
 
-    private static async ValueTask<object?> GuardAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
+    internal static async ValueTask<object?> GuardAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
     {
         HttpRequest request = invocation.HttpContext.Request;
         if (!Microsoft.AspNetCore.Http.HttpMethods.IsGet(request.Method) && !Microsoft.AspNetCore.Http.HttpMethods.IsHead(request.Method))

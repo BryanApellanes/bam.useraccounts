@@ -84,16 +84,21 @@ public static class OidcWebRegistration
             OidcBindings.Optional<Bam.Protocol.Data.IProfileRepository>(provider) is Bam.Protocol.Data.IProfileRepository profiles ? new ProfilePersonClaims(profiles) : new NoPersonClaims());
         services.AddSingleton(provider => new OidcTokenIssuer(provider.GetRequiredService<OidcSigningKeys>(), options, provider.GetRequiredService<IOidcPersonClaims>(), provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new OidcRequestLimits(provider.GetRequiredService<AccountSiteOptions>().RateLimits));
+        // One client authentication for the token and revocation routes.
         services.AddSingleton(provider =>
         {
-            TimeProvider clock = provider.GetRequiredService<TimeProvider>();
-            Bam.Protocol.IRequestProofNonceStore nonces = provider.GetRequiredService<OidcDpopNonces>().Store;
             // Actor key sets come from the OpenID registry only.  The account registry's key sets are people's passkeys, so a
             // fallback there would let someone who signs up with an actor client's id pass as that client (#156 review).
             ServiceRegistry oidcRegistry = provider.GetRequiredService<OidcRegistry>().Registry;
             Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = oidcRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? oidcRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
+            return new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, provider.GetRequiredService<OidcDpopNonces>().Store, options, provider.GetRequiredService<TimeProvider>());
+        });
+        services.AddSingleton(provider =>
+        {
+            TimeProvider clock = provider.GetRequiredService<TimeProvider>();
+            Bam.Protocol.IRequestProofNonceStore nonces = provider.GetRequiredService<OidcDpopNonces>().Store;
             return new TokenExchange(
-                new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, nonces, options, clock),
+                provider.GetRequiredService<ClientAuthentication>(),
                 new Bam.Protocol.DpopProofVerifier(nonces, clock),
                 provider.GetRequiredService<AuthorizationCodes>(),
                 provider.GetRequiredService<IGrantStore>(),
@@ -106,12 +111,10 @@ public static class OidcWebRegistration
         // The refresh_token grant (#112): the same client authentication, DPoP verifier and nonce store as the code grant.
         services.AddSingleton(provider =>
         {
-            ServiceRegistry oidcRegistry = provider.GetRequiredService<OidcRegistry>().Registry;
             TimeProvider clock = provider.GetRequiredService<TimeProvider>();
             Bam.Protocol.IRequestProofNonceStore nonces = provider.GetRequiredService<OidcDpopNonces>().Store;
-            Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = oidcRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? oidcRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
             return new RefreshExchange(
-                new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, nonces, options, clock),
+                provider.GetRequiredService<ClientAuthentication>(),
                 new Bam.Protocol.DpopProofVerifier(nonces, clock),
                 provider.GetRequiredService<RefreshTokens>(),
                 provider.GetRequiredService<IGrantStore>(),
@@ -120,6 +123,12 @@ public static class OidcWebRegistration
                 options,
                 clock);
         });
+        services.AddSingleton(provider => new GrantRevocation(
+            provider.GetRequiredService<IGrantStore>(),
+            provider.GetRequiredService<RefreshTokens>().Store,
+            provider.GetRequiredService<IConsentStore>(),
+            provider.GetRequiredService<OidcSigningKeys>(),
+            provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new UserInfoReader(
             provider.GetRequiredService<OidcSigningKeys>(),
             new Bam.Protocol.DpopProofVerifier(provider.GetRequiredService<OidcDpopNonces>().Store, provider.GetRequiredService<TimeProvider>()),

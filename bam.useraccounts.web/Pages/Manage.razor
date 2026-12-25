@@ -108,6 +108,55 @@
         <input class="form-control" id="account-add-name" name="name" type="text" maxlength="@PasskeyInventory.MaxNameLength" />
         <PasskeyButton Mode="add" FormId="account-add" Label="@Site.Strings.AddPasskey" />
     </form>
+    @if (_connectedAppsFailed)
+    {
+        <section class="account-connected">
+            <h2 class="account-connected-title h6">@Site.Strings.ConnectedAppsTitle</h2>
+            <p class="account-connected-failed text-muted small">@Site.Strings.ConnectedAppsUnavailable</p>
+        </section>
+    }
+    @if (_connectedApps is not null)
+    {
+        <section class="account-connected">
+            <h2 class="account-connected-title h6">@Site.Strings.ConnectedAppsTitle</h2>
+            @if (_connectedApps.Count == 0)
+            {
+                <p class="account-connected-none text-muted small">@Site.Strings.ConnectedAppsNone</p>
+            }
+            else
+            {
+                <ul class="account-connected-apps list-group">
+                    @foreach (Bam.UserAccounts.Oidc.ConnectedApp app in _connectedApps)
+                    {
+                        <li class="account-connected-app list-group-item" data-account-connected="@app.Id">
+                            <strong>@app.Name</strong>
+                            @if (!app.Verified)
+                            {
+                                <span class="badge text-bg-warning">@Site.Strings.UnverifiedBadge</span>
+                            }
+                            <span class="account-connected-facts text-muted small">
+                                @Site.Strings.ConnectedPrefix @Day(app.Connected.UtcDateTime)
+                                @if (app.Grants > 1)
+                                {
+                                    <span>· @string.Format(CultureInfo.CurrentCulture, Site.Strings.SignInsNote, app.Grants)</span>
+                                }
+                                @if (app.Grants == 0)
+                                {
+                                    <span>· @Site.Strings.NotConnectedNote</span>
+                                }
+                                @if (app.StaysConnected)
+                                {
+                                    <span>· @Site.Strings.StaysConnectedNote</span>
+                                }
+                            </span>
+                            <PasskeyButton Mode="disconnect" AppId="@app.Id" Label="@Site.Strings.Disconnect" CssClass="btn-outline-danger btn-sm" />
+                        </li>
+                    }
+                </ul>
+                <p class="account-connected-note text-muted small">@Site.Strings.ConnectedAppsNote</p>
+            }
+        </section>
+    }
     @if (Site.DeviceLinking.Enabled)
     {
         <section class="account-link">
@@ -145,6 +194,8 @@
     private bool _unrecoverable;
     private PendingKeySetRecoveryData? _pending;
     private IReadOnlyList<LinkedDevice> _recentlyLinked = new List<LinkedDevice>();
+    private IReadOnlyList<Bam.UserAccounts.Oidc.ConnectedApp>? _connectedApps;
+    private bool _connectedAppsFailed;
 
     /// <summary>How long the page names a device linked to the account (bam.useraccounts#71); #73 adds email and dismissal.</summary>
     public static readonly TimeSpan LinkedNoticeWindow = TimeSpan.FromDays(7);
@@ -210,6 +261,30 @@
     }
 
     private sealed record LinkedDevice(string CredentialId, string Name, DateTime LinkedUtc);
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        // Only where the site runs the OpenID provider (bam.useraccounts#112): no section otherwise.
+        Bam.UserAccounts.Oidc.GrantRevocation? revocation = Services.GetService(typeof(Bam.UserAccounts.Oidc.GrantRevocation)) as Bam.UserAccounts.Oidc.GrantRevocation;
+        Bam.UserAccounts.Oidc.IOidcClientStore? clients = Services.GetService(typeof(Bam.UserAccounts.Oidc.IOidcClientStore)) as Bam.UserAccounts.Oidc.IOidcClientStore;
+        string? handle = AccountPrincipal.Handle(HttpContext?.User);
+        if (revocation is null || clients is null || handle is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _connectedApps = await revocation.AppsAsync(handle, clients);
+        }
+        catch (Exception ex)
+        {
+            // A store failure hides the section; the rest of the account page still works (#112 review).
+            Bam.Logging.Log.Warn("Account page: connected apps couldn't be listed: {0}", ex.GetType().Name);
+            _connectedAppsFailed = true;
+        }
+    }
 
     private bool HoldsKeySet(PasskeyCredentialData passkey)
     {

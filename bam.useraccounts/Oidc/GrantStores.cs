@@ -37,6 +37,9 @@ public sealed record GrantRecord
     /// <summary>When the grant was made.</summary>
     public required DateTimeOffset Created { get; init; }
 
+    /// <summary>When the grant's code was issued, or null when unknown, which a cutoff refuses: an unknown time fails closed (#112 review).</summary>
+    public DateTimeOffset? CodeIssued { get; init; }
+
     /// <summary>
     /// When the grant ends unless refreshed: its access token's expiry, or, with <c>offline_access</c>,
     /// its refresh token's, which each refresh moves forward (bam.useraccounts#112).
@@ -49,10 +52,29 @@ public sealed record GrantRecord
     /// <summary>When the grant was revoked, or null while it's live.</summary>
     public DateTimeOffset? RevokedAt { get; init; }
 
+    /// <summary>Who revoked it (<see cref="GrantRevokers"/>), or null while it's live.</summary>
+    public string? RevokedBy { get; init; }
+
     /// <summary>Whether the grant can still back tokens at <paramref name="now"/>.</summary>
     /// <param name="now">The current time.</param>
     /// <returns>True when it's neither revoked nor past <see cref="ExpiresAt"/>.</returns>
     public bool LiveAt(DateTimeOffset now) => RevokedAt is null && now < ExpiresAt;
+}
+
+/// <summary>Who ended a grant, recorded on <see cref="GrantRecord.RevokedBy"/> (bam.useraccounts#112).</summary>
+public static class GrantRevokers
+{
+    /// <summary>The person, disconnecting the app.</summary>
+    public const string Person = "person";
+
+    /// <summary>The site's owner, from <c>/admin</c>.</summary>
+    public const string Owner = "owner";
+
+    /// <summary>The client, through <c>/oauth/revoke</c>.</summary>
+    public const string Client = "client";
+
+    /// <summary>The provider itself: a reused token or code, a passkey no longer held, or a store limit.</summary>
+    public const string Provider = "provider";
 }
 
 /// <summary>What <see cref="IGrantStore.AddAsync"/> did.</summary>
@@ -66,6 +88,9 @@ public enum GrantAddOutcome
 
     /// <summary>The person holds as many live grants as one may, none to this client and no client more than its share: refused.</summary>
     PersonFull,
+
+    /// <summary>Its code was issued at or before the person disconnected the app, or the grant was revoked: refused (bam.useraccounts#112 review).</summary>
+    CutOff,
 }
 
 /// <summary>The result of adding a grant.</summary>
@@ -127,11 +152,37 @@ public interface IGrantStore
     /// <returns>The extended grant, or null when it isn't live.</returns>
     Task<GrantRecord?> ExtendAsync(string grantId, DateTimeOffset expiresAt, DateTimeOffset now);
 
-    /// <summary>Revokes a grant (a reused refresh token now; revocation in #112's second part).</summary>
+    /// <summary>Revokes a grant, recording who did it.  The first revocation's time and revoker stay.</summary>
     /// <param name="grantId">The grant.</param>
     /// <param name="now">When it's revoked.</param>
+    /// <param name="by">Who revoked it (<see cref="GrantRevokers"/>).</param>
     /// <returns>Whether a grant was found; an already revoked one counts.</returns>
-    Task<bool> RevokeAsync(string grantId, DateTimeOffset now);
+    Task<bool> RevokeAsync(string grantId, DateTimeOffset now, string by = GrantRevokers.Provider);
+
+    /// <summary>The person's live grants, oldest first: what "Connected apps" lists.</summary>
+    /// <param name="handle">The person.</param>
+    /// <param name="now">The current time.</param>
+    /// <returns>The grants.</returns>
+    Task<IReadOnlyList<GrantRecord>> ForPersonAsync(string handle, DateTimeOffset now);
+
+    /// <summary>Every live grant made to the client, for the owner's revoke-by-client.  May scan.</summary>
+    /// <param name="clientId">The client.</param>
+    /// <param name="now">The current time.</param>
+    /// <returns>The grants.</returns>
+    Task<IReadOnlyList<GrantRecord>> ForClientAsync(string clientId, DateTimeOffset now);
+
+    /// <summary>
+    /// Refuses, from now on, a grant for the person, client and resource whose code was issued at or
+    /// before <paramref name="at"/>, so a code issued before a disconnect or a revocation can't become a
+    /// grant after it (bam.useraccounts#112 review).  Remembered for <see cref="RevokedCodeMemory"/>,
+    /// longer than any code lives.
+    /// </summary>
+    /// <param name="handle">The person.</param>
+    /// <param name="clientId">The client.</param>
+    /// <param name="resource">The resource.</param>
+    /// <param name="at">The cutoff.</param>
+    /// <returns>A task.</returns>
+    Task CutOffAsync(string handle, string clientId, string resource, DateTimeOffset at);
 }
 
 /// <summary>
@@ -154,6 +205,9 @@ public sealed class InMemoryGrantStore : IGrantStore
     private readonly Dictionary<string, List<string>> _byPerson = new Dictionary<string, List<string>>(StringComparer.Ordinal);
     private readonly PriorityQueue<string, DateTimeOffset> _expiry = new PriorityQueue<string, DateTimeOffset>();
     private readonly Dictionary<string, DateTimeOffset> _revokedCodes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+    // Disconnects and revocations: codes issued at or before the time are refused for that person, client and resource.
+    private readonly Dictionary<(string Handle, string ClientId, string Resource), DateTimeOffset> _cutoffs = new Dictionary<(string Handle, string ClientId, string Resource), DateTimeOffset>();
+    private readonly PriorityQueue<(string Handle, string ClientId, string Resource), DateTimeOffset> _forgetCutoffs = new PriorityQueue<(string Handle, string ClientId, string Resource), DateTimeOffset>();
     private readonly PriorityQueue<string, DateTimeOffset> _forgetCodes = new PriorityQueue<string, DateTimeOffset>();
 
     /// <summary>Creates the store.</summary>
@@ -177,6 +231,11 @@ public sealed class InMemoryGrantStore : IGrantStore
             if (_revokedCodes.ContainsKey(grant.CodeHash))
             {
                 return Task.FromResult(new GrantAddResult(GrantAddOutcome.CodeRevoked));
+            }
+
+            if (_cutoffs.TryGetValue((grant.Handle, grant.ClientId, grant.Resource), out DateTimeOffset cutoff) && (grant.CodeIssued ?? DateTimeOffset.MinValue) <= cutoff)
+            {
+                return Task.FromResult(new GrantAddResult(GrantAddOutcome.CutOff));
             }
 
             if (!_byPerson.TryGetValue(grant.Handle, out List<string>? held))
@@ -247,7 +306,7 @@ public sealed class InMemoryGrantStore : IGrantStore
 
             if (grant.RevokedAt is null)
             {
-                _grants[grantId] = grant with { RevokedAt = now };
+                _grants[grantId] = grant with { RevokedAt = now, RevokedBy = GrantRevokers.Provider };
             }
 
             return Task.FromResult(true);
@@ -277,7 +336,7 @@ public sealed class InMemoryGrantStore : IGrantStore
     }
 
     /// <inheritdoc />
-    public Task<bool> RevokeAsync(string grantId, DateTimeOffset now)
+    public Task<bool> RevokeAsync(string grantId, DateTimeOffset now, string by = GrantRevokers.Provider)
     {
         ArgumentNullException.ThrowIfNull(grantId);
         lock (_lock)
@@ -289,10 +348,68 @@ public sealed class InMemoryGrantStore : IGrantStore
 
             if (grant.RevokedAt is null)
             {
-                _grants[grantId] = grant with { RevokedAt = now };
+                _grants[grantId] = grant with { RevokedAt = now, RevokedBy = by };
             }
 
             return Task.FromResult(true);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<GrantRecord>> ForPersonAsync(string handle, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        lock (_lock)
+        {
+            Prune(now);
+            IReadOnlyList<GrantRecord> live = _byPerson.TryGetValue(handle, out List<string>? held)
+                ? held.Select(id => _grants[id]).Where(grant => grant.LiveAt(now)).ToList()
+                : new List<GrantRecord>();
+            return Task.FromResult(live);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<GrantRecord>> ForClientAsync(string clientId, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(clientId);
+        lock (_lock)
+        {
+            Prune(now);
+            IReadOnlyList<GrantRecord> live = _grants.Values.Where(grant => grant.ClientId == clientId && grant.LiveAt(now)).OrderBy(grant => grant.Created).ToList();
+            return Task.FromResult(live);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task CutOffAsync(string handle, string clientId, string resource, DateTimeOffset at)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        ArgumentNullException.ThrowIfNull(clientId);
+        ArgumentNullException.ThrowIfNull(resource);
+        lock (_lock)
+        {
+            Prune(at);
+            (string Handle, string ClientId, string Resource) key = (handle, clientId, resource);
+            if (!_cutoffs.TryGetValue(key, out DateTimeOffset current) || current < at)
+            {
+                _cutoffs[key] = at;
+                _forgetCutoffs.Enqueue(key, at + IGrantStore.RevokedCodeMemory);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>How many cutoffs are remembered (for tests).</summary>
+    public int CutoffCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _cutoffs.Count;
+            }
         }
     }
 
@@ -386,6 +503,16 @@ public sealed class InMemoryGrantStore : IGrantStore
             if (_revokedCodes.TryGetValue(code, out DateTimeOffset current) && now >= current)
             {
                 _revokedCodes.Remove(code);
+            }
+        }
+
+        while (_forgetCutoffs.TryPeek(out (string Handle, string ClientId, string Resource) key, out DateTimeOffset until) && now >= until)
+        {
+            _forgetCutoffs.Dequeue();
+            // A later cutoff for the same key queued its own entry; only the last one forgets it.
+            if (_cutoffs.TryGetValue(key, out DateTimeOffset cutoff) && now >= cutoff + IGrantStore.RevokedCodeMemory)
+            {
+                _cutoffs.Remove(key);
             }
         }
     }

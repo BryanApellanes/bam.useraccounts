@@ -291,6 +291,36 @@ public sealed class AccountStrings
     /// <summary>A linked device whose passkey didn't register.</summary>
     public string DeviceLinkRegistrationFailedMessage { get; set; } = "This device's passkey wasn't added. Start again.";
 
+    /// <summary>Heading of the manage page's connected-apps section (bam.useraccounts#112).</summary>
+    public string ConnectedAppsTitle { get; set; } = "Connected apps";
+
+    /// <summary>Shown when no app is connected.</summary>
+    public string ConnectedAppsNone { get; set; } = "You haven't approved or connected any apps.";
+
+    /// <summary>Shown when the connected apps couldn't be loaded.</summary>
+    public string ConnectedAppsUnavailable { get; set; } = "Your connected apps couldn't be loaded just now. Reload the page to try again.";
+
+    /// <summary>The button that disconnects an app.</summary>
+    public string Disconnect { get; set; } = "Disconnect";
+
+    /// <summary>Before the day an app was connected.</summary>
+    public string ConnectedPrefix { get; set; } = "Connected";
+
+    /// <summary>Shown for an app that holds a refresh token.</summary>
+    public string StaysConnectedNote { get; set; } = "Stays connected when you're not using it";
+
+    /// <summary>After the day, when the app holds more than one sign-in; {0} is how many.</summary>
+    public string SignInsNote { get; set; } = "{0} sign-ins";
+
+    /// <summary>For an app the person approved that holds no live sign-in now.</summary>
+    public string NotConnectedNote { get; set; } = "Approved, not connected now";
+
+    /// <summary>Badge for an app whose name nobody has checked.</summary>
+    public string UnverifiedBadge { get; set; } = "unverified";
+
+    /// <summary>Under the list: what disconnecting does.</summary>
+    public string ConnectedAppsNote { get; set; } = "Disconnecting ends the app's access to your account at once, and it asks you again before it can connect. You may still be signed in to the app itself.";
+
     /// <summary>Heading of the manage page's device-link section (bam.useraccounts#71).</summary>
     public string LinkDeviceTitle { get; set; } = "Link a device";
 
