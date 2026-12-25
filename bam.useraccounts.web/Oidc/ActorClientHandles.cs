@@ -1,4 +1,4 @@
-﻿using Bam.UserAccounts.Oidc;
+using Bam.UserAccounts.Oidc;
 using Bam.UserAccounts.Passkeys;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -10,7 +10,9 @@ namespace Bam.UserAccounts.Web.Oidc;
 /// <c>AddPasskeyAccounts</c> and <c>AddOidcProvider</c>, a person's sign-up registers key sets by handle in the registry the
 /// provider reads, so whoever took a configured actor client id as a handle could pass as that client.  Both registrations
 /// call <see cref="Reserve"/>; whichever runs second finds the other's options and adds each actor client id to
-/// <see cref="SignUpPolicy.ReservedHandles"/>, the policy sign-up reads.
+/// <see cref="SignUpPolicy.ReservedHandles"/>, the policy sign-up reads.  This stops new sign-ups only, for clients configured
+/// in <see cref="OidcIssuerOptions.Clients"/>; a person who already holds the id, or a client from a host's own
+/// <see cref="IOidcClientStore"/>, is caught when the client authenticates (<see cref="AccountPersonHandles"/>).
 /// </summary>
 internal static class ActorClientHandles
 {

@@ -38,6 +38,7 @@ public sealed class ClientAuthentication
     private readonly IRequestProofNonceStore _assertionNonces;
     private readonly OidcIssuerOptions _options;
     private readonly TimeProvider _clock;
+    private readonly IPersonHandles? _people;
 
     /// <summary>Creates the authenticator.</summary>
     /// <param name="clients">The registered clients.</param>
@@ -45,7 +46,8 @@ public sealed class ClientAuthentication
     /// <param name="assertionNonces">Where assertion <c>jti</c>s are claimed once.</param>
     /// <param name="options">The issuer, for the accepted audiences.</param>
     /// <param name="clock">The clock.</param>
-    public ClientAuthentication(IOidcClientStore clients, IPublicKeySetResolver? actorKeys, IRequestProofNonceStore assertionNonces, OidcIssuerOptions options, TimeProvider clock)
+    /// <param name="people">Whether a person holds an actor client's id; one who does means its key set may be theirs, so the client is refused (bam.useraccounts#158).  Null checks nothing.</param>
+    public ClientAuthentication(IOidcClientStore clients, IPublicKeySetResolver? actorKeys, IRequestProofNonceStore assertionNonces, OidcIssuerOptions options, TimeProvider clock, IPersonHandles? people = null)
     {
         ArgumentNullException.ThrowIfNull(clients);
         ArgumentNullException.ThrowIfNull(assertionNonces);
@@ -56,6 +58,7 @@ public sealed class ClientAuthentication
         _assertionNonces = assertionNonces;
         _options = options;
         _clock = clock;
+        _people = people;
     }
 
     /// <summary>Authenticates the request's client.</summary>
@@ -83,6 +86,11 @@ public sealed class ClientAuthentication
             || _actorKeys is null)
         {
             return Refused("The client must authenticate with a private_key_jwt assertion.");
+        }
+
+        if (HeldByAPerson(client.ClientId))
+        {
+            return Refused("The client assertion isn't valid.");
         }
 
         PublicKeySetData? keySet = _actorKeys.ResolveByHandle(client.ClientId);
@@ -120,6 +128,30 @@ public sealed class ClientAuthentication
             NonceClaimResult.KeyFull => new ClientCheck(null, null, TokenResult.Failed(429, TokenErrors.InvalidRequest, "Too many requests.", TimeSpan.FromSeconds(10))),
             _ => new ClientCheck(null, null, TokenResult.Failed(503, TokenErrors.TemporarilyUnavailable, "Try again shortly.", TimeSpan.FromSeconds(5))),
         };
+    }
+
+    // Checked at each use, so it holds whatever order the person and the client arrived in and wherever the client is
+    // configured.  A lookup that fails refuses: the client can't be shown not to be someone's.
+    private bool HeldByAPerson(string clientId)
+    {
+        if (_people is null)
+        {
+            return false;
+        }
+        try
+        {
+            if (!_people.HeldByAPerson(Bam.UserAccounts.Passkeys.SignUpPolicy.NormalizeHandle(clientId)))
+            {
+                return false;
+            }
+            Bam.Logging.Log.Warn("Actor client {0} refused: a person holds its id as a handle, so its key set may be theirs (bam.useraccounts#158).", clientId);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Bam.Logging.Log.Warn("Actor client {0} refused: who holds its id couldn't be checked ({1}).", clientId, ex.GetType().Name);
+            return true;
+        }
     }
 
     private static ClientCheck Refused(string description) => new ClientCheck(null, null, TokenResult.Failed(401, TokenErrors.InvalidClient, description));

@@ -94,7 +94,9 @@ public static class OidcWebRegistration
             // fallback there would let someone who signs up with an actor client's id pass as that client (#156 review).
             ServiceRegistry oidcRegistry = provider.GetRequiredService<OidcRegistry>().Registry;
             Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = oidcRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? oidcRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
-            return new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, provider.GetRequiredService<OidcDpopNonces>().Store, options, provider.GetRequiredService<TimeProvider>());
+            // And an actor client whose id a person holds is refused at each use, whatever the order or client source (#158).
+            IPersonHandles people = new AccountPersonHandles(OidcBindings.Optional<Bam.Protocol.Data.IProfileRepository>(provider), OidcBindings.Optional<Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository>(provider));
+            return new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, provider.GetRequiredService<OidcDpopNonces>().Store, options, provider.GetRequiredService<TimeProvider>(), people);
         });
         services.AddSingleton(provider =>
         {
