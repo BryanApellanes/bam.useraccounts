@@ -30,26 +30,13 @@ internal static class OidcTokenEndpoints
             return Error(context, TokenResult.Failed(429, TokenErrors.InvalidRequest, "Too many requests.", limits.RetryAfter));
         }
 
-        if (!context.Request.HasFormContentType || context.Request.ContentLength > MaxTokenBody)
+        SmallForm read = await ReadSmallFormAsync(context);
+        if (read.Form is null)
         {
-            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, "Send the request as a form of at most 16 KB."));
+            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, read.Problem!));
         }
 
-        IHttpMaxRequestBodySizeFeature? size = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
-        if (size is not null && !size.IsReadOnly)
-        {
-            size.MaxRequestBodySize = MaxTokenBody;
-        }
-
-        IFormCollection form;
-        try
-        {
-            form = await context.Request.ReadFormAsync(context.RequestAborted);
-        }
-        catch (Exception e) when (e is InvalidDataException || e is BadHttpRequestException || e is IOException)
-        {
-            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, "The form can't be read."));
-        }
+        IFormCollection form = read.Form;
 
         if (form.Any(pair => pair.Value.Count > 1))
         {
@@ -109,26 +96,13 @@ internal static class OidcTokenEndpoints
             return Error(context, TokenResult.Failed(429, TokenErrors.InvalidRequest, "Too many requests.", limits.RetryAfter));
         }
 
-        if (!context.Request.HasFormContentType || context.Request.ContentLength > MaxTokenBody)
+        SmallForm read = await ReadSmallFormAsync(context);
+        if (read.Form is null)
         {
-            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, "Send the request as a form of at most 16 KB."));
+            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, read.Problem!));
         }
 
-        IHttpMaxRequestBodySizeFeature? size = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
-        if (size is not null && !size.IsReadOnly)
-        {
-            size.MaxRequestBodySize = MaxTokenBody;
-        }
-
-        IFormCollection form;
-        try
-        {
-            form = await context.Request.ReadFormAsync(context.RequestAborted);
-        }
-        catch (Exception e) when (e is InvalidDataException || e is BadHttpRequestException || e is IOException)
-        {
-            return Error(context, TokenResult.Failed(400, TokenErrors.InvalidRequest, "The form can't be read."));
-        }
+        IFormCollection form = read.Form;
 
         if (form.Any(pair => pair.Value.Count > 1))
         {
@@ -234,6 +208,41 @@ internal static class OidcTokenEndpoints
         string body = JsonConvert.SerializeObject(new OAuthError(result.Error ?? TokenErrors.InvalidRequest, result.ErrorDescription), Settings);
         return Results.Content(body, "application/json", System.Text.Encoding.UTF8, result.Status);
     }
+
+    /// <summary>
+    /// Reads a form body of at most <see cref="MaxTokenBody"/> for the provider's anonymous form routes (token, revoke,
+    /// logout): the length is checked before reading and capped while reading, and an unreadable form is a problem to
+    /// report as a 400, never an exception (#173 review).
+    /// </summary>
+    /// <param name="context">The request.</param>
+    /// <returns>The form, or why it can't be read.</returns>
+    internal static async Task<SmallForm> ReadSmallFormAsync(HttpContext context)
+    {
+        if (!context.Request.HasFormContentType || context.Request.ContentLength > MaxTokenBody)
+        {
+            return new SmallForm(null, "Send the request as a form of at most 16 KB.");
+        }
+
+        IHttpMaxRequestBodySizeFeature? size = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (size is not null && !size.IsReadOnly)
+        {
+            size.MaxRequestBodySize = MaxTokenBody;
+        }
+
+        try
+        {
+            return new SmallForm(await context.Request.ReadFormAsync(context.RequestAborted), null);
+        }
+        catch (Exception e) when (e is InvalidDataException || e is BadHttpRequestException || e is IOException)
+        {
+            return new SmallForm(null, "The form can't be read.");
+        }
+    }
+
+    /// <summary>A form read by <see cref="ReadSmallFormAsync"/>, or the problem that stopped it.</summary>
+    /// <param name="Form">The form, when it was read.</param>
+    /// <param name="Problem">Why it wasn't.</param>
+    internal sealed record SmallForm(IFormCollection? Form, string? Problem);
 
     private static void NoStore(HttpContext context)
     {

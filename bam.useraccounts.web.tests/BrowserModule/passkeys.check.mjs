@@ -546,6 +546,24 @@ const manageShell = shell();
 await click(new Element({ dataset: { accountAction: "consentapprove", accountQuery: consentQuery }, parent: manageShell }), { nextUrl: "/oauth/authorize" });
 expect("a consent answer is sent only from the consent page", fetched.length === 0, fetched);
 
+// The logout page (bam.useraccounts#161): "Sign out" posts the end-session query to this site's own endpoint with the
+// header, then goes where the server says: the client's checked redirect, or the signed-out page.
+const logoutQuery = "?client_id=sample&post_logout_redirect_uri=https%3A%2F%2Fclient.example%2Fout&state=s-1";
+at("/account/logout");
+const logoutShell = shell();
+const logoutConfirm = new Element({ dataset: { accountAction: "logoutconfirm", accountQuery: logoutQuery }, parent: logoutShell });
+await click(logoutConfirm, { nextUrl: "https://client.example/out?state=s-1" });
+expect("signing out posts the query to the site's logout endpoint with the header",
+    fetched.length === 1 && fetched[0].url === "/account/logout/decision" && fetched[0].method === "POST" && fetched[0].header === "1" && fetched[0].body.query === logoutQuery, fetched);
+expect("signing out goes to the client's redirect URI", assigned.length === 1 && assigned[0] === "https://client.example/out?state=s-1", assigned);
+await click(logoutConfirm, { nextUrl: "/account/signedout" });
+expect("without a redirect it goes to the signed-out page", assigned.length === 1 && assigned[0] === "/account/signedout", assigned);
+await click(logoutConfirm, { nextUrl: "javascript:alert(1)" });
+expect("signing out never follows a non-http URL", assigned.length === 1 && assigned[0] === "/account/signedout", assigned);
+at("/account/consent");
+await click(new Element({ dataset: { accountAction: "logoutconfirm", accountQuery: logoutQuery }, parent: shell() }), { nextUrl: "/account/signedout" });
+expect("a logout answer is sent only from the logout page", fetched.length === 0, fetched);
+
 for (const [agent, label] of [
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Chrome on Windows"],
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0", "Edge on Windows"],

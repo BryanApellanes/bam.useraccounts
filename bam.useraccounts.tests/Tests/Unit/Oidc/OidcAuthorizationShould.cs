@@ -325,6 +325,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["too many live codes"] = Valid(Options() with { MaxLiveCodesPerPerson = 101 }),
                 ["no redirect"] = Valid(Options(Client() with { RedirectUris = Array.Empty<string>() })),
                 ["duplicate client"] = Valid(Options(Client(), Client())),
+                ["http post-logout redirect"] = Valid(Options(Client() with { PostLogoutRedirectUris = new[] { "http://test.bamapps.net/out" } })),
+                ["wildcard post-logout redirect"] = Valid(Options(Client() with { PostLogoutRedirectUris = new[] { "https://*.bamapps.net/out" } })),
                 ["offline flag its scopes can't use"] = Valid(Options(Client() with { AllowOfflineAccess = true, AllowedScopes = new[] { "openid" } })),
                 ["http resource"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "http://x.example/", Name = "x" } } }),
                 ["description for a scope it lacks"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:admin"] = "Run anything" } } } }),
@@ -336,6 +338,7 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["two-line description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Change files\nand more" } } } }),
                 ["openid as resource scope"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "https://x.example/", Name = "x", Scopes = new Dictionary<string, BamAccess> { ["openid"] = BamAccess.Read } } } })
             };
+            accepted["post-logout redirect"] = Valid(Options(Client() with { PostLogoutRedirectUris = new[] { "https://test.bamapps.net/out" } }));
             accepted["offline flag with offline_access listed"] = Valid(Options(Client() with { AllowOfflineAccess = true, AllowedScopes = new[] { "openid", "offline_access" } }));
             bool loopbackWithPort = Valid(Options(Client() with { RedirectUris = new[] { "http://127.0.0.1:8123/cb", "http://[::1]:8123/cb", "https://xn--bcher-kva.example/caf%C3%A9" } }));
             return new OptionsOutcome(accepted, loopbackWithPort);
@@ -343,8 +346,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
         .TheTest
         .ShouldPass<OptionsOutcome>((because, outcome) =>
         {
-            because.ItsTrue("good options are accepted", outcome.Accepted["good"] && outcome.LoopbackWithPort && outcome.Accepted["offline flag with offline_access listed"]);
-            List<string> wrong = outcome.Accepted.Where(pair => pair.Key != "good" && pair.Key != "offline flag with offline_access listed" && pair.Value).Select(pair => pair.Key).ToList();
+            because.ItsTrue("good options are accepted", outcome.Accepted["good"] && outcome.LoopbackWithPort && outcome.Accepted["offline flag with offline_access listed"] && outcome.Accepted["post-logout redirect"]);
+            List<string> wrong = outcome.Accepted.Where(pair => pair.Key != "good" && pair.Key != "offline flag with offline_access listed" && pair.Key != "post-logout redirect" && pair.Value).Select(pair => pair.Key).ToList();
             because.ItsTrue($"every bad one is refused ({string.Join(", ", wrong)})", wrong.Count == 0);
         })
         .SoBeHappy()

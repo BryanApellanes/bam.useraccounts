@@ -25,6 +25,9 @@ public sealed class OidcTokenIssuer
     /// <summary>The access token's <c>typ</c> (RFC 9068).</summary>
     public const string AccessTokenType = "at+jwt";
 
+    /// <summary>The <c>typ</c> of the ID tokens this issuer signs, so <see cref="OidcSigningKeys.Verify"/> can tell them from access tokens.</summary>
+    public const string IdTokenType = "JWT";
+
     private readonly OidcSigningKeys _keys;
     private readonly OidcIssuerOptions _options;
     private readonly IOidcPersonClaims _people;
@@ -127,6 +130,6 @@ public sealed class OidcTokenIssuer
             claims["email_verified"] = false;
         }
 
-        return _keys.Sign("JWT", claims);
+        return _keys.Sign(IdTokenType, claims);
     }
 }

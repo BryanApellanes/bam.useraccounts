@@ -22,6 +22,8 @@ public sealed record DiscoveryDocument
     [JsonProperty("revocation_endpoint")] public required string RevocationEndpoint { get; init; }
     /// <summary>How a client authenticates at the revocation endpoint: as at the token endpoint.</summary>
     [JsonProperty("revocation_endpoint_auth_methods_supported")] public required IReadOnlyList<string> RevocationEndpointAuthMethodsSupported { get; init; }
+    /// <summary>The end-session endpoint (RP-Initiated Logout 1.0; bam.useraccounts#161).</summary>
+    [JsonProperty("end_session_endpoint")] public required string EndSessionEndpoint { get; init; }
 
     /// <summary>The client registration endpoint (bam.useraccounts#113), or null when registration is off.</summary>
     [JsonProperty("registration_endpoint", NullValueHandling = NullValueHandling.Ignore)] public string? RegistrationEndpoint { get; init; }
@@ -55,6 +57,7 @@ public sealed record DiscoveryDocument
             UserInfoEndpoint = options.Url(OidcRoutes.UserInfo),
             RevocationEndpoint = options.Url(OidcRoutes.Revoke),
             RevocationEndpointAuthMethodsSupported = new[] { "none", "private_key_jwt" },
+            EndSessionEndpoint = options.Url(OidcRoutes.EndSession),
             RegistrationEndpoint = options.RegistrationEnabled ? options.Url(OidcRoutes.Register) : null,
             ScopesSupported = new[] { OidcScopes.OpenId, OidcScopes.Profile, OidcScopes.Email, OidcScopes.OfflineAccess },
             ResponseTypesSupported = new[] { "code" },

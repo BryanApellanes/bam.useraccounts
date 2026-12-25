@@ -142,6 +142,15 @@ public sealed record OidcIssuerOptions
                     problems.Add($"Client '{client.ClientId}': {problem}");
                 }
             }
+            foreach (string uri in client.PostLogoutRedirectUris ?? Array.Empty<string>())
+            {
+                // The same rules as a redirect URI: after logout the person lands there with the client's state (bam.useraccounts#161).
+                string? problem = OidcClientRecord.RedirectUriProblem(uri);
+                if (problem is not null)
+                {
+                    problems.Add($"Client '{client.ClientId}' post-logout redirect: {problem}");
+                }
+            }
         }
     }
 

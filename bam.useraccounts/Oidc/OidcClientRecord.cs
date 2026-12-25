@@ -37,6 +37,13 @@ public sealed record OidcClientRecord
     /// </summary>
     public required IReadOnlyList<string> RedirectUris { get; init; }
 
+    /// <summary>
+    /// Where the client may send people back to after signing them out at the provider (RP-Initiated Logout
+    /// <c>post_logout_redirect_uri</c>; bam.useraccounts#161), each matched exactly, loopback ports included.
+    /// Empty by default: the person ends on the provider's signed-out page.  Registered clients have none.
+    /// </summary>
+    public IReadOnlyList<string> PostLogoutRedirectUris { get; init; } = Array.Empty<string>();
+
     /// <summary><see cref="PublicClient"/> or <see cref="ActorClient"/>.</summary>
     public string TokenEndpointAuthMethod { get; init; } = PublicClient;
 
@@ -112,6 +119,14 @@ public sealed record OidcClientRecord
         string? requested = WithoutLoopbackPort(redirectUri);
         return RedirectUris.Any(registered => string.Equals(registered, redirectUri, StringComparison.Ordinal)
             || (requested is not null && string.Equals(WithoutLoopbackPort(registered), requested, StringComparison.Ordinal)));
+    }
+
+    /// <summary>Whether <paramref name="redirectUri"/> is one of <see cref="PostLogoutRedirectUris"/>, compared ordinally and exactly.</summary>
+    /// <param name="redirectUri">The <c>post_logout_redirect_uri</c> from the request.</param>
+    /// <returns>True for a match.</returns>
+    public bool AllowsAfterLogout(string redirectUri)
+    {
+        return redirectUri is not null && PostLogoutRedirectUris is not null && PostLogoutRedirectUris.Contains(redirectUri, StringComparer.Ordinal);
     }
 
     /// <summary>Whether the client may ask for <paramref name="resource"/>.</summary>

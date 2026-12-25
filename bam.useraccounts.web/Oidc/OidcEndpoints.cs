@@ -33,6 +33,9 @@ public static class OidcEndpoints
         routes.MapPost(OidcRoutes.ConsentDecision, OidcConsentEndpoint.DecideAsync).WithMetadata(new AnonymousAccessAttribute());
         routes.MapPost(OidcRoutes.Token, OidcTokenEndpoints.TokenAsync).WithMetadata(new AnonymousAccessAttribute());
         routes.MapPost(OidcRoutes.Revoke, OidcTokenEndpoints.RevokeAsync).WithMetadata(new AnonymousAccessAttribute());
+        // RP-initiated logout (bam.useraccounts#161): GET or POST, and the logout page's answer.
+        routes.MapMethods(OidcRoutes.EndSession, new[] { Microsoft.AspNetCore.Http.HttpMethods.Get, Microsoft.AspNetCore.Http.HttpMethods.Post }, OidcLogoutEndpoints.EndSessionAsync).WithMetadata(new AnonymousAccessAttribute()).DisableAntiforgery();
+        routes.MapPost(OidcRoutes.LogoutDecision, OidcLogoutEndpoints.DecideAsync).WithMetadata(new AnonymousAccessAttribute());
         OidcConnectedAppsEndpoints.Map(routes);
         routes.MapMethods(OidcRoutes.UserInfo, new[] { Microsoft.AspNetCore.Http.HttpMethods.Get, Microsoft.AspNetCore.Http.HttpMethods.Post }, OidcTokenEndpoints.UserInfoAsync).WithMetadata(new AnonymousAccessAttribute());
         // Client registration (bam.useraccounts#113) exists only when the owner has opened it for a resource.

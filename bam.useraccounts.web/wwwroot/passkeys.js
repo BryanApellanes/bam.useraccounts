@@ -325,6 +325,14 @@ export function decideConsent(query, approve) {
     return call("POST", "/consent/decision", { query, approve: approve === true });
 }
 
+/**
+ * Answers the logout page (bam.useraccounts#161): posts the end-session query it was shown, signs out,
+ * and returns where to go next.
+ */
+export function decideLogout(query) {
+    return call("POST", "/logout/decision", { query });
+}
+
 export function signOut() {
     return call("POST", "/signout", {});
 }
@@ -570,6 +578,16 @@ const actions = {
         }
         go(next, prefix);
     },
+    async logoutconfirm(button) {
+        const done = await decideLogout(button.dataset.accountQuery || "");
+        // The client's registered post-logout redirect URI, which the server checked, or the signed-out page.
+        const next = done && done.nextUrl;
+        if (typeof next === "string" && /^https?:\/\//i.test(next)) {
+            location.assign(next);
+            return;
+        }
+        go(next, signedOutUrl);
+    },
     async register(button, shell) {
         const done = await register(fields(shell, button.dataset.accountForm), button.dataset.accountReturn);
         go(done && done.nextUrl, prefix);
@@ -762,6 +780,9 @@ const signInActions = new Set(["linkdevice", "linkfinish"]);
 // Actions only the consent page renders.
 const consentActions = new Set(["consentapprove", "consentdeny"]);
 
+// Actions only the logout page renders.
+const logoutActions = new Set(["logoutconfirm"]);
+
 function onAccountPage(path) {
     return path === prefix || path.startsWith(prefix + "/");
 }
@@ -776,7 +797,8 @@ function onManagePage(path) {
 function allowed(name) {
     const path = location.pathname || "";
     if (!onAccountPage(path) || (manageActions.has(name) && !onManagePage(path)) || (signInActions.has(name) && path !== prefix + "/signin" && path !== prefix + "/signin/")
-        || (consentActions.has(name) && path !== prefix + "/consent")) {
+        || (consentActions.has(name) && path !== prefix + "/consent")
+        || (logoutActions.has(name) && path !== prefix + "/logout")) {
         return false;
     }
     return document.querySelectorAll(shellSelector).length === 1;
