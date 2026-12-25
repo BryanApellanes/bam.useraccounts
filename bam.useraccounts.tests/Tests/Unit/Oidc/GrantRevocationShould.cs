@@ -112,6 +112,11 @@ public class GrantRevocationShould : UnitTestMenuContainer
             string otherCode = kit.Code("other", new[] { OidcScopes.OpenId }, redirect: OidcTokenKit.OtherRedirect);
             kit.Redeem(OidcTokenKit.Form(otherCode, "other", OidcTokenKit.OtherRedirect), kit.ProofNow(key));
             GrantRecord grant = kit.Grants.FindAsync(GrantOf(kit, older)).GetAwaiter().GetResult()!;
+            // Alice's grant to the sample for another resource is another app; bob's own grant to the sample is his.
+            GrantRecord otherResource = grant with { GrantId = "alice-mcp", Resource = "https://test.bambot.net/mcp", CodeHash = "h-mcp", Created = kit.Clock.GetUtcNow() };
+            GrantRecord bobs = grant with { GrantId = "bob-sample", Handle = "bob", CodeHash = "h-bob" };
+            kit.Grants.AddAsync(otherResource, kit.Clock.GetUtcNow()).GetAwaiter().GetResult();
+            kit.Grants.AddAsync(bobs, kit.Clock.GetUtcNow()).GetAwaiter().GetResult();
             consent.Approve(OidcTokenKit.Handle, grant.ClientId, grant.Resource, grant.Scopes, kit.Clock.GetUtcNow().UtcDateTime);
             List<ConnectedApp> listed = revocation.AppsAsync(OidcTokenKit.Handle, clients).GetAwaiter().GetResult().ToList();
             DisconnectOutcome byBob = revocation.DisconnectAsync("bob", grant.GrantId).GetAwaiter().GetResult();
@@ -123,20 +128,24 @@ public class GrantRevocationShould : UnitTestMenuContainer
             TokenResult newerRefresh = kit.UseRefresh(OidcTokenKit.RefreshForm(newer.RefreshToken!), kit.ProofNow(key));
             List<string> left = revocation.AppsAsync(OidcTokenKit.Handle, clients).GetAwaiter().GetResult().Select(app => app.ClientId).ToList();
             bool consentGone = consent.Find(OidcTokenKit.Handle, grant.ClientId, grant.Resource) is null;
-            return new DisconnectTestOutcome(listed, GrantOf(kit, older), byBob, byAlice, again, olderAfter.RevokedBy, newerLive, newerRefresh, left, consentGone);
+            bool otherResourceLive = kit.Grants.FindAsync("alice-mcp").GetAwaiter().GetResult()!.LiveAt(now);
+            bool bobsLive = kit.Grants.FindAsync("bob-sample").GetAwaiter().GetResult()!.LiveAt(now);
+            return new DisconnectTestOutcome(listed, GrantOf(kit, older), byBob, byAlice, again, olderAfter.RevokedBy, newerLive, newerRefresh, left, consentGone, otherResourceLive, bobsLive);
         })
         .TheTest
         .ShouldPass<DisconnectTestOutcome>((because, outcome) =>
         {
             because.ItsTrue($"two sign-ins to the sample list as one app, earliest first ({string.Join(", ", outcome.Listed.Select(app => app.ClientId + "x" + app.Grants))})",
-                outcome.Listed.Count == 2 && outcome.Listed[0].ClientId == "sample" && outcome.Listed[0].Grants == 2 && outcome.Listed[0].GrantId == outcome.Older && outcome.Listed[1].ClientId == "other");
+                outcome.Listed.Count == 3 && outcome.Listed[0].ClientId == "sample" && outcome.Listed[0].Grants == 2 && outcome.Listed[0].GrantId == outcome.Older && outcome.Listed[1].ClientId == "other"
+                && outcome.Listed[2].ClientId == "sample" && outcome.Listed[2].Grants == 1);
             because.ItsTrue("named from the client store, staying connected", outcome.Listed[0].Name == "Sample app" && outcome.Listed[0].Verified && outcome.Listed[0].StaysConnected && !outcome.Listed[1].StaysConnected);
-            because.ItsTrue($"another person can't disconnect it ({outcome.ByBob})", outcome.ByBob == DisconnectOutcome.NotFound);
+            because.ItsTrue($"another person can't disconnect it, even holding a grant to the same app ({outcome.ByBob})", outcome.ByBob == DisconnectOutcome.NotFound && outcome.BobsLive);
+            because.ItsTrue("the same client for another resource is another app and stays connected", outcome.OtherResourceLive);
             because.ItsTrue($"the person can ({outcome.ByAlice}, by {outcome.By})", outcome.ByAlice == DisconnectOutcome.Disconnected && outcome.By == GrantRevokers.Person);
             because.ItsTrue("the second sign-in ends too", !outcome.NewerLive);
             because.ItsTrue($"so its refresh token no longer works ({outcome.NewerRefresh.Status} {outcome.NewerRefresh.Error})", outcome.NewerRefresh.Status == 400);
             because.ItsTrue($"a second disconnect finds nothing ({outcome.Again})", outcome.Again == DisconnectOutcome.NotFound);
-            because.ItsTrue($"only the other app is left ({string.Join(", ", outcome.Left)})", outcome.Left.SequenceEqual(new[] { "other" }));
+            because.ItsTrue($"the other apps are left ({string.Join(", ", outcome.Left)})", outcome.Left.SequenceEqual(new[] { "other", "sample" }));
             because.ItsTrue("and the consent is forgotten, so connecting again asks again", outcome.ConsentGone);
         })
         .SoBeHappy()
@@ -205,7 +214,7 @@ public class GrantRevocationShould : UnitTestMenuContainer
 
     private sealed record IgnoredOutcome(bool ForeignRefresh, bool ForeignAccess, bool Unknown, bool StillLive, bool Again);
 
-    private sealed record DisconnectTestOutcome(List<ConnectedApp> Listed, string Older, DisconnectOutcome ByBob, DisconnectOutcome ByAlice, DisconnectOutcome Again, string? By, bool NewerLive, TokenResult NewerRefresh, List<string> Left, bool ConsentGone);
+    private sealed record DisconnectTestOutcome(List<ConnectedApp> Listed, string Older, DisconnectOutcome ByBob, DisconnectOutcome ByAlice, DisconnectOutcome Again, string? By, bool NewerLive, TokenResult NewerRefresh, List<string> Left, bool ConsentGone, bool OtherResourceLive, bool BobsLive);
 
     private sealed record ReuseOutcome(bool Revoked, bool HasRevokedAt, string? By);
 
