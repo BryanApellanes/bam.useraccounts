@@ -7,7 +7,8 @@ namespace Bam.UserAccounts.Passkeys;
 /// <summary>
 /// The ceremony id every passkey begin issues (16 random bytes, base64url, 22 characters), and the shape check every
 /// completion applies before it looks anything up, so a malformed id never reaches the challenge store.  Shared by
-/// <see cref="PasskeyCeremony"/> and <see cref="PinnedPasskeySignIn"/> (bam.useraccounts#175).
+/// <see cref="PasskeyCeremony"/>, <see cref="PinnedPasskeySignIn"/> (bam.useraccounts#175), <see cref="KeySetHandover"/>
+/// and <see cref="KeySetRecovery"/> (bam.useraccounts#177).
 /// </summary>
 internal static class PasskeyCeremonyId
 {

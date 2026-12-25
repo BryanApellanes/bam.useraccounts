@@ -165,7 +165,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
             return new KeySetRecoveryStart { Refusal = KeySetRecoveryRefusal.HeirTooNew, EligibleUtc = eligibleUtc };
         }
 
-        string recoveryId = Base64UrlEncoder.Default.Encode(RandomBytes(16));
+        string recoveryId = PasskeyCeremonyId.New();
         BeginState state = new BeginState
         {
             Handle = personHandle,
@@ -204,9 +204,10 @@ public sealed class KeySetRecovery : IKeySetRecovery
     /// <inheritdoc />
     public KeySetRecoveryResult Complete(string personHandle, string? recoveryId, byte[]? assertionJson)
     {
-        if (string.IsNullOrWhiteSpace(personHandle) || string.IsNullOrWhiteSpace(recoveryId))
+        if (string.IsNullOrWhiteSpace(personHandle) || !PasskeyCeremonyId.IsWellFormed(recoveryId))
         {
-            return Failed(personHandle, KeySetRecoveryRefusal.RecoveryExpired, "no recovery id.");
+            // A malformed id never reaches the challenge store (bam.useraccounts#177).
+            return Failed(personHandle, KeySetRecoveryRefusal.RecoveryExpired, "no recovery id, or not one this provider issues.");
         }
         // Taken whatever happens next: a recovery id works once.
         ConfirmationChallenge? row = _challenges.Take(RecoveryPrefix + recoveryId);
@@ -528,13 +529,6 @@ public sealed class KeySetRecovery : IKeySetRecovery
         {
             return null;
         }
-    }
-
-    private static byte[] RandomBytes(int count)
-    {
-        byte[] bytes = new byte[count];
-        RandomNumberGenerator.Fill(bytes);
-        return bytes;
     }
 
     private static KeySetRecoveryStart Refused(KeySetRecoveryRefusal refusal)

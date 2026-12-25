@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using Bam.Logging;
 using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
@@ -129,7 +128,7 @@ public sealed class KeySetHandover : IKeySetHandover
             return Refused(KeySetHandoverRefusal.InvalidHeir);
         }
 
-        string handoverId = Base64UrlEncoder.Default.Encode(RandomBytes(16));
+        string handoverId = PasskeyCeremonyId.New();
         HandoverState state = new HandoverState
         {
             Handle = personHandle,
@@ -166,9 +165,10 @@ public sealed class KeySetHandover : IKeySetHandover
     /// <inheritdoc />
     public KeySetHandoverResult Complete(string personHandle, string? handoverId, byte[]? assertionJson)
     {
-        if (string.IsNullOrWhiteSpace(personHandle) || string.IsNullOrWhiteSpace(handoverId))
+        if (string.IsNullOrWhiteSpace(personHandle) || !PasskeyCeremonyId.IsWellFormed(handoverId))
         {
-            return Failed(personHandle, KeySetHandoverRefusal.HandoverExpired, "no handover id.");
+            // A malformed id never reaches the challenge store (bam.useraccounts#177).
+            return Failed(personHandle, KeySetHandoverRefusal.HandoverExpired, "no handover id, or not one this provider issues.");
         }
         // Taken whatever happens next: a handover id works once.
         ConfirmationChallenge? row = _challenges.Take(HandoverPrefix + handoverId);
@@ -262,13 +262,6 @@ public sealed class KeySetHandover : IKeySetHandover
         {
             return null;
         }
-    }
-
-    private static byte[] RandomBytes(int count)
-    {
-        byte[] bytes = new byte[count];
-        RandomNumberGenerator.Fill(bytes);
-        return bytes;
     }
 
     private static KeySetHandoverStart Refused(KeySetHandoverRefusal refusal)

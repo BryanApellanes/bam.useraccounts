@@ -161,6 +161,8 @@ rate_limit {
 }
 ```
 
+`{remote_host}` counts each full IPv6 address, while the application limits above count by /64 (bam.useraccounts#149). A host that limits only at the edge, with the application limits off, should use `caddy-ratelimit`'s network-prefix option to count IPv6 by /64 too.
+
 ## OpenID provider (in progress)
 
 A host can also act as an OpenID Connect provider for other apps (threeheadz-tracker#84). The first slice, bam.useraccounts#109, serves only the public metadata:

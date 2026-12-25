@@ -88,6 +88,41 @@ public class KeySetHandoverShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void LookUpOnlyHandoverAndRecoveryIdsOfTheShapeTheyIssue()
+    {
+        When.A<HandoverFixture>("completes handovers and recoveries with malformed ids, then with well-formed unissued ones (bam.useraccounts#177)", new HandoverFixture(nameof(LookUpOnlyHandoverAndRecoveryIdsOfTheShapeTheyIssue)), (fixture) =>
+        {
+            CountingChallenges counting = new CountingChallenges(fixture.Challenges);
+            KeySetRecovery recovery = new KeySetRecovery(fixture.Credentials, fixture.Recoveries, fixture.Registrar, fixture.Proofs, counting, () => fixture.Ceremony, fixture.Options, fixture.Clock);
+            KeySetHandover handover = new KeySetHandover(fixture.Credentials, fixture.Registrar, fixture.Proofs, counting, fixture.Options, recovery, fixture.Clock);
+            byte[] assertion = Encoding.UTF8.GetBytes("{}");
+            string wellFormed = new string('A', 22);
+            List<string> malformed = new List<string> { "no-such-handover", wellFormed + "A", wellFormed[..21], wellFormed[..21] + "=", wellFormed[..21] + "+", wellFormed[..21] + ":", new string(' ', 22) };
+            List<string> handoverLetThrough = malformed.Where(id => handover.Complete(Handle, id, assertion).Refusal != KeySetHandoverRefusal.HandoverExpired).ToList();
+            List<string> recoveryLetThrough = malformed.Where(id => recovery.Complete(Handle, id, assertion).Refusal != KeySetRecoveryRefusal.RecoveryExpired).ToList();
+            int takesAfterMalformed = counting.Takes.Count;
+            KeySetHandoverRefusal handoverUnissued = handover.Complete(Handle, wellFormed, assertion).Refusal;
+            KeySetRecoveryRefusal recoveryUnissued = recovery.Complete(Handle, wellFormed, assertion).Refusal;
+            string firstId = fixture.SignUp(new SyntheticAuthenticator(CoseAlgorithm.ES256));
+            string secondId = fixture.Add(new SyntheticAuthenticator(CoseAlgorithm.ES256));
+            KeySetHandoverStart issued = handover.Begin(Handle, firstId, null, secondId);
+            return new IdShapeOutcome(handoverLetThrough, recoveryLetThrough, takesAfterMalformed, counting.Takes.ToList(), handoverUnissued, recoveryUnissued, issued.HandoverId);
+        })
+        .TheTest
+        .ShouldPass<IdShapeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"each malformed handover id is refused as expired (otherwise: {string.Join(", ", outcome.HandoverLetThrough)})", outcome.HandoverLetThrough.Count == 0);
+            because.ItsTrue($"each malformed recovery id is refused as expired (otherwise: {string.Join(", ", outcome.RecoveryLetThrough)})", outcome.RecoveryLetThrough.Count == 0);
+            because.ItsTrue($"and none reached the challenge store ({outcome.TakesAfterMalformed} takes)", outcome.TakesAfterMalformed == 0);
+            because.ItsTrue($"a well-formed id is looked up, once per path ({string.Join(", ", outcome.Takes)})", outcome.Takes.Count == 2 && outcome.Takes.All(take => take.EndsWith(new string('A', 22), StringComparison.Ordinal)));
+            because.ItsTrue("and, never issued, it is refused as expired", outcome.HandoverUnissued == KeySetHandoverRefusal.HandoverExpired && outcome.RecoveryUnissued == KeySetRecoveryRefusal.RecoveryExpired);
+            because.ItsTrue($"the ids a begin issues have that shape ({outcome.IssuedId})", outcome.IssuedId is { Length: 22 } && outcome.IssuedId.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-' || ch == '_'));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseToBeginWithoutAKeySetPasskeyAndAnHeir()
     {
         When.A<HandoverFixture>("refuses handovers that can't begin", new HandoverFixture(nameof(RefuseToBeginWithoutAKeySetPasskeyAndAnHeir)), (fixture) =>
@@ -430,6 +465,30 @@ public class KeySetHandoverShould : UnitTestMenuContainer
     private sealed record KeepOutcome(PasskeyRemoval Removal, bool Gone, bool KeySetKept, KeySetHandoverRefusal NoHandover, PasskeyRemoval Last);
 
     private sealed record RaceOutcome(bool RemovalWaited, KeySetHandoverResult Done, PasskeyRemoval Raced, Exception? RemovalFault, bool HeirKept, bool KeySetIsTheHeir);
+
+    private sealed record IdShapeOutcome(List<string> HandoverLetThrough, List<string> RecoveryLetThrough, int TakesAfterMalformed, List<string> Takes,
+        KeySetHandoverRefusal HandoverUnissued, KeySetRecoveryRefusal RecoveryUnissued, string? IssuedId);
+
+    /// <summary>A challenge store that records every handle asked for, so a test can show a malformed id never reaches it.</summary>
+    private sealed class CountingChallenges : IConfirmationChallengeRepository
+    {
+        private readonly IConfirmationChallengeRepository _inner;
+
+        public CountingChallenges(IConfirmationChallengeRepository inner)
+        {
+            _inner = inner;
+        }
+
+        public List<string> Takes { get; } = new List<string>();
+
+        public void Save(ConfirmationChallenge challenge) => _inner.Save(challenge);
+
+        public ConfirmationChallenge? Take(string personHandle)
+        {
+            Takes.Add(personHandle);
+            return _inner.Take(personHandle);
+        }
+    }
 
     private sealed record PendingExpiryOutcome(KeySetHandoverRefusal PendingHeir, KeySetHandoverRefusal PendingKeySet, bool Begun, KeySetHandoverRefusal Expired, bool KeySetKept, bool BothKept);
 
