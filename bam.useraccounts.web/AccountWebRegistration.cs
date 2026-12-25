@@ -216,13 +216,17 @@ public static class AccountWebRegistration
         options.AddPolicy(AccountRateLimitOptions.DeviceClaimPolicy, context => Partition(context, limits, limits.DeviceClaimPermitLimit));
     }
 
-    private static RateLimitPartition<string> Partition(HttpContext context, AccountRateLimitOptions limits, int permitLimit)
+    /// <summary>
+    /// The account limiters' partition for a request: one fixed window per client address, keyed by
+    /// <see cref="ClientAddressPartition.For"/> so IPv6 counts by /64 (bam.useraccounts#149), as the OIDC limits do.
+    /// </summary>
+    internal static RateLimitPartition<string> Partition(HttpContext context, AccountRateLimitOptions limits, int permitLimit)
     {
         if (!limits.Enabled)
         {
             return RateLimitPartition.GetNoLimiter("unlimited");
         }
-        string client = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        string client = ClientAddressPartition.For(context.Connection.RemoteIpAddress);
         return RateLimitPartition.GetFixedWindowLimiter(client, _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = permitLimit,
