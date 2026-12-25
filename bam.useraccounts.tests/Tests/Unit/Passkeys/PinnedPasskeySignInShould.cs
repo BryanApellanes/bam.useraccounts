@@ -316,7 +316,7 @@ public class PinnedPasskeySignInShould : UnitTestMenuContainer
             int takesAfterMalformed = challenges.Takes.Count;
             pinned.SignCount = 1;
             PasskeySignInResult issued = signIn.Complete(pinned.Assert(challenge, ceremonyId: begun.CeremonyId));
-            return new ShapeOutcome(malformed, takesAfterMalformed, challenges.Takes.ToArray(), begun.CeremonyId, issued.Success, issued.Message);
+            return new ShapeOutcome(malformed, takesAfterMalformed, challenges.Takes.ToArray(), issuedId, issued.Success, issued.Message);
         })
         .TheTest
         .ShouldPass<ShapeOutcome>((because, outcome) =>
