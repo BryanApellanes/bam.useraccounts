@@ -5,12 +5,29 @@ namespace Bam.UserAccounts.Oidc;
 /// <summary>What <see cref="GrantRevocation.DisconnectAsync"/> did.</summary>
 public enum DisconnectOutcome
 {
-    /// <summary>The grant is revoked, its refresh tokens ended and its consent forgotten.</summary>
+    /// <summary>Every live grant the person held for the app is revoked, their refresh tokens ended and the consent forgotten.</summary>
     Disconnected,
 
-    /// <summary>No live grant with that id belongs to the person.</summary>
+    /// <summary>The grant isn't the person's, or they hold no live grant for its app.</summary>
     NotFound,
 }
+
+/// <summary>
+/// One app as the person sees it under "Connected apps": every live grant they hold for one client
+/// and resource, taken together, since signing in on two devices makes two grants for the same app
+/// (bam.useraccounts#112 review).
+/// </summary>
+/// <param name="GrantId">The app's earliest live grant, which names it to <see cref="GrantRevocation.DisconnectAsync"/>.</param>
+/// <param name="ClientId">The app's client id.</param>
+/// <param name="Name">The app's name, or its client id when it's no longer configured.</param>
+/// <param name="Verified">Whether the app is a verified one.</param>
+/// <param name="Resource">The resource the app's tokens are for.</param>
+/// <param name="Scopes">Everything the person approved across the app's grants.</param>
+/// <param name="StaysConnected">Whether any of the grants holds <c>offline_access</c>, so the app stays connected when not in use.</param>
+/// <param name="Connected">When the earliest grant was made.</param>
+/// <param name="Expires">When the last grant ends unless the app refreshes it.</param>
+/// <param name="Grants">How many live grants the app holds.</param>
+public sealed record ConnectedApp(string GrantId, string ClientId, string Name, bool Verified, string Resource, IReadOnlyList<string> Scopes, bool StaysConnected, DateTimeOffset Connected, DateTimeOffset Expires, int Grants);
 
 /// <summary>
 /// Ends grants (design A7, "Refresh, revoke, introspect"; bam.useraccounts#112): by token for
@@ -88,11 +105,13 @@ public sealed class GrantRevocation
     }
 
     /// <summary>
-    /// The person disconnects an app: their grant is revoked, its refresh tokens end, and their consent
-    /// for that app and resource is forgotten, so connecting again asks them again.
+    /// The person disconnects an app: every live grant they hold for the grant's client and resource is
+    /// revoked, the refresh tokens end, and their consent for that app and resource is forgotten, so
+    /// connecting again asks them again.  The app is the unit, not the grant: a second sign-in's grant
+    /// would otherwise keep the app connected after the person was told it was disconnected.
     /// </summary>
     /// <param name="handle">The signed-in person.</param>
-    /// <param name="grantId">One of their grants.</param>
+    /// <param name="grantId">One of their grants for the app (<see cref="ConnectedApp.GrantId"/>).</param>
     /// <returns>What happened.</returns>
     public async Task<DisconnectOutcome> DisconnectAsync(string handle, string grantId)
     {
@@ -100,13 +119,46 @@ public sealed class GrantRevocation
         ArgumentNullException.ThrowIfNull(grantId);
         GrantRecord? grant = await _grants.FindAsync(grantId).ConfigureAwait(false);
         // Another person's grant reads as not found, so ids can't be probed.
-        if (grant is null || grant.Handle != handle || !await RevokeGrantAsync(grantId, GrantRevokers.Person).ConfigureAwait(false))
+        if (grant is null || grant.Handle != handle)
+        {
+            return DisconnectOutcome.NotFound;
+        }
+
+        IReadOnlyList<GrantRecord> live = await _grants.ForPersonAsync(handle, _clock.GetUtcNow()).ConfigureAwait(false);
+        List<GrantRecord> app = live.Where(held => held.ClientId == grant.ClientId && held.Resource == grant.Resource).ToList();
+        if (await RevokeAllAsync(app, GrantRevokers.Person).ConfigureAwait(false) == 0)
         {
             return DisconnectOutcome.NotFound;
         }
 
         _consent?.Remove(handle, grant.ClientId, grant.Resource);
         return DisconnectOutcome.Disconnected;
+    }
+
+    /// <summary>
+    /// The person's connected apps, earliest connected first: their live grants taken together by
+    /// client and resource, named from the client store.  The account page and
+    /// <c>GET /account/connected-apps</c> both show this.
+    /// </summary>
+    /// <param name="handle">The person.</param>
+    /// <param name="clients">The client store, for names.</param>
+    /// <returns>The apps.</returns>
+    public async Task<IReadOnlyList<ConnectedApp>> AppsAsync(string handle, IOidcClientStore clients)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        ArgumentNullException.ThrowIfNull(clients);
+        List<ConnectedApp> apps = new List<ConnectedApp>();
+        IReadOnlyList<GrantRecord> live = await _grants.ForPersonAsync(handle, _clock.GetUtcNow()).ConfigureAwait(false);
+        foreach (IGrouping<(string ClientId, string Resource), GrantRecord> app in live.OrderBy(grant => grant.Created).GroupBy(grant => (grant.ClientId, grant.Resource)))
+        {
+            GrantRecord first = app.First();
+            OidcClientRecord? client = await clients.FindAsync(first.ClientId).ConfigureAwait(false);
+            List<string> scopes = app.SelectMany(grant => grant.Scopes).Distinct(StringComparer.Ordinal).ToList();
+            apps.Add(new ConnectedApp(first.GrantId, first.ClientId, client?.Name ?? first.ClientId, client?.Verified ?? false, first.Resource, scopes,
+                scopes.Contains(OidcScopes.OfflineAccess), first.Created, app.Max(grant => grant.ExpiresAt), app.Count()));
+        }
+
+        return apps;
     }
 
     /// <summary>The person's live grants, oldest first.</summary>

@@ -306,11 +306,14 @@ public sealed class AccountStrings
     /// <summary>Shown for an app that holds a refresh token.</summary>
     public string StaysConnectedNote { get; set; } = "Stays connected when you're not using it";
 
+    /// <summary>After the day, when the app holds more than one sign-in; {0} is how many.</summary>
+    public string SignInsNote { get; set; } = "{0} sign-ins";
+
     /// <summary>Badge for an app whose name nobody has checked.</summary>
     public string UnverifiedBadge { get; set; } = "unverified";
 
     /// <summary>Under the list: what disconnecting does.</summary>
-    public string ConnectedAppsNote { get; set; } = "Disconnecting signs the app out at once, and it asks you again before it can connect.";
+    public string ConnectedAppsNote { get; set; } = "Disconnecting ends the app's access to your account at once, and it asks you again before it can connect. You may still be signed in to the app itself.";
 
     /// <summary>Heading of the manage page's device-link section (bam.useraccounts#71).</summary>
     public string LinkDeviceTitle { get; set; } = "Link a device";

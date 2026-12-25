@@ -93,7 +93,8 @@ public static class AccountEndpoints
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/profile")
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/keyset")
             || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/handle")
-            || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/devices");
+            || request.Path.StartsWithSegments(AccountRoutes.Prefix + "/devices")
+            || request.Path.StartsWithSegments(Bam.UserAccounts.Oidc.OidcRoutes.ConnectedApps);
     }
 
     internal static async ValueTask<object?> GuardAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)

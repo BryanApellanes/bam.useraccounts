@@ -18,7 +18,9 @@ public sealed record DiscoveryDocument
 
     /// <summary>The userinfo endpoint (bam.useraccounts#111).</summary>
     [JsonProperty("userinfo_endpoint")] public required string UserInfoEndpoint { get; init; }
+    /// <summary>The revocation endpoint (RFC 7009; bam.useraccounts#112).</summary>
     [JsonProperty("revocation_endpoint")] public required string RevocationEndpoint { get; init; }
+    /// <summary>How a client authenticates at the revocation endpoint: as at the token endpoint.</summary>
     [JsonProperty("revocation_endpoint_auth_methods_supported")] public required IReadOnlyList<string> RevocationEndpointAuthMethodsSupported { get; init; }
     [JsonProperty("scopes_supported")] public required IReadOnlyList<string> ScopesSupported { get; init; }
     [JsonProperty("response_types_supported")] public required IReadOnlyList<string> ResponseTypesSupported { get; init; }

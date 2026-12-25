@@ -9,7 +9,7 @@ namespace Bam.UserAccounts.Web.Oidc;
 /// <summary>
 /// The signed-in person's "Connected apps" (design: <c>/account</c> gains a list that calls
 /// <see cref="GrantRevocation"/>; bam.useraccounts#112).  <c>GET</c> lists their live grants;
-/// <c>DELETE /{grantId}</c> disconnects one: the grant is revoked, its refresh tokens end at once,
+/// <c>DELETE /{grantId}</c> disconnects the app that grant belongs to: every live grant for it is revoked, its refresh tokens end at once,
 /// userinfo refuses its access tokens, and the consent is forgotten so connecting again asks again.
 /// Both need the account session.  The delete goes through the account routes' guard (the
 /// <c>X-Bam-Account</c> header and an own origin), like removing a passkey.
@@ -33,20 +33,20 @@ internal static class OidcConnectedAppsEndpoints
         context.Response.Headers.CacheControl = "no-store";
         string handle = AccountPrincipal.Handle(context.User)!;
         ConnectedAppsResponse response = new ConnectedAppsResponse();
-        foreach (GrantRecord grant in await revocation.ConnectedAsync(handle))
+        foreach (ConnectedApp app in await revocation.AppsAsync(handle, clients))
         {
-            OidcClientRecord? client = await clients.FindAsync(grant.ClientId);
             response.Apps.Add(new ConnectedAppSummary
             {
-                GrantId = grant.GrantId,
-                ClientId = grant.ClientId,
-                Name = client?.Name ?? grant.ClientId,
-                Verified = client?.Verified ?? false,
-                Resource = grant.Resource,
-                Scopes = grant.Scopes.ToList(),
-                StaysConnected = grant.Scopes.Contains(OidcScopes.OfflineAccess),
-                ConnectedUtc = grant.Created.UtcDateTime,
-                ExpiresUtc = grant.ExpiresAt.UtcDateTime,
+                GrantId = app.GrantId,
+                ClientId = app.ClientId,
+                Name = app.Name,
+                Verified = app.Verified,
+                Resource = app.Resource,
+                Scopes = app.Scopes.ToList(),
+                StaysConnected = app.StaysConnected,
+                ConnectedUtc = app.Connected.UtcDateTime,
+                ExpiresUtc = app.Expires.UtcDateTime,
+                SignIns = app.Grants,
             });
         }
 
@@ -69,14 +69,14 @@ internal static class OidcConnectedAppsEndpoints
 /// <summary>The answer to <c>GET /account/connected-apps</c>.</summary>
 public sealed class ConnectedAppsResponse
 {
-    /// <summary>The person's live grants, oldest first.</summary>
+    /// <summary>The person's connected apps (live grants taken together by app and resource), earliest connected first.</summary>
     public List<ConnectedAppSummary> Apps { get; set; } = new List<ConnectedAppSummary>();
 }
 
 /// <summary>One connected app.</summary>
 public sealed class ConnectedAppSummary
 {
-    /// <summary>The grant, which <c>DELETE /account/connected-apps/{grantId}</c> disconnects.</summary>
+    /// <summary>The app's earliest grant; <c>DELETE /account/connected-apps/{grantId}</c> disconnects the whole app.</summary>
     public string GrantId { get; set; } = string.Empty;
 
     /// <summary>The app's client id.</summary>
@@ -100,6 +100,9 @@ public sealed class ConnectedAppSummary
     /// <summary>When the person connected it.</summary>
     public DateTime ConnectedUtc { get; set; }
 
-    /// <summary>When the grant ends unless the app refreshes it.</summary>
+    /// <summary>When the app's last grant ends unless the app refreshes it.</summary>
     public DateTime ExpiresUtc { get; set; }
+
+    /// <summary>How many sign-ins (live grants) the app holds, as when the person uses it on two devices.</summary>
+    public int SignIns { get; set; }
 }

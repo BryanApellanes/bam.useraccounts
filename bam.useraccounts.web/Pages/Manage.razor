@@ -119,7 +119,7 @@
             else
             {
                 <ul class="account-connected-apps list-group">
-                    @foreach (ConnectedApp app in _connectedApps)
+                    @foreach (Bam.UserAccounts.Oidc.ConnectedApp app in _connectedApps)
                     {
                         <li class="account-connected-app list-group-item" data-account-connected="@app.GrantId">
                             <strong>@app.Name</strong>
@@ -128,7 +128,11 @@
                                 <span class="badge text-bg-warning">@Site.Strings.UnverifiedBadge</span>
                             }
                             <span class="account-connected-facts text-muted small">
-                                @Site.Strings.ConnectedPrefix @Day(app.ConnectedUtc)
+                                @Site.Strings.ConnectedPrefix @Day(app.Connected.UtcDateTime)
+                                @if (app.Grants > 1)
+                                {
+                                    <span>· @string.Format(CultureInfo.CurrentCulture, Site.Strings.SignInsNote, app.Grants)</span>
+                                }
                                 @if (app.StaysConnected)
                                 {
                                     <span>· @Site.Strings.StaysConnectedNote</span>
@@ -179,7 +183,7 @@
     private bool _unrecoverable;
     private PendingKeySetRecoveryData? _pending;
     private IReadOnlyList<LinkedDevice> _recentlyLinked = new List<LinkedDevice>();
-    private List<ConnectedApp>? _connectedApps;
+    private IReadOnlyList<Bam.UserAccounts.Oidc.ConnectedApp>? _connectedApps;
 
     /// <summary>How long the page names a device linked to the account (bam.useraccounts#71); #73 adds email and dismissal.</summary>
     public static readonly TimeSpan LinkedNoticeWindow = TimeSpan.FromDays(7);
@@ -246,8 +250,6 @@
 
     private sealed record LinkedDevice(string CredentialId, string Name, DateTime LinkedUtc);
 
-    private sealed record ConnectedApp(string GrantId, string Name, bool Verified, bool StaysConnected, DateTime ConnectedUtc);
-
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
     {
@@ -260,14 +262,7 @@
             return;
         }
 
-        List<ConnectedApp> apps = new List<ConnectedApp>();
-        foreach (Bam.UserAccounts.Oidc.GrantRecord grant in await revocation.ConnectedAsync(handle))
-        {
-            Bam.UserAccounts.Oidc.OidcClientRecord? client = await clients.FindAsync(grant.ClientId);
-            apps.Add(new ConnectedApp(grant.GrantId, client?.Name ?? grant.ClientId, client?.Verified ?? false, grant.Scopes.Contains(Bam.UserAccounts.Oidc.OidcScopes.OfflineAccess), grant.Created.UtcDateTime));
-        }
-
-        _connectedApps = apps;
+        _connectedApps = await revocation.AppsAsync(handle, clients);
     }
 
     private bool HoldsKeySet(PasskeyCredentialData passkey)

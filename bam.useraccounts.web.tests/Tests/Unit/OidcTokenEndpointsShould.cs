@@ -175,7 +175,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         .TheTest
         .ShouldPass<ConnectedOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"the list needs a session ({outcome.Anonymous.Status})", outcome.Anonymous.Status != HttpStatusCode.OK);
+            because.ItsTrue($"the list needs a session, answered with a status rather than a sign-in redirect ({outcome.Anonymous.Status})", outcome.Anonymous.Status == HttpStatusCode.Unauthorized);
             JObject listed = JObject.Parse(outcome.Listed.Status == HttpStatusCode.OK ? outcome.Listed.Body : "{}");
             because.ItsTrue($"it names the app and that it stays connected, not cached ({outcome.Listed.Body})", outcome.Listed.Status == HttpStatusCode.OK && outcome.Listed.CacheControl == "no-store"
                 && listed["apps"]?[0]?["name"]?.ToString() == "OIDC sample" && (bool?)listed["apps"]?[0]?["staysConnected"] == true);

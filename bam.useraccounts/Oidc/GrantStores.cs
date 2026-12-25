@@ -279,7 +279,7 @@ public sealed class InMemoryGrantStore : IGrantStore
 
             if (grant.RevokedAt is null)
             {
-                _grants[grantId] = grant with { RevokedAt = now };
+                _grants[grantId] = grant with { RevokedAt = now, RevokedBy = GrantRevokers.Provider };
             }
 
             return Task.FromResult(true);
