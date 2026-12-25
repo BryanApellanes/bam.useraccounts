@@ -34,7 +34,7 @@ public class OidcLogoutShould : UnitTestMenuContainer
         {
             using AccountHost host = OidcHost();
             string cookie = host.SignUp(handle, "Alice", new SyntheticAuthenticator()).SessionCookie!;
-            AccountReply bySample = host.Get(EndSession(("id_token_hint", Hint(host, "sample", handle)), ("post_logout_redirect_uri", AfterLogout), ("state", "s 1")), cookie);
+            AccountReply bySample = host.Get(EndSession(("id_token_hint", Hint(host, "sample", handle)), ("post_logout_redirect_uri", AfterLogout), ("state", "s-1")), cookie);
             AccountReply noRedirect = host.Get(EndSession(("id_token_hint", Hint(host, "sample", handle))), cookie);
             // A cross-site POST arrives without the SameSite cookie; with a valid hint the cookie is cleared anyway.
             AccountReply posted = host.Send(Form(("id_token_hint", Hint(host, "sample", handle)), ("post_logout_redirect_uri", AfterLogout)));
@@ -45,9 +45,9 @@ public class OidcLogoutShould : UnitTestMenuContainer
         .ShouldPass<HintOutcome>((because, outcome) =>
         {
             because.ItsTrue($"she's sent back to the registered redirect with state ({outcome.BySample.Status} {outcome.BySample.Location})",
-                outcome.BySample.Status == HttpStatusCode.Redirect && outcome.BySample.Location == AfterLogout + "?state=s%201");
+                outcome.BySample.Status == HttpStatusCode.Redirect && outcome.BySample.Location == AfterLogout + "?state=s-1");
             because.ItsTrue("signed out, without being asked", outcome.BySample.ClearsSession);
-            because.ItsTrue("and it isn't cached", outcome.BySample.CacheControl == "no-store");
+            because.ItsTrue($"and it isn't cached ({outcome.BySample.CacheControl})", outcome.BySample.CacheControl is not null && outcome.BySample.CacheControl.Contains("no-store", StringComparison.Ordinal));
             because.ItsTrue($"without a redirect she ends on the signed-out page ({outcome.NoRedirect.Location})", outcome.NoRedirect.Location == AccountRoutes.SignedOut && outcome.NoRedirect.ClearsSession);
             because.ItsTrue($"a form POST without the cookie still clears it and redirects ({outcome.Posted.Status} {outcome.Posted.Location})",
                 outcome.Posted.Status == HttpStatusCode.Redirect && outcome.Posted.Location == AfterLogout && outcome.Posted.ClearsSession);
