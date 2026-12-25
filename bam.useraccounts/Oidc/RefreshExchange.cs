@@ -114,8 +114,14 @@ public sealed class RefreshExchange
 
         if (!client.Client.AllowOfflineAccess)
         {
-            // The token's own client may no longer hold refresh tokens (bam.useraccounts#160): it signs the person in
-            // again.  Checked after the theft checks above, so a token presented by another client still ends its family.
+            // The token's own client may no longer hold refresh tokens (bam.useraccounts#160).  That's a policy decision,
+            // not a state to retry through, so the grant and its refresh tokens end here, as when the passkey is gone:
+            // turning the flag back on revives nothing, the store's space is freed, and Connected apps stops calling it
+            // connected (#169 reviews).  Checked after the theft checks above, so another client's presentation still
+            // ends the family as theft.
+            Bam.Logging.Log.Info("OIDC refresh: client {0} may no longer hold refresh tokens; grant {1} is revoked.", client.Client.ClientId, grant.GrantId);
+            await _grants.RevokeAsync(grant.GrantId, now).ConfigureAwait(false);
+            await _refresh.Store.RevokeGrantAsync(grant.GrantId, now).ConfigureAwait(false);
             return TokenResult.Failed(400, TokenErrors.InvalidGrant, "This client may not use refresh tokens.");
         }
 

@@ -77,7 +77,8 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
         {
             because.ItsTrue($"the client not allowed it still signs in, without the scope ({outcome.Dropped.Kind} {string.Join(" ", outcome.Dropped.Request?.Scopes ?? new List<string>())})",
                 outcome.Dropped.Kind == AuthorizationCheckKind.Valid && string.Join(" ", outcome.Dropped.Request!.Scopes) == "openid");
-            because.ItsTrue($"asking for nothing else is a missing scope ({outcome.Alone.Error})", outcome.Alone.Error == AuthorizationErrors.InvalidScope);
+            because.ItsTrue($"asking for nothing else is invalid_scope, saying why ({outcome.Alone.Error}: {outcome.Alone.ErrorDescription})",
+                outcome.Alone.Error == AuthorizationErrors.InvalidScope && outcome.Alone.ErrorDescription!.Contains("offline_access isn't available", StringComparison.Ordinal));
             because.ItsTrue($"the client allowed it keeps it ({string.Join(" ", outcome.Kept.Request?.Scopes ?? new List<string>())})",
                 outcome.Kept.Kind == AuthorizationCheckKind.Valid && string.Join(" ", outcome.Kept.Request!.Scopes) == "openid offline_access");
         })
@@ -324,6 +325,7 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["too many live codes"] = Valid(Options() with { MaxLiveCodesPerPerson = 101 }),
                 ["no redirect"] = Valid(Options(Client() with { RedirectUris = Array.Empty<string>() })),
                 ["duplicate client"] = Valid(Options(Client(), Client())),
+                ["offline flag its scopes can't use"] = Valid(Options(Client() with { AllowOfflineAccess = true, AllowedScopes = new[] { "openid" } })),
                 ["http resource"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "http://x.example/", Name = "x" } } }),
                 ["description for a scope it lacks"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:admin"] = "Run anything" } } } }),
                 ["blank description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "  " } } } }),
@@ -334,14 +336,15 @@ public class OidcAuthorizationShould : UnitTestMenuContainer
                 ["two-line description"] = Valid(Options() with { Resources = new[] { Mcp() with { ScopeDescriptions = new Dictionary<string, string> { ["mcp:write"] = "Change files\nand more" } } } }),
                 ["openid as resource scope"] = Valid(new OidcIssuerOptions { Issuer = "https://test.whoiam.is", Resources = new[] { new ProtectedResourceRecord { Resource = "https://x.example/", Name = "x", Scopes = new Dictionary<string, BamAccess> { ["openid"] = BamAccess.Read } } } })
             };
+            accepted["offline flag with offline_access listed"] = Valid(Options(Client() with { AllowOfflineAccess = true, AllowedScopes = new[] { "openid", "offline_access" } }));
             bool loopbackWithPort = Valid(Options(Client() with { RedirectUris = new[] { "http://127.0.0.1:8123/cb", "http://[::1]:8123/cb", "https://xn--bcher-kva.example/caf%C3%A9" } }));
             return new OptionsOutcome(accepted, loopbackWithPort);
         })
         .TheTest
         .ShouldPass<OptionsOutcome>((because, outcome) =>
         {
-            because.ItsTrue("good options are accepted", outcome.Accepted["good"] && outcome.LoopbackWithPort);
-            List<string> wrong = outcome.Accepted.Where(pair => pair.Key != "good" && pair.Value).Select(pair => pair.Key).ToList();
+            because.ItsTrue("good options are accepted", outcome.Accepted["good"] && outcome.LoopbackWithPort && outcome.Accepted["offline flag with offline_access listed"]);
+            List<string> wrong = outcome.Accepted.Where(pair => pair.Key != "good" && pair.Key != "offline flag with offline_access listed" && pair.Value).Select(pair => pair.Key).ToList();
             because.ItsTrue($"every bad one is refused ({string.Join(", ", wrong)})", wrong.Count == 0);
         })
         .SoBeHappy()

@@ -48,18 +48,27 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             string pending = kit.Code(scopes: new[] { OidcScopes.OpenId, OidcScopes.OfflineAccess });
             kit.ClientStore.OfflineWithdrawn.Add(clientId);
             TokenResult refreshed = kit.UseRefresh(OidcTokenKit.RefreshForm(tokens.RefreshToken!), kit.ProofNow(key));
+            string firstSid = kit.Keys.Verify(tokens.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
+            bool firstEnded = !kit.Grants.FindAsync(firstSid).GetAwaiter().GetResult()!.LiveAt(kit.Clock.GetUtcNow());
+            bool familyGone = kit.RefreshStore.FindAsync(RefreshTokens.Hash(tokens.RefreshToken!), kit.Clock.GetUtcNow()).GetAwaiter().GetResult().Outcome != RefreshTakeOutcome.Found;
+            // Turning the flag back on revives nothing.
+            kit.ClientStore.OfflineWithdrawn.Remove(clientId);
+            TokenResult revived = kit.UseRefresh(OidcTokenKit.RefreshForm(tokens.RefreshToken!), kit.ProofNow(key));
+            kit.ClientStore.OfflineWithdrawn.Add(clientId);
             TokenResult redeemed = kit.Redeem(OidcTokenKit.Form(pending), kit.ProofNow(key));
             // Another client presenting the token still counts as theft and ends the family, though the gate refuses too.
             kit.ClientStore.OfflineWithdrawn.Add("other");
             TokenResult stolen = kit.UseRefresh(OidcTokenKit.RefreshForm(second.RefreshToken!, "other"), kit.ProofNow(key));
             string sid = kit.Keys.Verify(second.AccessToken, OidcTokenIssuer.AccessTokenType)!.PayloadString("sid")!;
             bool secondEnded = !kit.Grants.FindAsync(sid).GetAwaiter().GetResult()!.LiveAt(kit.Clock.GetUtcNow());
-            return new WithdrawnOutcome(refreshed, redeemed, stolen, secondEnded);
+            return new WithdrawnOutcome(refreshed, redeemed, stolen, secondEnded, firstEnded, familyGone, revived);
         })
         .TheTest
         .ShouldPass<WithdrawnOutcome>((because, outcome) =>
         {
             because.ItsTrue($"the refresh is refused ({outcome.Refreshed.Status} {outcome.Refreshed.Error})", outcome.Refreshed.Status == 400 && outcome.Refreshed.Error == TokenErrors.InvalidGrant);
+            because.ItsTrue("and ends the grant and its refresh tokens", outcome.FirstEnded && outcome.FamilyGone);
+            because.ItsTrue($"so turning the flag back on revives nothing ({outcome.Revived.Status} {outcome.Revived.Error})", outcome.Revived.Status == 400 && outcome.Revived.Tokens is null);
             because.ItsTrue("and a code issued before still signs in, without a refresh token", outcome.Redeemed.Tokens is not null && outcome.Redeemed.Tokens.RefreshToken is null);
             because.ItsTrue($"a token presented by another client still ends its grant ({outcome.Stolen.Status} {outcome.Stolen.Error})", outcome.Stolen.Status == 400 && outcome.SecondEnded);
         })
@@ -1054,7 +1063,7 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
 
     private sealed record NoOfflineOutcome(TokenResult Result, GrantRecord? Grant, int RefreshHeld);
 
-    private sealed record WithdrawnOutcome(TokenResult Refreshed, TokenResult Redeemed, TokenResult Stolen, bool SecondEnded);
+    private sealed record WithdrawnOutcome(TokenResult Refreshed, TokenResult Redeemed, TokenResult Stolen, bool SecondEnded, bool FirstEnded, bool FamilyGone, TokenResult Revived);
 
     private sealed record RegisteredOfflineOutcome(bool With, bool Without);
 }
