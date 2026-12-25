@@ -146,7 +146,7 @@ public interface IRefreshTokenStore
 /// client, so the party that fills a limit is the one that pays: its family is revoked whole.  When the
 /// store as a whole is full, the heaviest person-and-client's largest family goes, so a few heavy holders
 /// can't stop everyone's refreshes.  A revoked family's records are dropped at once and only its id is
-/// remembered: any of its tokens is refused either way.
+/// remembered, briefly (<see cref="RevokedFamilyMemory"/>): any of its tokens is refused either way.
 /// </summary>
 public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
 {
@@ -158,6 +158,13 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
 
     /// <summary>The default limit on one person with one client, across their grants: two always-on devices at the 10-minute access-token lifetime hold about 8,640.</summary>
     public const int DefaultMaxTokensPerOwner = 20_000;
+
+    /// <summary>
+    /// How long a revoked family's id is remembered.  Its records are dropped at once, so its tokens are
+    /// refused as unknown; the id only stops a rotation or mint already in flight from joining it, which
+    /// takes seconds.  Kept short so ended families don't hold memory for 30 days (#159 review).
+    /// </summary>
+    public static readonly TimeSpan RevokedFamilyMemory = TimeSpan.FromMinutes(10);
 
     private static readonly IReadOnlyList<RefreshTokenRecord> NoneShed = Array.Empty<RefreshTokenRecord>();
 
@@ -370,7 +377,7 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
         return true;
     }
 
-    /// <summary>Queue entries held, live or stale (for tests): bounded by the records held, not by traffic.</summary>
+    /// <summary>Queue entries held, live or stale (for tests): bounded by the records held plus the families revoked in the last <see cref="RevokedFamilyMemory"/>.</summary>
     public int QueuedCount
     {
         get
@@ -385,7 +392,8 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
     /// <summary>
     /// Removing a record leaves its queue entry until the token would have expired.  When stale entries
     /// outnumber live ones, the queue is rebuilt from the records held, so memory follows the limits
-    /// rather than the number of refreshes in the last 30 days (#159 review).  Amortized O(1).
+    /// rather than the number of refreshes in the last 30 days (#159 review).  Amortized O(1).  Revoked
+    /// family ids leave after <see cref="RevokedFamilyMemory"/>.
     /// </summary>
     private void CompactQueues()
     {
@@ -467,8 +475,8 @@ public sealed class InMemoryRefreshTokenStore : IRefreshTokenStore
 
     private void RevokeFamily(string familyId, DateTimeOffset now)
     {
-        // Remembered as long as any token of the family could still be presented, so none joins it.
-        DateTimeOffset until = now + RefreshTokens.Lifetime;
+        // Remembered only while an in-flight rotation or mint could still try to join it.
+        DateTimeOffset until = now + RevokedFamilyMemory;
         _revokedFamilies[familyId] = until;
         _forget.Enqueue(familyId, until);
         if (_families.TryGetValue(familyId, out HashSet<string>? hashes))

@@ -70,7 +70,7 @@ public enum GrantAddOutcome
 
 /// <summary>The result of adding a grant.</summary>
 /// <param name="Outcome">What happened.</param>
-/// <param name="Replaced">The person's oldest grant to the same client, dropped to make room, whose refresh tokens must end; else null.</param>
+/// <param name="Replaced">The grant dropped to make room (the person's oldest to the same client, or the oldest of a client over its share), whose refresh tokens must end; else null.</param>
 public sealed record GrantAddResult(GrantAddOutcome Outcome, string? Replaced = null);
 
 /// <summary>Where grants are kept.</summary>
@@ -157,14 +157,14 @@ public sealed class InMemoryGrantStore : IGrantStore
     private readonly PriorityQueue<string, DateTimeOffset> _forgetCodes = new PriorityQueue<string, DateTimeOffset>();
 
     /// <summary>Creates the store.</summary>
-    /// <param name="maxGrantsPerPerson">Grants one person may hold before a new one drops their oldest.</param>
+    /// <param name="maxGrantsPerPerson">Grants one person may hold; beyond it a new grant replaces one or is refused (see the class summary).</param>
     public InMemoryGrantStore(int maxGrantsPerPerson = DefaultMaxGrantsPerPerson)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxGrantsPerPerson, 1);
         MaxGrantsPerPerson = maxGrantsPerPerson;
     }
 
-    /// <summary>Grants one person may hold before a new one drops their oldest.</summary>
+    /// <summary>Grants one person may hold; beyond it a new grant replaces one or is refused (see the class summary).</summary>
     public int MaxGrantsPerPerson { get; }
 
     /// <inheritdoc />
@@ -204,6 +204,14 @@ public sealed class InMemoryGrantStore : IGrantStore
                     Bam.Logging.Log.Warn("OIDC grants: a person reached {0} grants, so grant {1} of client {2} gives way to a new grant to client {3}.", MaxGrantsPerPerson, replaced, _grants[replaced].ClientId, grant.ClientId);
                     Remove(replaced);
                 }
+            }
+
+            // Making room may have emptied the person's list, and Remove drops an empty list from
+            // _byPerson: look it up again so the new grant is always counted (#159 review).
+            if (!_byPerson.TryGetValue(grant.Handle, out held))
+            {
+                held = new List<string>();
+                _byPerson[grant.Handle] = held;
             }
 
             _grants[grant.GrantId] = grant;

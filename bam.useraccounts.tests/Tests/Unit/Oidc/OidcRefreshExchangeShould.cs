@@ -724,14 +724,56 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
             }
 
             bool grantStillLive = grants.FindAsync("g").GetAwaiter().GetResult()?.LiveAt(now + RefreshTokens.Lifetime) == true;
-            return new QueueOutcome(grantQueue, grantStillLive, tokens.QueuedCount, tokens.Count);
+            int queuedInWindow = tokens.QueuedCount;
+            bool joinInWindow = tokens.AddAsync(Record("late", "f0", now), now + InMemoryRefreshTokenStore.RevokedFamilyMemory - TimeSpan.FromSeconds(1)).GetAwaiter().GetResult().Added;
+            DateTimeOffset after = now + InMemoryRefreshTokenStore.RevokedFamilyMemory;
+            tokens.FindAsync("nothing", after).GetAwaiter().GetResult();
+            return new QueueOutcome(grantQueue, grantStillLive, queuedInWindow, tokens.Count, joinInWindow, tokens.QueuedCount);
         })
         .TheTest
         .ShouldPass<QueueOutcome>((because, outcome) =>
         {
             because.ItsTrue($"an extended grant keeps one queue entry ({outcome.GrantQueue})", outcome.GrantQueue == 1);
             because.ItsTrue("and still lives to its latest expiry", outcome.GrantStillLive);
-            because.ItsTrue($"revoked families' token entries are compacted away ({outcome.TokenQueue} queued: 500 revoked ids plus at most 64 stale, {outcome.TokensHeld} held)", outcome.TokensHeld == 0 && outcome.TokenQueue <= 500 + 64 + 1);
+            because.ItsTrue($"revoked families' token entries are compacted away ({outcome.TokenQueue} queued: 500 recently revoked ids plus at most 64 stale, {outcome.TokensHeld} held)", outcome.TokensHeld == 0 && outcome.TokenQueue <= 500 + 64 + 1);
+            because.ItsTrue("a family revoked a moment ago still can't be joined", !outcome.JoinInWindow);
+            because.ItsTrue($"and revoked ids are forgotten after the in-flight window ({outcome.QueuedAfter} queued)", outcome.QueuedAfter <= 64);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void CountEveryGrantAfterMakingRoom()
+    {
+        When.A<string>("adds three grants for one person with a limit of one, and with a limit of two revokes both then adds three (#159 review r4)", () => "counted", (_) =>
+        {
+            DateTimeOffset now = OidcTokenKit.Now;
+            InMemoryGrantStore one = new InMemoryGrantStore(maxGrantsPerPerson: 1);
+            foreach (string id in new[] { "a", "b", "c" })
+            {
+                one.AddAsync(Grant(id, now), now).GetAwaiter().GetResult();
+            }
+
+            InMemoryGrantStore two = new InMemoryGrantStore(maxGrantsPerPerson: 2);
+            two.AddAsync(Grant("r1", now), now).GetAwaiter().GetResult();
+            two.AddAsync(Grant("r2", now), now).GetAwaiter().GetResult();
+            two.RevokeAsync("r1", now).GetAwaiter().GetResult();
+            two.RevokeAsync("r2", now).GetAwaiter().GetResult();
+            foreach (string id in new[] { "n1", "n2", "n3" })
+            {
+                two.AddAsync(Grant(id, now), now).GetAwaiter().GetResult();
+            }
+
+            int liveOne = new[] { "a", "b", "c" }.Count(id => one.FindAsync(id).GetAwaiter().GetResult()?.LiveAt(now) == true);
+            int liveTwo = new[] { "n1", "n2", "n3" }.Count(id => two.FindAsync(id).GetAwaiter().GetResult()?.LiveAt(now) == true);
+            return new CountedOutcome(liveOne, one.Count, liveTwo, two.Count);
+        })
+        .TheTest
+        .ShouldPass<CountedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a limit of one leaves one live grant ({outcome.LiveOne} live, {outcome.HeldOne} held)", outcome.LiveOne == 1 && outcome.HeldOne == 1);
+            because.ItsTrue($"after every grant was revoked, new ones are still counted ({outcome.LiveTwo} live, {outcome.HeldTwo} held)", outcome.LiveTwo == 2 && outcome.HeldTwo == 2);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -902,7 +944,9 @@ public class OidcRefreshExchangeShould : UnitTestMenuContainer
 
     private sealed record FairShareOutcome(TokenResult Third, bool HeavyOldestGone, TokenResult OtherRefresh);
 
-    private sealed record QueueOutcome(int GrantQueue, bool GrantStillLive, int TokenQueue, int TokensHeld);
+    private sealed record QueueOutcome(int GrantQueue, bool GrantStillLive, int TokenQueue, int TokensHeld, bool JoinInWindow, int QueuedAfter);
+
+    private sealed record CountedOutcome(int LiveOne, int HeldOne, int LiveTwo, int HeldTwo);
 
     private sealed record TwoGrantsOutcome(bool SecondHasToken, bool FirstLive, bool SecondLive);
 

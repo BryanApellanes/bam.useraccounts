@@ -209,7 +209,7 @@ app.MapOidc();
     - **One person with one client** (default 20,000 tokens, about two always-on devices at the 10-minute access-token lifetime): when full, that pair's largest family is ended, never another app's.
     - **The whole store** (default 250,000): when full, the heaviest person-and-client's largest family is ended, so other people's refreshes go on.
     - **One person's grants** (default 100): a new grant first drops ended ones, then replaces the oldest grant to the same client, then the oldest grant of an app holding more than a quarter of them. An app within its share never loses a live grant; when none is over, the sign-in gets `invalid_grant` and must start again.
-  - Every grant ended this way is logged with its grant, client and family ids, never a token. Persistent stores are bam.useraccounts#153.
+  - Every grant ended this way is logged with its ids (grant and client, and the family when a token limit ended it), never a token. Persistent stores are bam.useraccounts#153.
 - `MapOidc` refuses to start without the account template, an `INamedKeyStorage` binding, or a usable P-256 key pair, and logs a warning whenever it creates a key. If the key is damaged after start, the JWKS answers 503 `no-store` once its cached copy expires.
 
 ## Known states and limits
