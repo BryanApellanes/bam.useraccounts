@@ -154,6 +154,25 @@ public class PasskeySignUpShould : UnitTestMenuContainer
     private sealed record SignUpCapOutcome(SignUpRefusal OverCap, SignUpRefusal AtCap);
 
     [UnitTest]
+    public void RefuseWholeReservedHandlesInAnyCase()
+    {
+        When.A<SignUpPolicy>("reserves one whole handle, then checks it, its upper-case form, a longer handle that starts with it, and a blank reservation (bam.useraccounts#158)",
+            new SignUpPolicy { ReservedHandles = new List<string> { "bambot" } }, (policy) =>
+            new ReservedHandleOutcome(policy.IsHandleAcceptable("bambot"), policy.IsHandleAcceptable(SignUpPolicy.NormalizeHandle(" BamBot ")), policy.IsHandleAcceptable("bambot2"),
+                Throws(() => new SignUpPolicy { ReservedHandles = new List<string> { " " } }.Validate())))
+        .TheTest
+        .ShouldPass<ReservedHandleOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("a reserved handle isn't acceptable", !outcome.Exact);
+            because.ItsTrue("in any case, once normalized", !outcome.Shouted);
+            because.ItsTrue("a reservation is the whole handle, not a prefix", outcome.Longer);
+            because.ItsTrue("a blank reservation is refused", outcome.BlankThrows);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void ValidateThePolicy()
     {
         When.A<SignUpPolicy>("validates and applies its rules", new SignUpPolicy(), (policy) =>
@@ -525,6 +544,8 @@ public class PasskeySignUpShould : UnitTestMenuContainer
 
     private sealed record ValidationOutcome(List<SignUpRefusal> Handles, SignUpRefusal NullRequest, SignUpRefusal NullComplete, SignUpRefusal BlankEmail,
         SignUpRefusal MalformedEmail, SignUpRefusal OptionalBlank, SignUpRefusal OptionalMalformed, bool ReservedReachedTheCeremony);
+
+    private sealed record ReservedHandleOutcome(bool Exact, bool Shouted, bool Longer, bool BlankThrows);
 
     private sealed record PolicyRulesOutcome(bool DefaultThrows, bool BadPatternThrows, bool BlankPatternThrows, bool BlankPrefixThrows, bool BlankInviteThrows,
         bool InviteAccepted, bool OtherInvitesAccepted, string Normalized, bool HandleRules, bool EmailRules);

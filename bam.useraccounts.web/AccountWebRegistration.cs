@@ -2,6 +2,7 @@ using System.Threading.RateLimiting;
 using Bam.DependencyInjection;
 using Bam.Protocol.Data;
 using Bam.UserAccounts.Passkeys;
+using Bam.UserAccounts.Web.Oidc;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
@@ -68,6 +69,8 @@ public static class AccountWebRegistration
 
         services.AddSingleton(site);
         services.AddSingleton(passkeys);
+        // Configured actor client ids aren't sign-up handles, whichever of this and AddOidcProvider is called first (#158).
+        ActorClientHandles.Reserve(services);
         services.AddSingleton(new AccountRegistry(registry));
         // The pages load the module and stylesheet with a content version, read once from the host's web root (bam.useraccounts#82).
         services.TryAddSingleton(provider => AccountAssets.From(provider.GetRequiredService<IWebHostEnvironment>().WebRootFileProvider));

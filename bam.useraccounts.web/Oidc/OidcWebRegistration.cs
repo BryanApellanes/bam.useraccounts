@@ -26,6 +26,8 @@ public static class OidcWebRegistration
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         services.AddSingleton(options);
+        // Configured actor client ids aren't sign-up handles, whichever of this and AddPasskeyAccounts is called first (#158).
+        ActorClientHandles.Reserve(services);
         services.AddSingleton(DiscoveryDocument.Compose(options));
         services.AddSingleton(new OidcRegistry(registry));
         services.AddSingleton(provider => new OidcSigningKeys(provider.GetRequiredService<OidcRegistry>().Registry.Get<INamedKeyStorage>(), options, provider.GetRequiredService<TimeProvider>()));

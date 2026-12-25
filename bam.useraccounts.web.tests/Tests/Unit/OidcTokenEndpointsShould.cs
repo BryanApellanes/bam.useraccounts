@@ -1,3 +1,4 @@
+using Bam.Protocol.Data;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -272,6 +273,65 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         })
         .SoBeHappy()
         .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepConfiguredActorClientIdsOutOfSignUpOnASingleRegistryHost()
+    {
+        When.A<string>("composes one registry for accounts and the provider, in both orders, then signs up with the actor client's id, its upper-case form and a free handle (#158)", () => Path.Combine(Path.GetTempPath(), "oidc-single-" + Guid.NewGuid().ToString("N")), (root) =>
+        {
+            const string actor = "bambot";
+            try
+            {
+                SingleRegistryOutcome after = SignUpOnSingleRegistry(Path.Combine(root, "after"), actor, providerFirst: false);
+                SingleRegistryOutcome before = SignUpOnSingleRegistry(Path.Combine(root, "before"), actor, providerFirst: true);
+                return new SingleRegistryPair(after, before);
+            }
+            finally
+            {
+                DeleteQuietly(root);
+            }
+        })
+        .TheTest
+        .ShouldPass<SingleRegistryPair>((because, pair) =>
+        {
+            foreach ((string order, SingleRegistryOutcome outcome) in new[] { ("provider after accounts", pair.After), ("provider before accounts", pair.Before) })
+            {
+                because.ItsTrue($"{order}: the actor client id is reserved, the public client's isn't ({string.Join(",", outcome.Reserved)})", outcome.Reserved.Contains("bambot") && !outcome.Reserved.Contains("sample"));
+                because.ItsTrue($"{order}: signing up as the actor client is refused ({outcome.AsActor.Status} {outcome.AsActor.Body})", outcome.AsActor.Status == HttpStatusCode.BadRequest);
+                because.ItsTrue($"{order}: so is its upper-case form ({outcome.Shouted.Status})", outcome.Shouted.Status == HttpStatusCode.BadRequest);
+                because.ItsTrue($"{order}: no key set was registered under the actor's id", !outcome.ActorKeySetRegistered);
+                because.ItsTrue($"{order}: a free handle still signs up ({outcome.Free.Status} {outcome.Free.Body})", outcome.Free.Status == HttpStatusCode.OK);
+            }
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static SingleRegistryOutcome SignUpOnSingleRegistry(string root, string actor, bool providerFirst)
+    {
+        ServiceRegistry store = RealAccountStore(root);
+        store.For<INamedKeyStorage>().UseSingleton(new MemoryNamedKeyStorage());
+        OidcIssuerOptions options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            CreateSigningKeyIfMissing = true,
+            Clients = new[]
+            {
+                new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true },
+                new OidcClientRecord { ClientId = actor, Name = actor, RedirectUris = new[] { Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient },
+            },
+            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },
+        };
+        using AccountHost host = new AccountHost(
+            store: store,
+            beforeAccounts: providerFirst ? services => services.AddOidcProvider(store, options) : null,
+            services: providerFirst ? null : (services, registry) => services.AddOidcProvider(registry, options));
+        AccountReply asActor = host.SignUp(actor, "Mallory", new SyntheticAuthenticator());
+        AccountReply shouted = host.SignUp(actor.ToUpperInvariant(), "Mallory", new SyntheticAuthenticator());
+        AccountReply free = host.SignUp("mallory", "Mallory", new SyntheticAuthenticator());
+        bool registered = store.Get<IPublicKeySetRegistrar>().Resolve(actor) is not null;
+        return new SingleRegistryOutcome(host.Site.SignUp.ReservedHandles.ToList(), asActor, shouted, free, registered);
     }
 
     [UnitTest]
@@ -687,6 +747,10 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     {
         public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
     }
+
+    private sealed record SingleRegistryOutcome(List<string> Reserved, AccountReply AsActor, AccountReply Shouted, AccountReply Free, bool ActorKeySetRegistered);
+
+    private sealed record SingleRegistryPair(SingleRegistryOutcome After, SingleRegistryOutcome Before);
 
     private sealed record RefreshOutcome(AccountReply Token, AccountReply Refreshed, AccountReply UserInfo, AccountReply Replay, AccountReply WithoutOffline);
     private sealed record RevokeRouteOutcome(AccountReply Revoked, AccountReply Refreshed, AccountReply UserInfo, AccountReply Unknown, List<AccountReply> Missing, AccountReply BadClient, string? Advertised);
