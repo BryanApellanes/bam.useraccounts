@@ -24,7 +24,7 @@ public class OidcActorClientOwnershipShould : UnitTestMenuContainer
             ClientCheck failing = Authenticate(kit, new FixedPeople(held: false, throws: true));
             FixedPeople asked = new FixedPeople(held: false);
             Authenticate(kit, asked);
-            return new OwnershipOutcome(notChecked, free, held, failing, asked.Fingerprints.ToList(), PublicKeyFingerprint.Of(kit.ActorKey.ExportSubjectPublicKeyInfoPem()));
+            return new OwnershipOutcome(notChecked, free, held, failing, asked.Fingerprints.ToList(), Fingerprint(kit.ActorKey.ExportSubjectPublicKeyInfoPem()));
         })
         .TheTest
         .ShouldPass<OwnershipOutcome>((because, outcome) =>
@@ -71,7 +71,7 @@ public class OidcActorClientOwnershipShould : UnitTestMenuContainer
             using ECDsa actor = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using ECDsa other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             string actorPem = actor.ExportSubjectPublicKeyInfoPem();
-            string kfp = PublicKeyFingerprint.Of(actorPem);
+            string kfp = Fingerprint(actorPem);
             IPasskeyCredentialRepository credentials = Substitute.For<IPasskeyCredentialRepository>();
             credentials.FindByHandle(Arg.Any<string>()).Returns(new List<PasskeyCredentialData>());
             credentials.FindByHandle("passkey-only").Returns(new List<PasskeyCredentialData> { new PasskeyCredentialData() });
@@ -107,6 +107,8 @@ public class OidcActorClientOwnershipShould : UnitTestMenuContainer
         .SoBeHappy()
         .UnlessItFailed();
     }
+
+    private static string Fingerprint(string pem) => PublicKeyFingerprint.Of(pem) ?? throw new InvalidOperationException("The test key has no fingerprint.");
 
     private static ClientCheck Authenticate(OidcTokenKit kit, IPersonHandles? people)
     {
