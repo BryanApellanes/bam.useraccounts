@@ -46,7 +46,7 @@ public sealed class ClientAuthentication
     /// <param name="assertionNonces">Where assertion <c>jti</c>s are claimed once.</param>
     /// <param name="options">The issuer, for the accepted audiences.</param>
     /// <param name="clock">The clock.</param>
-    /// <param name="people">Whether a person holds an actor client's id; one who does means its key set may be theirs, so the client is refused (bam.useraccounts#158).  Null checks nothing.</param>
+    /// <param name="people">Whether an actor client's key is a person's: a person holds its id and the key is theirs, so the client is refused (bam.useraccounts#158).  Null checks nothing.</param>
     public ClientAuthentication(IOidcClientStore clients, IPublicKeySetResolver? actorKeys, IRequestProofNonceStore assertionNonces, OidcIssuerOptions options, TimeProvider clock, IPersonHandles? people = null)
     {
         ArgumentNullException.ThrowIfNull(clients);
@@ -88,13 +88,12 @@ public sealed class ClientAuthentication
             return Refused("The client must authenticate with a private_key_jwt assertion.");
         }
 
-        if (HeldByAPerson(client.ClientId))
+        PublicKeySetData? keySet = _actorKeys.ResolveByHandle(client.ClientId);
+        string? kfp = keySet is null || string.IsNullOrEmpty(keySet.PublicEccKey) ? null : PublicKeyFingerprint.Of(keySet.PublicEccKey);
+        if (kfp is not null && KeyIsAPersons(client.ClientId, kfp))
         {
             return Refused("The client assertion isn't valid.");
         }
-
-        PublicKeySetData? keySet = _actorKeys.ResolveByHandle(client.ClientId);
-        string? kfp = keySet is null || string.IsNullOrEmpty(keySet.PublicEccKey) ? null : PublicKeyFingerprint.Of(keySet.PublicEccKey);
         if (kfp is null || !Es256CompactJws.TryParse(request.ClientAssertion, out CompactJws? assertion) || !Verifies(assertion!, keySet!.PublicEccKey))
         {
             return Refused("The client assertion isn't valid.");
@@ -131,8 +130,9 @@ public sealed class ClientAuthentication
     }
 
     // Checked at each use, so it holds whatever order the person and the client arrived in and wherever the client is
-    // configured.  A lookup that fails refuses: the client can't be shown not to be someone's.
-    private bool HeldByAPerson(string clientId)
+    // configured.  Asked for the id as it is and as sign-up writes handles, since stores find handles exactly.  A lookup
+    // that fails refuses: the key can't be shown not to be someone's.
+    private bool KeyIsAPersons(string clientId, string kfp)
     {
         if (_people is null)
         {
@@ -140,11 +140,12 @@ public sealed class ClientAuthentication
         }
         try
         {
-            if (!_people.HeldByAPerson(Bam.UserAccounts.Passkeys.SignUpPolicy.NormalizeHandle(clientId)))
+            string normalized = Bam.UserAccounts.Passkeys.SignUpPolicy.NormalizeHandle(clientId);
+            if (!_people.HoldsTheKey(clientId, kfp) && (normalized == clientId || !_people.HoldsTheKey(normalized, kfp)))
             {
                 return false;
             }
-            Bam.Logging.Log.Warn("Actor client {0} refused: a person holds its id as a handle, so its key set may be theirs (bam.useraccounts#158).", clientId);
+            Bam.Logging.Log.Warn("Actor client {0} refused: a person holds its id and the key it would authenticate with (bam.useraccounts#158).", clientId);
             return true;
         }
         catch (Exception ex)

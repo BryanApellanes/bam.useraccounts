@@ -356,6 +356,46 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void KeepAnActorClientWorkingWhenAStrangerTakesItsIdOnATwoRegistryHost()
+    {
+        When.A<string>("on a host whose OpenID registry holds bambot's own key set and whose account registry holds people, authenticates bambot, lets a stranger sign up as bambot, then authenticates bambot again and tries the stranger's passkey (#181 round 2)", () => Path.Combine(Path.GetTempPath(), "oidc-split-" + Guid.NewGuid().ToString("N")), (root) =>
+        {
+            const string actor = "bambot";
+            using ECDsa realKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            try
+            {
+                using AccountHost host = SplitHostWithActorKey(RealAccountStore(root), actor, realKey.ExportSubjectPublicKeyInfoPem());
+                AccountReply before = ActorTokenReply(host, actor, realKey.ExportPkcs8PrivateKeyPem().PemToKey());
+                SyntheticAuthenticator stranger = new SyntheticAuthenticator();
+                AccountReply strangerSignUp = host.SignUp(actor, "Mallory", stranger);
+                AccountReply strangerAsClient = ActorTokenReply(host, actor, stranger);
+                AccountReply after = ActorTokenReply(host, actor, realKey.ExportPkcs8PrivateKeyPem().PemToKey());
+                return new SplitActorOutcome(before, strangerSignUp, strangerAsClient, after);
+            }
+            finally
+            {
+                DeleteQuietly(root);
+            }
+        })
+        .TheTest
+        .ShouldPass<SplitActorOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the real client authenticates before the sign-up ({outcome.Before.Status} {outcome.Before.Body})", IsInvalidGrant(outcome.Before));
+            because.ItsTrue($"a client from a host-bound store isn't reserved, so the stranger signs up ({outcome.StrangerSignUp.Status})", outcome.StrangerSignUp.Status == HttpStatusCode.OK);
+            because.ItsTrue($"the stranger's passkey isn't the client's key ({outcome.StrangerAsClient.Status} {outcome.StrangerAsClient.Body})", IsInvalidClient(outcome.StrangerAsClient));
+            because.ItsTrue($"and the real client still authenticates after it: the stranger can't lock it out ({outcome.After.Status} {outcome.After.Body})", IsInvalidGrant(outcome.After));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    // An authenticated client with a code nobody issued gets invalid_grant.
+    private static bool IsInvalidGrant(AccountReply reply)
+    {
+        return reply.Status == HttpStatusCode.BadRequest && JObject.Parse(reply.Body)["error"]?.ToString() == "invalid_grant";
+    }
+
     private static bool IsInvalidClient(AccountReply reply)
     {
         return reply.Status == HttpStatusCode.Unauthorized && JObject.Parse(reply.Body)["error"]?.ToString() == "invalid_client";
@@ -409,6 +449,11 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     // authenticated client gets invalid_grant, an unauthenticated one invalid_client.
     private static AccountReply ActorTokenReply(AccountHost host, string actor, SyntheticAuthenticator passkey)
     {
+        return ActorTokenReply(host, actor, passkey.PrivateKey);
+    }
+
+    private static AccountReply ActorTokenReply(AccountHost host, string actor, Org.BouncyCastle.Crypto.AsymmetricKeyParameter signingKey)
+    {
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         Dictionary<string, object> claims = new Dictionary<string, object>
         {
@@ -418,7 +463,7 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             ["exp"] = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeSeconds(),
             ["jti"] = Guid.NewGuid().ToString("N"),
         };
-        string assertion = Es256CompactJws.Sign(new Dictionary<string, object> { ["alg"] = Es256CompactJws.Algorithm, ["typ"] = "JWT" }, claims, passkey.PrivateKey);
+        string assertion = Es256CompactJws.Sign(new Dictionary<string, object> { ["alg"] = Es256CompactJws.Algorithm, ["typ"] = "JWT" }, claims, signingKey);
         List<KeyValuePair<string, string>> form = new List<KeyValuePair<string, string>>
         {
             new KeyValuePair<string, string>("grant_type", "authorization_code"),
@@ -430,6 +475,34 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
             new KeyValuePair<string, string>("client_assertion", assertion),
         };
         return host.Send(TokenRequest(form, Proof(key, "POST", TokenUrl)));
+    }
+
+    /// <summary>
+    /// The two-registry host with an actor client: the OpenID registry holds key custody and the actor's own key set, the
+    /// account registry (<paramref name="store"/>) holds people, and the actor is served from a host-bound client store (#181).
+    /// </summary>
+    private static AccountHost SplitHostWithActorKey(ServiceRegistry store, string actor, string actorPem)
+    {
+        ServiceRegistry keys = new ServiceRegistry();
+        keys.For<INamedKeyStorage>().UseSingleton(new MemoryNamedKeyStorage());
+        keys.For<IPublicKeySetResolver>().UseSingleton(new OneActorKeySet(actor, actorPem));
+        OidcClientRecord sample = new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true };
+        OidcIssuerOptions options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            CreateSigningKeyIfMissing = true,
+            Clients = new[] { sample },
+            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },
+        };
+        return new AccountHost(
+            store: store,
+            services: (services, _) =>
+            {
+                services.AddSingleton<IOidcClientStore>(new ConfiguredOidcClients(new[] { sample, new OidcClientRecord { ClientId = actor, Name = actor, RedirectUris = new[] { Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient } }));
+                services.AddOidcProvider(keys, options);
+                services.AddSingleton<IConsentDecision>(new ApproveAll());
+            },
+            routes: app => app.MapOidc());
     }
 
     [UnitTest]
@@ -847,6 +920,27 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     }
 
     private sealed record SingleRegistryOutcome(List<string> Reserved, AccountReply AsActor, AccountReply Shouted, AccountReply Free, bool ActorKeySetRegistered);
+
+    private sealed record SplitActorOutcome(AccountReply Before, AccountReply StrangerSignUp, AccountReply StrangerAsClient, AccountReply After);
+
+    /// <summary>One actor's key set, as an OpenID registry that keeps its own actor key sets has.</summary>
+    private sealed class OneActorKeySet : IPublicKeySetResolver
+    {
+        private readonly string _handle;
+        private readonly string _pem;
+
+        public OneActorKeySet(string handle, string pem)
+        {
+            _handle = handle;
+            _pem = pem;
+        }
+
+        public PublicKeySetData? ResolveByHandle(string keySetHandle) => keySetHandle == _handle ? new PublicKeySetData { KeySetHandle = _handle, PublicEccKey = _pem, PublicRsaKey = string.Empty } : null;
+
+        public PublicKeySetData? ResolveByKeyMaterial(string publicKeyPem) => null;
+
+        public IEnumerable<PublicKeySetData> FindKeyMaterialClaims(PublicKeySetData candidate) => Array.Empty<PublicKeySetData>();
+    }
 
     private sealed record HeldHandleOutcome(AccountReply EarlySignUp, AccountReply AfterRestart, AccountReply BoundSignUp, AccountReply FromBoundStore);
 

@@ -95,7 +95,11 @@ public static class OidcWebRegistration
             ServiceRegistry oidcRegistry = provider.GetRequiredService<OidcRegistry>().Registry;
             Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = oidcRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? oidcRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
             // And an actor client whose id a person holds is refused at each use, whatever the order or client source (#158).
-            IPersonHandles people = new AccountPersonHandles(OidcBindings.Optional<Bam.Protocol.Data.IProfileRepository>(provider), OidcBindings.Optional<Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository>(provider));
+            // Only when the key is the person's too: a two-registry host's actor key sets are separate, so a stranger's sign-up
+            // under the id mustn't lock the real client out (#181 round 2).
+            ServiceRegistry? accountRegistry = provider.GetService<AccountRegistry>()?.Registry;
+            Bam.Protocol.Data.IPublicKeySetResolver? accountKeys = accountRegistry is not null && accountRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? accountRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
+            IPersonHandles people = new AccountPersonHandles(OidcBindings.Optional<Bam.Protocol.Data.IProfileRepository>(provider), OidcBindings.Optional<Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository>(provider), accountKeys);
             return new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, provider.GetRequiredService<OidcDpopNonces>().Store, options, provider.GetRequiredService<TimeProvider>(), people);
         });
         services.AddSingleton(provider =>
