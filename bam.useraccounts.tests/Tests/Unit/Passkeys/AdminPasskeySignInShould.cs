@@ -18,6 +18,7 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
 {
     private const string RpId = "test.whoiam.is";
     private const string Origin = "https://test.airroamer.co";
+    private const string OwnOrigin = "https://test.whoiam.is";
     private static readonly string OwnerHandle = Base64UrlEncoder.Default.Encode(new byte[] { 8, 7, 6, 5, 4, 3, 2, 1 });
 
     public AdminPasskeySignInShould(ServiceRegistry serviceRegistry) : base(serviceRegistry) { }
@@ -224,6 +225,60 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void SignInAtTheRpIdsOwnHostFromAnAllowedOrigin()
+    {
+        After.Setup(reg => reg.Set(new SyntheticAuthenticator(origin: OwnOrigin, rpId: RpId)))
+        .When<SyntheticAuthenticator>("pins the passkey on the RP id's own host through AllowedOrigins, then lists that origin as related, then allows another host (bam.useraccounts#183)", (owner, reg) =>
+        {
+            DirectoryInfo counters = Directory.CreateTempSubdirectory("admin-passkey-");
+            try
+            {
+                Dictionary<string, string?> keys = Keys(owner, "ES256");
+                keys.Remove("AdminPasskey:RelatedOrigins:0");
+                keys["AdminPasskey:AllowedOrigins:0"] = OwnOrigin;
+                keys["AdminPasskey:AllowedOrigins:1"] = "";
+                AdminPasskeySettings own = AdminPasskeySettings.Read(Section(keys));
+                bool ownSigns = SignIn(AdminPasskeySignIn.FromSettings(own, counters.FullName), owner).Success;
+
+                AdminPasskeySettings both = Settings(owner, counters);
+                both.AllowedOrigins.Add(OwnOrigin);
+                owner.SignCount += 1;
+                bool bothOwnSigns = SignIn(AdminPasskeySignIn.FromSettings(both, counters.FullName), owner).Success;
+                owner.SignCount += 1;
+                bool bothRelatedSigns = SignIn(AdminPasskeySignIn.FromSettings(both, counters.FullName), owner, Origin).Success;
+
+                AdminPasskeySettings relatedOnly = Settings(owner, counters);
+                PasskeySignInResult ownFromRelatedOnly = SignIn(AdminPasskeySignIn.FromSettings(relatedOnly, counters.FullName), owner);
+
+                AdminPasskeySettings ownAsRelated = Settings(owner, counters);
+                ownAsRelated.RelatedOrigins = new List<string> { OwnOrigin };
+                AdminPasskeySettings otherHostAllowed = Settings(owner, counters);
+                otherHostAllowed.AllowedOrigins.Add(Origin);
+
+                return new OwnHostOutcome(own.AllowedOrigins.ToArray(), own.RelatedOrigins.Count, ownSigns, bothOwnSigns, bothRelatedSigns,
+                    ownFromRelatedOnly.Success, Refused(ownAsRelated, counters), Refused(otherHostAllowed, counters));
+            }
+            finally
+            {
+                counters.Delete(recursive: true);
+            }
+        })
+        .TheTest
+        .ShouldPass<OwnHostOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"AllowedOrigins keys are read in order, blanks kept for the sign-in to drop ({string.Join(",", outcome.Allowed)})", outcome.Allowed.SequenceEqual(new[] { OwnOrigin, "" }) && outcome.RelatedCount == 0);
+            because.ItsTrue("the owner signs in on the RP id's own host with no related origin", outcome.OwnSigns);
+            because.ItsTrue("with both lists, the owner signs in on the RP id's host", outcome.BothOwnSigns);
+            because.ItsTrue("and at the related origin", outcome.BothRelatedSigns);
+            because.ItsTrue("with only related origins, the RP id's own host is refused, as before", !outcome.OwnFromRelatedOnly);
+            because.ItsTrue("the RP id's own origin listed as related still refuses to start", outcome.OwnAsRelatedRefused);
+            because.ItsTrue("an allowed origin off the RP id's host refuses to start", outcome.OtherHostAllowedRefused);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     private static AdminPasskeySettings Settings(SyntheticAuthenticator owner, DirectoryInfo counters) => new AdminPasskeySettings
     {
         RpId = RpId,
@@ -255,10 +310,10 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
     private static IConfiguration Section(Dictionary<string, string?> keys) =>
         new ConfigurationBuilder().AddInMemoryCollection(keys).Build().GetSection(AdminPasskeySettings.SectionName);
 
-    private static PasskeySignInResult SignIn(AdminPasskeySignIn pinned, SyntheticAuthenticator authenticator)
+    private static PasskeySignInResult SignIn(AdminPasskeySignIn pinned, SyntheticAuthenticator authenticator, string? origin = null)
     {
         PasskeyRequestOptions begun = pinned.TryBegin(out _)!;
-        return pinned.Complete(authenticator.Assert(Decode(begun.Challenge), ceremonyId: begun.CeremonyId));
+        return pinned.Complete(authenticator.Assert(Decode(begun.Challenge), ceremonyId: begun.CeremonyId, origin: origin));
     }
 
     private static bool Refused(AdminPasskeySettings settings, DirectoryInfo counters) => Throws(() => AdminPasskeySignIn.FromSettings(settings, counters.FullName));
@@ -303,4 +358,6 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
         BlankOutcome Blank, string? YesMessage, string? UndefinedMessage);
 
     private sealed record BlankOutcome(bool RequireUserVerification, string CounterDirectory, string RpName);
+
+    private sealed record OwnHostOutcome(string[] Allowed, int RelatedCount, bool OwnSigns, bool BothOwnSigns, bool BothRelatedSigns, bool OwnFromRelatedOnly, bool OwnAsRelatedRefused, bool OtherHostAllowedRefused);
 }
