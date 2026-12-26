@@ -6,7 +6,8 @@ namespace Bam.UserAccounts.Passkeys;
 /// <summary>
 /// Settings for an owner-only admin sign-in with one pinned passkey (moved from airroamer's Server1#226/#325 so every
 /// product's admin page signs in the same way, bam.useraccounts#86).  The owner's passkey lives at the RP id named
-/// here (whoiam.is), and each product's origin is one of <see cref="RelatedOrigins"/>.
+/// here (whoiam.is). A product on another host signs in from one of <see cref="RelatedOrigins"/>; the RP id's own host
+/// (or a subdomain of it) signs in from one of <see cref="AllowedOrigins"/> (bam.useraccounts#183).
 /// </summary>
 public sealed class AdminPasskeySettings
 {
@@ -19,8 +20,14 @@ public sealed class AdminPasskeySettings
     /// <summary>The RP name shown by the browser.</summary>
     public string RpName { get; set; } = "whoiam.is";
 
-    /// <summary>This product's origins, which the RP id lists as related origins.</summary>
+    /// <summary>This product's origins, which the RP id lists as related origins.  None may be on the RP id's host.</summary>
     public List<string> RelatedOrigins { get; set; } = new List<string>();
+
+    /// <summary>
+    /// Origins on the RP id's own host or a subdomain of it, e.g. <c>https://test.whoiam.is</c> when the admin page runs
+    /// at the RP id itself.  Empty by default: nothing is assumed from <see cref="RpId"/>.
+    /// </summary>
+    public List<string> AllowedOrigins { get; set; } = new List<string>();
 
     /// <summary>Whether the authenticator must verify the user (PIN or biometric).  On by default.</summary>
     public bool RequireUserVerification { get; set; } = true;
@@ -64,13 +71,8 @@ public sealed class AdminPasskeySettings
                 : throw new InvalidOperationException($"{name}:RequireUserVerification '{verification}' is not true or false.");
         }
 
-        foreach (IConfigurationSection origin in section.GetSection(nameof(RelatedOrigins)).GetChildren().OrderBy(child => int.TryParse(child.Key, out int index) ? index : int.MaxValue))
-        {
-            if (origin.Value is not null)
-            {
-                settings.RelatedOrigins.Add(origin.Value);
-            }
-        }
+        settings.RelatedOrigins.AddRange(ReadList(section.GetSection(nameof(RelatedOrigins))));
+        settings.AllowedOrigins.AddRange(ReadList(section.GetSection(nameof(AllowedOrigins))));
 
         IConfigurationSection credential = section.GetSection(nameof(Credential));
         if (!string.IsNullOrWhiteSpace(credential["CredentialId"]))
@@ -88,6 +90,12 @@ public sealed class AdminPasskeySettings
 
         return settings;
     }
+
+    private static IEnumerable<string> ReadList(IConfigurationSection list) =>
+        list.GetChildren()
+            .OrderBy(child => int.TryParse(child.Key, out int index) ? index : int.MaxValue)
+            .Where(child => child.Value is not null)
+            .Select(child => child.Value!);
 
     private static CoseAlgorithm ReadAlgorithm(string? value, string name)
     {

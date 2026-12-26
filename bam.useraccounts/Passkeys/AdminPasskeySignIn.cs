@@ -58,9 +58,10 @@ public sealed class AdminPasskeySignIn
         {
             RpId = settings.RpId ?? string.Empty,
             RpName = settings.RpName,
-            AllowedOrigins = new List<string>(),
             // A blank entry (an optional key left empty, e.g. RelatedOrigins__1 on a level with one host) is no origin.
-            RelatedOrigins = (settings.RelatedOrigins ?? new List<string>()).Where(origin => !string.IsNullOrWhiteSpace(origin)).ToList(),
+            // PasskeyOptions.Validate refuses an allowed origin off the RP id's host and a related origin on it.
+            AllowedOrigins = NonBlank(settings.AllowedOrigins),
+            RelatedOrigins = NonBlank(settings.RelatedOrigins),
             RequireUserVerification = settings.RequireUserVerification,
         };
 
@@ -76,6 +77,9 @@ public sealed class AdminPasskeySignIn
             throw new InvalidOperationException($"{AdminPasskeySettings.SectionName} pins a credential that isn't valid: {ex.Message}", ex);
         }
     }
+
+    private static List<string> NonBlank(List<string>? origins) =>
+        (origins ?? new List<string>()).Where(origin => !string.IsNullOrWhiteSpace(origin)).ToList();
 
     /// <summary>
     /// Issues a single-use challenge for the pinned credential, or returns null with how long to wait when
