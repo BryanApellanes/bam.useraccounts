@@ -87,7 +87,7 @@ Markup carries Bootstrap 5 classes. The library ships only `account.css`, which 
 
 ## Sign-up policy
 
-`AccountSiteOptions.SignUp` is the core `SignUpPolicy`: `OpenSignUp`, `InviteCodes`, `RequireEmail`, `HandlePattern`, `ReservedHandlePrefixes`, `AllowHandleAvailabilityCheck`. With sign-up closed and no invite codes the page shows a message and no form.
+`AccountSiteOptions.SignUp` is the core `SignUpPolicy`: `OpenSignUp`, `InviteCodes`, `RequireEmail`, `HandlePattern`, `ReservedHandlePrefixes`, `ReservedHandles`, `AllowHandleAvailabilityCheck`. `AddOidcProvider` adds each configured actor client id (`private_key_jwt`) to `ReservedHandles`, and the token endpoint refuses an actor client whose id a person already holds when the client's key is that person's (#158). On a host whose OpenID registry keeps its own actor key sets, a stranger who signs up with the id holds a different key, so the real client keeps working. With sign-up closed and no invite codes the page shows a message and no form.
 
 The availability check is on by default because a handle is a public identifier. Turn it off and handles stay private: the endpoint isn't mapped, a taken handle fails sign-up without saying why, and sign-in ignores the handle it's sent and runs the discoverable ceremony. A handle-scoped sign-in lists that handle's passkeys, which would say the handle exists. So every passkey there has to be discoverable. `AddPasskeyAccounts` sets `PasskeyOptions.ResidentKey` to `required` on such a host (for sign-up and for added passkeys alike), and the browser refuses an authenticator that can't store one rather than creating a passkey that could never sign in. The sign-in page doesn't show the handle field there, since it would be ignored.
 

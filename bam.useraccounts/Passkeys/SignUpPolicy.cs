@@ -49,6 +49,14 @@ public sealed class SignUpPolicy
     public List<string> ReservedHandlePrefixes { get; set; } = new List<string> { "passkey-" };
 
     /// <summary>
+    /// Whole handles no person may take, compared case-insensitively.  <c>AddOidcProvider</c> and <c>AddPasskeyAccounts</c>
+    /// add every configured actor client id (<c>private_key_jwt</c>) here: an actor authenticates with the key set
+    /// registered under its client id, so a person who signed up with that id on a host sharing one registry could pass
+    /// as the client (bam.useraccounts#158).
+    /// </summary>
+    public List<string> ReservedHandles { get; set; } = new List<string>();
+
+    /// <summary>
     /// Whether an anonymous caller may ask if a handle is free before creating a passkey.  On by
     /// default: a handle is a public identifier, and learning that it is taken only at completion
     /// would leave an orphan passkey in the visitor's authenticator.  Turn off for hosts that
@@ -57,7 +65,7 @@ public sealed class SignUpPolicy
     public bool AllowHandleAvailabilityCheck { get; set; } = true;
 
     /// <summary>Throws when the policy cannot be applied.</summary>
-    /// <exception cref="ArgumentException">The handle pattern is blank or not a valid regular expression, or a reserved prefix or invite code is blank.</exception>
+    /// <exception cref="ArgumentException">The handle pattern is blank or not a valid regular expression, or a reserved prefix, reserved handle or invite code is blank.</exception>
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(HandlePattern))
@@ -76,6 +84,10 @@ public sealed class SignUpPolicy
         {
             throw new ArgumentException("SignUpPolicy.ReservedHandlePrefixes must not contain a blank prefix.");
         }
+        if (ReservedHandles is null || ReservedHandles.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("SignUpPolicy.ReservedHandles must not contain a blank handle.");
+        }
         if (InviteCodes is null || InviteCodes.Any(string.IsNullOrWhiteSpace))
         {
             throw new ArgumentException("SignUpPolicy.InviteCodes must not contain a blank code.");
@@ -90,7 +102,7 @@ public sealed class SignUpPolicy
         return (handle ?? string.Empty).Trim().ToLowerInvariant();
     }
 
-    /// <summary>Whether a normalized handle is at most <see cref="MaxHandleLength"/> characters, starts with no reserved prefix and matches <see cref="HandlePattern"/> in full.</summary>
+    /// <summary>Whether a normalized handle is at most <see cref="MaxHandleLength"/> characters, isn't reserved, starts with no reserved prefix and matches <see cref="HandlePattern"/> in full.</summary>
     /// <param name="handle">The normalized handle.</param>
     public bool IsHandleAcceptable(string? handle)
     {
@@ -98,7 +110,8 @@ public sealed class SignUpPolicy
         {
             return false;
         }
-        if (ReservedHandlePrefixes.Any(prefix => handle.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+        if (ReservedHandles.Any(reserved => string.Equals(reserved.Trim(), handle, StringComparison.OrdinalIgnoreCase))
+            || ReservedHandlePrefixes.Any(prefix => handle.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }

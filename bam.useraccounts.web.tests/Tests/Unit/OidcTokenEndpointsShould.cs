@@ -5,6 +5,7 @@ using Bam.DependencyInjection;
 using Bam.Encryption;
 using Bam.Protocol;
 using Bam.Protocol.AspNetCore;
+using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
 using Bam.Test;
@@ -272,6 +273,236 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
         })
         .SoBeHappy()
         .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepConfiguredActorClientIdsOutOfSignUpOnASingleRegistryHost()
+    {
+        When.A<string>("composes one registry for accounts and the provider, in both orders, then signs up with the actor client's id, its upper-case form and a free handle (#158)", () => Path.Combine(Path.GetTempPath(), "oidc-single-" + Guid.NewGuid().ToString("N")), (root) =>
+        {
+            const string actor = "bambot";
+            try
+            {
+                SingleRegistryOutcome after = SignUpOnSingleRegistry(Path.Combine(root, "after"), actor, providerFirst: false);
+                SingleRegistryOutcome before = SignUpOnSingleRegistry(Path.Combine(root, "before"), actor, providerFirst: true);
+                return new SingleRegistryPair(after, before);
+            }
+            finally
+            {
+                DeleteQuietly(root);
+            }
+        })
+        .TheTest
+        .ShouldPass<SingleRegistryPair>((because, pair) =>
+        {
+            foreach ((string order, SingleRegistryOutcome outcome) in new[] { ("provider after accounts", pair.After), ("provider before accounts", pair.Before) })
+            {
+                because.ItsTrue($"{order}: the actor client id is reserved, the public client's isn't ({string.Join(",", outcome.Reserved)})", outcome.Reserved.Contains("bambot") && !outcome.Reserved.Contains("sample"));
+                because.ItsTrue($"{order}: signing up as the actor client is refused ({outcome.AsActor.Status} {outcome.AsActor.Body})", outcome.AsActor.Status == HttpStatusCode.BadRequest);
+                because.ItsTrue($"{order}: so is its upper-case form ({outcome.Shouted.Status})", outcome.Shouted.Status == HttpStatusCode.BadRequest);
+                because.ItsTrue($"{order}: no key set was registered under the actor's id", !outcome.ActorKeySetRegistered);
+                because.ItsTrue($"{order}: a free handle still signs up ({outcome.Free.Status} {outcome.Free.Body})", outcome.Free.Status == HttpStatusCode.OK);
+            }
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAnActorClientWhoseIdAPersonAlreadyHolds()
+    {
+        When.A<string>("on one registry, signs up as bambot before bambot is configured, restarts with it as an actor client, and separately serves bambot from a host-bound client store, then signs client assertions with the person's passkey (#158 review)", () => Path.Combine(Path.GetTempPath(), "oidc-held-" + Guid.NewGuid().ToString("N")), (root) =>
+        {
+            const string actor = "bambot";
+            try
+            {
+                SyntheticAuthenticator early = new SyntheticAuthenticator();
+                string first = Path.Combine(root, "first");
+                AccountReply earlySignUp;
+                using (AccountHost before = SingleRegistryHost(RealAccountStore(first), null, providerFirst: false))
+                {
+                    earlySignUp = before.SignUp(actor, "Mallory", early);
+                }
+                AccountReply afterRestart;
+                using (AccountHost restarted = SingleRegistryHost(RealAccountStore(first), actor, providerFirst: false))
+                {
+                    afterRestart = ActorTokenReply(restarted, actor, early);
+                }
+
+                SyntheticAuthenticator bound = new SyntheticAuthenticator();
+                AccountReply boundSignUp;
+                AccountReply fromBoundStore;
+                using (AccountHost hostStore = SingleRegistryHost(RealAccountStore(Path.Combine(root, "bound")), null, providerFirst: false, boundActor: actor))
+                {
+                    boundSignUp = hostStore.SignUp(actor, "Mallory", bound);
+                    fromBoundStore = ActorTokenReply(hostStore, actor, bound);
+                }
+                return new HeldHandleOutcome(earlySignUp, afterRestart, boundSignUp, fromBoundStore);
+            }
+            finally
+            {
+                DeleteQuietly(root);
+            }
+        })
+        .TheTest
+        .ShouldPass<HeldHandleOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"with no actor client configured, bambot is an ordinary handle ({outcome.EarlySignUp.Status})", outcome.EarlySignUp.Status == HttpStatusCode.OK);
+            because.ItsTrue($"after bambot is configured, the person's passkey doesn't authenticate it ({outcome.AfterRestart.Status} {outcome.AfterRestart.Body})", IsInvalidClient(outcome.AfterRestart));
+            because.ItsTrue($"a client from a host-bound store isn't reserved, so the sign-up goes through ({outcome.BoundSignUp.Status})", outcome.BoundSignUp.Status == HttpStatusCode.OK);
+            because.ItsTrue($"but the person's passkey doesn't authenticate it either ({outcome.FromBoundStore.Status} {outcome.FromBoundStore.Body})", IsInvalidClient(outcome.FromBoundStore));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepAnActorClientWorkingWhenAStrangerTakesItsIdOnATwoRegistryHost()
+    {
+        When.A<string>("on a host whose OpenID registry holds bambot's own key set and whose account registry holds people, authenticates bambot, lets a stranger sign up as bambot, then authenticates bambot again and tries the stranger's passkey (#181 round 2)", () => Path.Combine(Path.GetTempPath(), "oidc-split-" + Guid.NewGuid().ToString("N")), (root) =>
+        {
+            const string actor = "bambot";
+            using ECDsa realKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            try
+            {
+                using AccountHost host = SplitHostWithActorKey(RealAccountStore(root), actor, realKey.ExportSubjectPublicKeyInfoPem());
+                AccountReply before = ActorTokenReply(host, actor, realKey.ExportPkcs8PrivateKeyPem().PemToKey());
+                SyntheticAuthenticator stranger = new SyntheticAuthenticator();
+                AccountReply strangerSignUp = host.SignUp(actor, "Mallory", stranger);
+                AccountReply strangerAsClient = ActorTokenReply(host, actor, stranger);
+                AccountReply after = ActorTokenReply(host, actor, realKey.ExportPkcs8PrivateKeyPem().PemToKey());
+                return new SplitActorOutcome(before, strangerSignUp, strangerAsClient, after);
+            }
+            finally
+            {
+                DeleteQuietly(root);
+            }
+        })
+        .TheTest
+        .ShouldPass<SplitActorOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the real client authenticates before the sign-up ({outcome.Before.Status} {outcome.Before.Body})", IsInvalidGrant(outcome.Before));
+            because.ItsTrue($"a client from a host-bound store isn't reserved, so the stranger signs up ({outcome.StrangerSignUp.Status})", outcome.StrangerSignUp.Status == HttpStatusCode.OK);
+            because.ItsTrue($"the stranger's passkey isn't the client's key ({outcome.StrangerAsClient.Status} {outcome.StrangerAsClient.Body})", IsInvalidClient(outcome.StrangerAsClient));
+            because.ItsTrue($"and the real client still authenticates after it: the stranger can't lock it out ({outcome.After.Status} {outcome.After.Body})", IsInvalidGrant(outcome.After));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    // An authenticated client with a code nobody issued gets invalid_grant.
+    private static bool IsInvalidGrant(AccountReply reply)
+    {
+        return reply.Status == HttpStatusCode.BadRequest && JObject.Parse(reply.Body)["error"]?.ToString() == "invalid_grant";
+    }
+
+    private static bool IsInvalidClient(AccountReply reply)
+    {
+        return reply.Status == HttpStatusCode.Unauthorized && JObject.Parse(reply.Body)["error"]?.ToString() == "invalid_client";
+    }
+
+    private static SingleRegistryOutcome SignUpOnSingleRegistry(string root, string actor, bool providerFirst)
+    {
+        ServiceRegistry store = RealAccountStore(root);
+        using AccountHost host = SingleRegistryHost(store, actor, providerFirst);
+        AccountReply asActor = host.SignUp(actor, "Mallory", new SyntheticAuthenticator());
+        AccountReply shouted = host.SignUp(actor.ToUpperInvariant(), "Mallory", new SyntheticAuthenticator());
+        AccountReply free = host.SignUp("mallory", "Mallory", new SyntheticAuthenticator());
+        bool registered = store.Get<IPublicKeySetRegistrar>().Resolve(actor) is not null;
+        return new SingleRegistryOutcome(host.Site.SignUp.ReservedHandles.ToList(), asActor, shouted, free, registered);
+    }
+
+    /// <summary>
+    /// A host that passes one registry to both AddPasskeyAccounts and AddOidcProvider (#158).  The actor client, when named,
+    /// is configured in the issuer options, or with <paramref name="boundActor"/> served from a host-bound client store instead.
+    /// </summary>
+    private static AccountHost SingleRegistryHost(ServiceRegistry store, string? actor, bool providerFirst, string? boundActor = null)
+    {
+        store.For<INamedKeyStorage>().UseSingleton(new MemoryNamedKeyStorage());
+        OidcClientRecord sample = new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true };
+        OidcIssuerOptions options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            CreateSigningKeyIfMissing = true,
+            Clients = actor is null
+                ? new[] { sample }
+                : new[] { sample, new OidcClientRecord { ClientId = actor, Name = actor, RedirectUris = new[] { Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient } },
+            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },
+        };
+        Action<IServiceCollection> addProvider = services =>
+        {
+            if (boundActor is not null)
+            {
+                services.AddSingleton<IOidcClientStore>(new ConfiguredOidcClients(new[] { sample, new OidcClientRecord { ClientId = boundActor, Name = boundActor, RedirectUris = new[] { Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient } }));
+            }
+            services.AddOidcProvider(store, options);
+            services.AddSingleton<IConsentDecision>(new ApproveAll());
+        };
+        return new AccountHost(
+            store: store,
+            beforeAccounts: providerFirst ? addProvider : null,
+            services: providerFirst ? null : (services, _) => addProvider(services),
+            routes: app => app.MapOidc());
+    }
+
+    // A token request authenticated as the actor client with a passkey's key, carrying a code nobody issued: an
+    // authenticated client gets invalid_grant, an unauthenticated one invalid_client.
+    private static AccountReply ActorTokenReply(AccountHost host, string actor, SyntheticAuthenticator passkey)
+    {
+        return ActorTokenReply(host, actor, passkey.PrivateKey);
+    }
+
+    private static AccountReply ActorTokenReply(AccountHost host, string actor, Org.BouncyCastle.Crypto.AsymmetricKeyParameter signingKey)
+    {
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Dictionary<string, object> claims = new Dictionary<string, object>
+        {
+            ["iss"] = actor,
+            ["sub"] = actor,
+            ["aud"] = TokenUrl,
+            ["exp"] = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeSeconds(),
+            ["jti"] = Guid.NewGuid().ToString("N"),
+        };
+        string assertion = Es256CompactJws.Sign(new Dictionary<string, object> { ["alg"] = Es256CompactJws.Algorithm, ["typ"] = "JWT" }, claims, signingKey);
+        List<KeyValuePair<string, string>> form = new List<KeyValuePair<string, string>>
+        {
+            new KeyValuePair<string, string>("grant_type", "authorization_code"),
+            new KeyValuePair<string, string>("code", "not-a-code"),
+            new KeyValuePair<string, string>("redirect_uri", Redirect),
+            new KeyValuePair<string, string>("code_verifier", Verifier),
+            new KeyValuePair<string, string>("client_id", actor),
+            new KeyValuePair<string, string>("client_assertion_type", Bam.UserAccounts.Oidc.TokenRequest.JwtBearerAssertionType),
+            new KeyValuePair<string, string>("client_assertion", assertion),
+        };
+        return host.Send(TokenRequest(form, Proof(key, "POST", TokenUrl)));
+    }
+
+    /// <summary>
+    /// The two-registry host with an actor client: the OpenID registry holds key custody and the actor's own key set, the
+    /// account registry (<paramref name="store"/>) holds people, and the actor is served from a host-bound client store (#181).
+    /// </summary>
+    private static AccountHost SplitHostWithActorKey(ServiceRegistry store, string actor, string actorPem)
+    {
+        ServiceRegistry keys = new ServiceRegistry();
+        keys.For<INamedKeyStorage>().UseSingleton(new MemoryNamedKeyStorage());
+        keys.For<IPublicKeySetResolver>().UseSingleton(new OneActorKeySet(actor, actorPem));
+        OidcClientRecord sample = new OidcClientRecord { ClientId = "sample", Name = "OIDC sample", RedirectUris = new[] { Redirect }, Verified = true };
+        OidcIssuerOptions options = new OidcIssuerOptions
+        {
+            Issuer = Issuer,
+            CreateSigningKeyIfMissing = true,
+            Clients = new[] { sample },
+            Resources = new[] { new ProtectedResourceRecord { Resource = Resource, Name = "whoiam.is userinfo" } },
+        };
+        return new AccountHost(
+            store: store,
+            services: (services, _) =>
+            {
+                services.AddSingleton<IOidcClientStore>(new ConfiguredOidcClients(new[] { sample, new OidcClientRecord { ClientId = actor, Name = actor, RedirectUris = new[] { Redirect }, TokenEndpointAuthMethod = OidcClientRecord.ActorClient } }));
+                services.AddOidcProvider(keys, options);
+                services.AddSingleton<IConsentDecision>(new ApproveAll());
+            },
+            routes: app => app.MapOidc());
     }
 
     [UnitTest]
@@ -687,6 +918,33 @@ public class OidcTokenEndpointsShould : UnitTestMenuContainer
     {
         public Task<ConsentAnswer> DecideAsync(string handle, AuthorizationRequest request) => Task.FromResult(ConsentAnswer.Approved);
     }
+
+    private sealed record SingleRegistryOutcome(List<string> Reserved, AccountReply AsActor, AccountReply Shouted, AccountReply Free, bool ActorKeySetRegistered);
+
+    private sealed record SplitActorOutcome(AccountReply Before, AccountReply StrangerSignUp, AccountReply StrangerAsClient, AccountReply After);
+
+    /// <summary>One actor's key set, as an OpenID registry that keeps its own actor key sets has.</summary>
+    private sealed class OneActorKeySet : IPublicKeySetResolver
+    {
+        private readonly string _handle;
+        private readonly string _pem;
+
+        public OneActorKeySet(string handle, string pem)
+        {
+            _handle = handle;
+            _pem = pem;
+        }
+
+        public PublicKeySetData? ResolveByHandle(string keySetHandle) => keySetHandle == _handle ? new PublicKeySetData { KeySetHandle = _handle, PublicEccKey = _pem, PublicRsaKey = string.Empty } : null;
+
+        public PublicKeySetData? ResolveByKeyMaterial(string publicKeyPem) => null;
+
+        public IEnumerable<PublicKeySetData> FindKeyMaterialClaims(PublicKeySetData candidate) => Array.Empty<PublicKeySetData>();
+    }
+
+    private sealed record HeldHandleOutcome(AccountReply EarlySignUp, AccountReply AfterRestart, AccountReply BoundSignUp, AccountReply FromBoundStore);
+
+    private sealed record SingleRegistryPair(SingleRegistryOutcome After, SingleRegistryOutcome Before);
 
     private sealed record RefreshOutcome(AccountReply Token, AccountReply Refreshed, AccountReply UserInfo, AccountReply Replay, AccountReply WithoutOffline);
     private sealed record RevokeRouteOutcome(AccountReply Revoked, AccountReply Refreshed, AccountReply UserInfo, AccountReply Unknown, List<AccountReply> Missing, AccountReply BadClient, string? Advertised);

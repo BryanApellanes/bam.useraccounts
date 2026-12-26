@@ -26,6 +26,8 @@ public static class OidcWebRegistration
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         services.AddSingleton(options);
+        // Configured actor client ids aren't sign-up handles, whichever of this and AddPasskeyAccounts is called first (#158).
+        ActorClientHandles.Reserve(services);
         services.AddSingleton(DiscoveryDocument.Compose(options));
         services.AddSingleton(new OidcRegistry(registry));
         services.AddSingleton(provider => new OidcSigningKeys(provider.GetRequiredService<OidcRegistry>().Registry.Get<INamedKeyStorage>(), options, provider.GetRequiredService<TimeProvider>()));
@@ -92,7 +94,13 @@ public static class OidcWebRegistration
             // fallback there would let someone who signs up with an actor client's id pass as that client (#156 review).
             ServiceRegistry oidcRegistry = provider.GetRequiredService<OidcRegistry>().Registry;
             Bam.Protocol.Data.IPublicKeySetResolver? actorKeys = oidcRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? oidcRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
-            return new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, provider.GetRequiredService<OidcDpopNonces>().Store, options, provider.GetRequiredService<TimeProvider>());
+            // And an actor client whose id a person holds is refused at each use, whatever the order or client source (#158).
+            // Only when the key is the person's too: a two-registry host's actor key sets are separate, so a stranger's sign-up
+            // under the id mustn't lock the real client out (#181 round 2).
+            ServiceRegistry? accountRegistry = provider.GetService<AccountRegistry>()?.Registry;
+            Bam.Protocol.Data.IPublicKeySetResolver? accountKeys = accountRegistry is not null && accountRegistry.Contains<Bam.Protocol.Data.IPublicKeySetResolver>() ? accountRegistry.Get<Bam.Protocol.Data.IPublicKeySetResolver>() : null;
+            IPersonHandles people = new AccountPersonHandles(OidcBindings.Optional<Bam.Protocol.Data.IProfileRepository>(provider), OidcBindings.Optional<Bam.UserAccounts.Passkeys.IPasskeyCredentialRepository>(provider), accountKeys);
+            return new ClientAuthentication(provider.GetRequiredService<IOidcClientStore>(), actorKeys, provider.GetRequiredService<OidcDpopNonces>().Store, options, provider.GetRequiredService<TimeProvider>(), people);
         });
         services.AddSingleton(provider =>
         {
