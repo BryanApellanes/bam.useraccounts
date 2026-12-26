@@ -1,4 +1,5 @@
 using Bam.Protocol.Data;
+using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
 using Bam.UserAccounts.Passkeys;
 
