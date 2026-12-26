@@ -34,13 +34,16 @@ public interface IDeviceLinking
     DeviceLinkApprovalStart BeginApproval(string personHandle, string? code, string sessionKey);
 
     /// <summary>
-    /// Approves the link with the assertion begun by <see cref="BeginApproval"/>.  Refused unless the
-    /// assertion verifies, completes this link's ceremony, belongs to <paramref name="personHandle"/>
-    /// and reports user verification: a session cookie alone never approves a link.
+    /// Approves the link with the assertion begun by <see cref="BeginApproval"/>.  Refused unless
+    /// <paramref name="personHandle"/> began this link's approval, the assertion verifies against the
+    /// ceremony that begin recorded, belongs to <paramref name="personHandle"/> and reports user
+    /// verification: a session cookie alone never approves a link.  The ceremony comes from the link,
+    /// so the client sends the platform's assertion as it is; if the assertion names a ceremony
+    /// anyway, it must be this one.  Each begin allows one complete, whatever its outcome.
     /// </summary>
     /// <param name="personHandle">The signed-in person's handle, from the session.</param>
     /// <param name="linkId">The link.</param>
-    /// <param name="response">The browser's assertion.</param>
+    /// <param name="response">The browser's assertion, with or without a ceremony id.</param>
     DeviceLinkDecision CompleteApproval(string personHandle, string? linkId, PasskeyAssertionResponse? response);
 
     /// <summary>Denies a pending link.</summary>

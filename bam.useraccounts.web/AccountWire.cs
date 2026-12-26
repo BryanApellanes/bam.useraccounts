@@ -585,7 +585,10 @@ public sealed class DeviceLinkApprovalCompleteRequest
     /// <summary>The link's id from <c>approve/begin</c>.</summary>
     public string? LinkId { get; set; }
 
-    /// <summary><c>PublicKeyCredential.toJSON()</c> of the assertion.</summary>
+    /// <summary>
+    /// <c>PublicKeyCredential.toJSON()</c> of the assertion, as the platform gives it. The ceremony comes from the
+    /// link's <c>approve/begin</c>, so no <c>ceremonyId</c> is needed; one that names another ceremony is refused.
+    /// </summary>
     public PasskeyAssertionResponse? Credential { get; set; }
 }
 
