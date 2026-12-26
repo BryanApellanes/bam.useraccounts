@@ -89,6 +89,59 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ApproveWithTheCredentialAsClientsSendIt()
+    {
+        When.A<AccountHost>("approves one link with the platform's assertion and no ceremony id, as bam.maui and passkeys.js send it, and refuses another naming a different ceremony (bam.useraccounts#185)",
+            () => new AccountHost(site => site.DeviceLinking.Enabled = true),
+            (host) =>
+            {
+                try
+                {
+                    SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+                    string session = host.SignUp("alice", "Alice Example", laptop).SessionCookie!;
+
+                    DeviceLinkOpenedResponse first = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Pixel 8", Platform = "Android phone" }).As<DeviceLinkOpenedResponse>();
+                    DeviceLinkApprovalBeginResponse firstStart = host.Post(Link + "approve/begin", new DeviceLinkCodeRequest { Code = first.UserCode }, session).As<DeviceLinkApprovalBeginResponse>();
+                    laptop.SignCount++;
+                    AccountReply plain = host.Post(Link + "approve/complete", new DeviceLinkApprovalCompleteRequest
+                    {
+                        LinkId = firstStart.LinkId,
+                        Credential = laptop.Assert(Base64UrlEncoder.Default.Decode(firstStart.Options.Challenge))
+                    }, session);
+                    AccountReply claimed = host.Post(Link + "claim", new DeviceLinkClaimRequest { LinkId = first.LinkId, LinkSecret = first.LinkSecret });
+
+                    DeviceLinkOpenedResponse second = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Tablet", Platform = "Android tablet" }).As<DeviceLinkOpenedResponse>();
+                    DeviceLinkApprovalBeginResponse secondStart = host.Post(Link + "approve/begin", new DeviceLinkCodeRequest { Code = second.UserCode }, session).As<DeviceLinkApprovalBeginResponse>();
+                    laptop.SignCount++;
+                    AccountReply namesAnother = host.Post(Link + "approve/complete", new DeviceLinkApprovalCompleteRequest
+                    {
+                        LinkId = secondStart.LinkId,
+                        Credential = laptop.Assert(Base64UrlEncoder.Default.Decode(secondStart.Options.Challenge), firstStart.Options.CeremonyId)
+                    }, session);
+                    AccountReply secondPending = host.Post(Link + "claim", new DeviceLinkClaimRequest { LinkId = second.LinkId, LinkSecret = second.LinkSecret });
+                    return new ClientShapeOutcome(plain, claimed, namesAnother, secondPending);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+        .TheTest
+        .ShouldPass<ClientShapeOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the platform's assertion alone approves ({outcome.Plain.Status} {outcome.Plain.ErrorCode})", outcome.Plain.Status == HttpStatusCode.OK
+                && outcome.Plain.As<DeviceLinkDecisionResponse>().Outcome == "approved");
+            because.ItsTrue($"so the device's claim gets creation options ({outcome.Claimed.Status})", outcome.Claimed.Status == HttpStatusCode.OK
+                && outcome.Claimed.As<DeviceLinkClaimResponse>().Options.User.Name == "alice");
+            because.ItsTrue($"an assertion naming another ceremony is refused ({outcome.NamesAnother.Status} {outcome.NamesAnother.ErrorCode})", outcome.NamesAnother.Status == HttpStatusCode.BadRequest
+                && outcome.NamesAnother.ErrorCode == AccountErrorCodes.DeviceLinkApprovalRefused);
+            because.ItsTrue($"and that link still waits ({outcome.SecondPending.ErrorCode})", outcome.SecondPending.ErrorCode == AccountErrorCodes.DeviceLinkPending);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void LetTheApproverInWhileTheDeviceKeepsPolling()
     {
         When.A<AccountHost>("polls claim twelve times from the approver's own address, then approves, then polls on",
@@ -331,6 +384,8 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
     }
 
     private sealed record UriOutcome(string Proxied, string Direct);
+
+    private sealed record ClientShapeOutcome(AccountReply Plain, AccountReply Claimed, AccountReply NamesAnother, AccountReply SecondPending);
 
     private sealed record FlowOutcome(AccountReply Requested, DeviceLinkOpenedResponse Opened, AccountReply Pending, AccountReply Preview, AccountReply Begun, AccountReply Approved,
         AccountReply Claimed, AccountReply Finished, AccountReply PhoneList, AccountReply Reused);

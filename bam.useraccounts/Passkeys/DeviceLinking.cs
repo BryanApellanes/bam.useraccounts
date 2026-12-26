@@ -183,18 +183,24 @@ public sealed class DeviceLinking : IDeviceLinking
                 // An approved link (state None) can't be approved again: never answer success here.
                 return new DeviceLinkDecision { Refusal = record is null ? DeviceLinkRefusal.CodeInvalid : state == DeviceLinkRefusal.None ? DeviceLinkRefusal.ApprovalRefused : state };
             }
-            bool sameCeremony = !string.IsNullOrEmpty(record.ApprovalCeremonyId)
-                && string.Equals(record.ApprovalCeremonyId, response.CeremonyId, StringComparison.Ordinal)
+            // The ceremony is the one this link's begin recorded, not one the client names (bam.useraccounts#185): the
+            // assertion signs its challenge, so an assertion made for any other ceremony fails CompleteAssertion's
+            // challenge check, as Finish does with the claim's ceremony. Real clients send the platform's assertion,
+            // which carries no ceremony id; a client that does name one must name this one.
+            string? ceremonyId = record.ApprovalCeremonyId;
+            bool begunByThem = !string.IsNullOrEmpty(ceremonyId)
                 && string.Equals(record.ApprovalHandle, personHandle, StringComparison.Ordinal);
+            bool namesThisCeremony = string.IsNullOrEmpty(response.CeremonyId)
+                || string.Equals(response.CeremonyId, ceremonyId, StringComparison.Ordinal);
             // One attempt per begin: whatever happens next, a new approval needs a new begin.
             record.ApprovalCeremonyId = null;
             record.ApprovalHandle = null;
-            if (!sameCeremony)
+            if (!begunByThem || !namesThisCeremony)
             {
                 _links.Update(record);
                 return ApprovalRefused(record, personHandle, "the assertion is not for this link's approval ceremony.");
             }
-            PasskeySignInResult verified = _ceremony.CompleteAssertion(response);
+            PasskeySignInResult verified = _ceremony.CompleteAssertion(response with { CeremonyId = ceremonyId });
             if (!verified.Success || !string.Equals(verified.PersonHandle, personHandle, StringComparison.Ordinal))
             {
                 _links.Update(record);

@@ -40,7 +40,10 @@ public sealed class LinkFixture
     /// <summary>The signed-in person's passkey.</summary>
     public SyntheticAuthenticator Approver { get; }
 
-    /// <summary>Begins and completes an approval of the code by <paramref name="handle"/>, signing with <paramref name="authenticator"/>.</summary>
+    /// <summary>
+    /// Begins and completes an approval of the code by <paramref name="handle"/>, signing with <paramref name="authenticator"/>.
+    /// The assertion carries no ceremony id, as the platform's assertion JSON doesn't (bam.useraccounts#185).
+    /// </summary>
     public DeviceLinkDecision Approve(string code, SyntheticAuthenticator authenticator, string handle = Handle, string session = Session)
     {
         DeviceLinkApprovalStart start = Linking.BeginApproval(handle, code, session);
@@ -49,7 +52,7 @@ public sealed class LinkFixture
             return new DeviceLinkDecision { Refusal = start.Refusal };
         }
         byte[] challenge = Base64UrlEncoder.Default.Decode(start.Options!.Challenge);
-        return Linking.CompleteApproval(handle, start.LinkId, Next(authenticator).Assert(challenge, start.Options.CeremonyId));
+        return Linking.CompleteApproval(handle, start.LinkId, Next(authenticator).Assert(challenge));
     }
 
     /// <summary>Claims and finishes the link with a new authenticator.</summary>

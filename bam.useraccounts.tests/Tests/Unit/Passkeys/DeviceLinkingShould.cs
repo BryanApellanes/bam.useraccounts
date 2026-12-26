@@ -168,6 +168,63 @@ public class DeviceLinkingShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ApproveWithTheAssertionRealClientsSendAndOnlyThat()
+    {
+        When.A<LinkFixture>("approves with an assertion that names no ceremony, then tries one naming another ceremony, one signed for another ceremony, a second complete, and another person (bam.useraccounts#185)", new LinkFixture(), (fixture) =>
+        {
+            // The platform's assertion JSON, as bam.maui and passkeys.js send it: no ceremony id.
+            DeviceLinkOpened plain = fixture.Linking.Open("Phone", "Android phone");
+            DeviceLinkApprovalStart plainStart = fixture.Linking.BeginApproval(Handle, plain.UserCode, LinkFixture.Session);
+            DeviceLinkDecision plainApproval = fixture.Linking.CompleteApproval(Handle, plainStart.LinkId,
+                LinkFixture.Next(fixture.Approver).Assert(Base64UrlEncoder.Default.Decode(plainStart.Options!.Challenge)));
+
+            DeviceLinkOpened opened = fixture.Linking.Open("Tablet", "Android tablet");
+            PasskeyRequestOptions unrelated = fixture.Passkeys.Ceremony.BeginAssertion(Handle);
+
+            // Signed for this approval's challenge, but naming another live ceremony.
+            DeviceLinkApprovalStart named = fixture.Linking.BeginApproval(Handle, opened.UserCode, LinkFixture.Session);
+            DeviceLinkDecision namesAnother = fixture.Linking.CompleteApproval(Handle, named.LinkId,
+                LinkFixture.Next(fixture.Approver).Assert(Base64UrlEncoder.Default.Decode(named.Options!.Challenge), unrelated.CeremonyId));
+            // That attempt used the begin up: the right assertion for it no longer approves.
+            DeviceLinkDecision afterOneAttempt = fixture.Linking.CompleteApproval(Handle, named.LinkId,
+                LinkFixture.Next(fixture.Approver).Assert(Base64UrlEncoder.Default.Decode(named.Options.Challenge)));
+
+            // Signed for a sign-in ceremony's challenge, naming no ceremony: the link's own ceremony is used, and its challenge doesn't match.
+            DeviceLinkApprovalStart signed = fixture.Linking.BeginApproval(Handle, opened.UserCode, LinkFixture.Session);
+            DeviceLinkDecision signedForAnother = fixture.Linking.CompleteApproval(Handle, signed.LinkId,
+                LinkFixture.Next(fixture.Approver).Assert(Base64UrlEncoder.Default.Decode(unrelated.Challenge)));
+
+            // Begun by the approver, completed by someone else with their own passkey or the approver's.
+            SyntheticAuthenticator other = new SyntheticAuthenticator();
+            fixture.Passkeys.Register(other, LinkFixture.Other);
+            DeviceLinkApprovalStart theirs = fixture.Linking.BeginApproval(Handle, opened.UserCode, LinkFixture.Session);
+            DeviceLinkDecision otherPerson = fixture.Linking.CompleteApproval(LinkFixture.Other, theirs.LinkId,
+                LinkFixture.Next(other).Assert(Base64UrlEncoder.Default.Decode(theirs.Options!.Challenge)));
+            DeviceLinkApprovalStart again = fixture.Linking.BeginApproval(Handle, opened.UserCode, LinkFixture.Session);
+            DeviceLinkDecision otherPersonApproversKey = fixture.Linking.CompleteApproval(LinkFixture.Other, again.LinkId,
+                LinkFixture.Next(fixture.Approver).Assert(Base64UrlEncoder.Default.Decode(again.Options!.Challenge)));
+
+            DeviceLinkState stillPending = fixture.StateOf(opened);
+            DeviceLinkDecision properly = fixture.Approve(opened.UserCode!, fixture.Approver);
+            return new RealClientOutcome(plainApproval, fixture.StateOf(plain), namesAnother, afterOneAttempt, signedForAnother, otherPerson, otherPersonApproversKey, stillPending, properly);
+        })
+        .TheTest
+        .ShouldPass<RealClientOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"an assertion with no ceremony id approves ({outcome.Plain.Refusal})", outcome.Plain.Success && outcome.PlainState == DeviceLinkState.Approved);
+            because.ItsTrue($"one naming another ceremony is refused ({outcome.NamesAnother.Refusal})", outcome.NamesAnother.Refusal == DeviceLinkRefusal.ApprovalRefused);
+            because.ItsTrue($"after one attempt the begin is used up ({outcome.AfterOneAttempt.Refusal})", outcome.AfterOneAttempt.Refusal == DeviceLinkRefusal.ApprovalRefused);
+            because.ItsTrue($"one signed for another ceremony's challenge is refused ({outcome.SignedForAnother.Refusal})", outcome.SignedForAnother.Refusal == DeviceLinkRefusal.ApprovalRefused);
+            because.ItsTrue($"another person can't complete it with their passkey ({outcome.OtherPerson.Refusal})", outcome.OtherPerson.Refusal == DeviceLinkRefusal.ApprovalRefused);
+            because.ItsTrue($"or with the approver's ({outcome.OtherPersonApproversKey.Refusal})", outcome.OtherPersonApproversKey.Refusal == DeviceLinkRefusal.ApprovalRefused);
+            because.ItsTrue($"none of them approved the link ({outcome.StillPending})", outcome.StillPending == DeviceLinkState.Pending);
+            because.ItsTrue($"and the approver still can ({outcome.Properly.Refusal})", outcome.Properly.Success);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void ExpireLinksThatWaitTooLong()
     {
         When.A<LinkFixture>("lets one link pass its lifetime and another pass its claim window", new LinkFixture(), (fixture) =>
@@ -742,6 +799,9 @@ public class DeviceLinkingShould : UnitTestMenuContainer
     }
 
     private sealed record StaleCeremonyOutcome(bool StaleTaken, string? AfterStale, int WrongSecrets, bool LaterTaken, string? AfterLater);
+
+    private sealed record RealClientOutcome(DeviceLinkDecision Plain, DeviceLinkState PlainState, DeviceLinkDecision NamesAnother, DeviceLinkDecision AfterOneAttempt,
+        DeviceLinkDecision SignedForAnother, DeviceLinkDecision OtherPerson, DeviceLinkDecision OtherPersonApproversKey, DeviceLinkState StillPending, DeviceLinkDecision Properly);
 
     private sealed record OwnCeremonyOutcome(string? ClaimCeremonyId, string? RecordedCeremonyId, string? OwnCeremonyId, DeviceLinkFinished Finished, PasskeyRegistrationResult OwnAdded);
 
