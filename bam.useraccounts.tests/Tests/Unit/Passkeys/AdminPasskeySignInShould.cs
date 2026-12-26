@@ -249,6 +249,7 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
                 bool bothRelatedSigns = SignIn(AdminPasskeySignIn.FromSettings(both, counters.FullName), owner, Origin).Success;
 
                 AdminPasskeySettings relatedOnly = Settings(owner, counters);
+                owner.SignCount += 1;
                 PasskeySignInResult ownFromRelatedOnly = SignIn(AdminPasskeySignIn.FromSettings(relatedOnly, counters.FullName), owner);
 
                 AdminPasskeySettings ownAsRelated = Settings(owner, counters);
@@ -257,7 +258,7 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
                 otherHostAllowed.AllowedOrigins.Add(Origin);
 
                 return new OwnHostOutcome(own.AllowedOrigins.ToArray(), own.RelatedOrigins.Count, ownSigns, bothOwnSigns, bothRelatedSigns,
-                    ownFromRelatedOnly.Success, Refused(ownAsRelated, counters), Refused(otherHostAllowed, counters));
+                    ownFromRelatedOnly.Success, ownFromRelatedOnly.Failure, Refused(ownAsRelated, counters), Refused(otherHostAllowed, counters));
             }
             finally
             {
@@ -271,7 +272,7 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
             because.ItsTrue("the owner signs in on the RP id's own host with no related origin", outcome.OwnSigns);
             because.ItsTrue("with both lists, the owner signs in on the RP id's host", outcome.BothOwnSigns);
             because.ItsTrue("and at the related origin", outcome.BothRelatedSigns);
-            because.ItsTrue("with only related origins, the RP id's own host is refused, as before", !outcome.OwnFromRelatedOnly);
+            because.ItsTrue($"with only related origins, the RP id's own host is refused for its origin, as before ({outcome.OwnFromRelatedOnlyFailure})", !outcome.OwnFromRelatedOnly && outcome.OwnFromRelatedOnlyFailure == PasskeyVerificationFailure.OriginNotAllowed);
             because.ItsTrue("the RP id's own origin listed as related still refuses to start", outcome.OwnAsRelatedRefused);
             because.ItsTrue("an allowed origin off the RP id's host refuses to start", outcome.OtherHostAllowedRefused);
         })
@@ -359,5 +360,5 @@ public class AdminPasskeySignInShould : UnitTestMenuContainer
 
     private sealed record BlankOutcome(bool RequireUserVerification, string CounterDirectory, string RpName);
 
-    private sealed record OwnHostOutcome(string[] Allowed, int RelatedCount, bool OwnSigns, bool BothOwnSigns, bool BothRelatedSigns, bool OwnFromRelatedOnly, bool OwnAsRelatedRefused, bool OtherHostAllowedRefused);
+    private sealed record OwnHostOutcome(string[] Allowed, int RelatedCount, bool OwnSigns, bool BothOwnSigns, bool BothRelatedSigns, bool OwnFromRelatedOnly, PasskeyVerificationFailure OwnFromRelatedOnlyFailure, bool OwnAsRelatedRefused, bool OtherHostAllowedRefused);
 }
