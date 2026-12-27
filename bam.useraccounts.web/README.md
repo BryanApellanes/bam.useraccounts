@@ -97,7 +97,7 @@ A host runs its own step after sign-up by registering an `IPostSignUpStep` on th
 
 A verified sign-up or sign-in issues a cookie under the `Bam.Account` scheme: `HttpOnly`, `Secure`, `SameSite=Lax`, 14 days, sliding. `[Authorize(Policy = AccountWebRegistration.Policy)]` requires it. `AccountPrincipal.Handle(user)` reads the person's handle; the claim types are on `AccountClaims`. `User.Identity.Name` is the handle too. The display name is the person's own choice, so it's only on `AccountClaims.DisplayName` and `AccountPrincipal.DisplayName(user)`; don't use it to identify anyone.
 
-The session's passkey is checked against the credential store every `Cookie.RevalidateEvery` (5 minutes). With `SlidingExpiration` off the cookie is never reissued, so the check runs on every request instead. Removing a passkey ends the sessions opened with it at their next check.
+The session's passkey is checked against the credential store every `Cookie.RevalidateEvery` (5 minutes). With `SlidingExpiration` off the cookie is never reissued, so the check runs on every request instead. Removing a passkey ends the sessions opened with it at their next check. Adding a passkey doesn't wait for that check: both `additional` routes check the session's passkey on every request, and again in the same step as the new passkey is saved, and answer a session whose passkey is gone with 401 `NotSignedIn`, as an ended session.
 
 `AddPasskeyAccounts` makes `Bam.Account` the default authentication scheme only when the host hasn't set one.
 

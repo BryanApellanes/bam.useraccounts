@@ -53,5 +53,10 @@ public enum PasskeyVerificationFailure
     /// The stored sign counter could not be read or written (a corrupt counter file, an IO fault), so the sign-in was
     /// refused closed.  Unlike <see cref="SignCountRegressed"/>, this is not evidence of a cloned authenticator.
     /// </summary>
-    CounterUnavailable
+    CounterUnavailable,
+    /// <summary>
+    /// The passkey the caller's session was opened with is no longer held by the person, so the session may not add a
+    /// passkey (bam.useraccounts#201).  Checked in the same step as the new credential is saved.
+    /// </summary>
+    SessionCredentialNotHeld
 }

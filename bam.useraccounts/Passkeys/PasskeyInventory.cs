@@ -23,7 +23,8 @@ public sealed class PasskeyInventory : IPasskeyInventory
 
     /// <summary>
     /// Serializes removals with each other and with key-set handover completion, so counting a
-    /// person's passkeys and removing one is a single step.  Process-wide (cross-process custody is #4).
+    /// person's passkeys and removing one is a single step, and with a session adding a passkey (bam.useraccounts#201), so
+    /// checking the session's own passkey and saving the new one is too.  Process-wide (cross-process custody is #4).
     /// </summary>
     internal static readonly object RemovalLock = new object();
 
