@@ -1,5 +1,6 @@
 using Bam.DependencyInjection;
 using Bam.Encryption;
+using Bam.Protocol.Data;
 using Bam.Test;
 using Bam.UserAccounts.Passkeys;
 using Bam.UserAccounts.Tests.TestClasses;
@@ -9,7 +10,8 @@ namespace Bam.UserAccounts.Tests.Unit.Passkeys;
 /// <summary>
 /// Pins bam.useraccounts#196: when a passkey leaves an account, by plain removal, key-set handover or lost-device
 /// recovery, the account's approved device links that haven't finished end with it, and other accounts' links don't.
-/// Runs over a real ceremony, registrar, handover and recovery (<see cref="HandoverFixture"/>).
+/// Runs over a real ceremony, registrar and stores (<see cref="HandoverFixture"/>), with the inventory, handover, recovery
+/// and device linking resolved from the real registrations, so a registration that stops ending links fails here.
 /// </summary>
 [UnitTestMenu("DeviceLinkRevocation Should", Selector = "dlrv")]
 public class DeviceLinkRevocationShould : UnitTestMenuContainer
@@ -101,6 +103,39 @@ public class DeviceLinkRevocationShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void NotLetAnApprovalInProgressOutliveTheRemovalOfItsPasskey()
+    {
+        When.A<HandoverFixture>("verifies an approval, has another thread remove the approving passkey just before the approval is stored, then the device claims and finishes", new HandoverFixture(nameof(NotLetAnApprovalInProgressOutliveTheRemovalOfItsPasskey)), (fixture) =>
+        {
+            RemoveBeforeApproval links = new RemoveBeforeApproval();
+            Linked linked = new Linked(fixture, links);
+            SyntheticAuthenticator keySet = new SyntheticAuthenticator();
+            SyntheticAuthenticator spare = new SyntheticAuthenticator();
+            fixture.SignUp(keySet);
+            string spareId = fixture.Add(spare);
+            int before = linked.Inventory.List(Handle).Count;
+            DeviceLinkOpened opened = linked.Linking.Open("Phone", null);
+            links.Arm(() => linked.Inventory.Remove(Handle, spareId, false));
+            DeviceLinkDecision approved = linked.Approve(opened, spare, Handle);
+            PasskeyRemoval removed = links.Removal();
+            DeviceLinkState state = linked.Links.Find(opened.LinkId!)!.CurrentState();
+            DeviceLinkFinished finished = linked.Finish(opened, new SyntheticAuthenticator());
+            return new RaceOutcome(links.RanFirst, approved, removed, state, finished, before, linked.Inventory.List(Handle).Count);
+        })
+        .TheTest
+        .ShouldPass<RaceOutcome>((because, outcome) =>
+        {
+            because.ItsFalse("the removal on the other thread waits for the approval to be stored", outcome.RemovalRanFirst);
+            because.ItsTrue($"the removal then removes the passkey ({outcome.Removed})", outcome.Removed == PasskeyRemoval.Removed);
+            because.ItsTrue($"and the link isn't left approved ({outcome.Approved.Refusal}, {outcome.State})", outcome.State != DeviceLinkState.Approved);
+            because.ItsFalse($"so the device can't finish it ({outcome.Finished.Refusal})", outcome.Finished.Success);
+            because.ItsTrue($"and no passkey is added ({outcome.PasskeysBefore} then {outcome.PasskeysAfter})", outcome.PasskeysAfter == outcome.PasskeysBefore - 1);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     private static void Check(Because because, RevocationOutcome outcome, string path)
     {
         because.ItsTrue($"both links are approved before the {path}", outcome.ApprovedMine && outcome.ApprovedTheirs);
@@ -114,28 +149,36 @@ public class DeviceLinkRevocationShould : UnitTestMenuContainer
         because.ItsTrue($"another account's approved link still finishes ({outcome.TheirsFinished.Refusal})", outcome.TheirsFinished.Success && outcome.TheirsFinished.PersonHandle == OtherHandle);
     }
 
-    // Device linking over the fixture's ceremony, with the handover, recovery and inventory rebuilt to end links on removal,
-    // the way PasskeysServiceRegistration builds them when device linking is on.
+    // Device linking over the fixture's stores, registrar and clock, with everything else resolved from a registry built
+    // the way a host builds it: AddPasskeys, AddPasskeySignUp, then AddDeviceLinking.
     private sealed class Linked
     {
         private readonly HandoverFixture _fixture;
 
-        public Linked(HandoverFixture fixture)
+        public Linked(HandoverFixture fixture, IDeviceLinkRepository? links = null)
         {
             _fixture = fixture;
-            Links = new InMemoryDeviceLinkRepository();
-            DeviceLinkRevocation revocation = new DeviceLinkRevocation(Links, fixture.Clock);
-            Recovery = new KeySetRecovery(fixture.Credentials, fixture.Recoveries, fixture.Registrar, fixture.Proofs, fixture.Challenges, () => fixture.Ceremony, fixture.Options, fixture.Clock, revocation);
-            Handover = new KeySetHandover(fixture.Credentials, fixture.Registrar, fixture.Proofs, fixture.Challenges, fixture.Options, Recovery, fixture.Clock, revocation);
-            Inventory = new PasskeyInventory(fixture.Credentials, Handover, fixture.Recoveries, revocation);
-            Linking = new DeviceLinking(Links, fixture.Ceremony, Inventory, new LogDeviceLinkNotice(), new DeviceLinkCode(), new DeviceLinkOptions { Enabled = true }, fixture.Clock);
+            Links = links ?? new InMemoryDeviceLinkRepository();
+            ServiceRegistry registry = new ServiceRegistry();
+            registry.For<TimeProvider>().UseSingleton(fixture.Clock);
+            registry.For<IConfirmationChallengeRepository>().UseSingleton(fixture.Challenges);
+            registry.For<IPasskeyCredentialRepository>().UseSingleton(fixture.Credentials);
+            registry.For<IKeySetRecoveryRepository>().UseSingleton(fixture.Recoveries);
+            registry.For<IPublicKeySetRegistrar>().UseSingleton(fixture.Registrar);
+            registry.For<KeySetRotationProofs>().UseSingleton(fixture.Proofs);
+            registry.For<IDeviceLinkRepository>().UseSingleton(Links);
+            registry.AddPasskeys(fixture.Options).AddPasskeySignUp(new SignUpPolicy()).AddDeviceLinking(new DeviceLinkOptions { Enabled = true });
+            Recovery = registry.Get<IKeySetRecovery>();
+            Handover = registry.Get<IKeySetHandover>();
+            Inventory = registry.Get<IPasskeyInventory>();
+            Linking = registry.Get<IDeviceLinking>();
         }
 
-        public InMemoryDeviceLinkRepository Links { get; }
-        public KeySetRecovery Recovery { get; }
-        public KeySetHandover Handover { get; }
-        public PasskeyInventory Inventory { get; }
-        public DeviceLinking Linking { get; }
+        public IDeviceLinkRepository Links { get; }
+        public IKeySetRecovery Recovery { get; }
+        public IKeySetHandover Handover { get; }
+        public IPasskeyInventory Inventory { get; }
+        public IDeviceLinking Linking { get; }
 
         private DeviceLinkOpened? _mine;
         private DeviceLinkOpened? _theirs;
@@ -206,6 +249,52 @@ public class DeviceLinkRevocationShould : UnitTestMenuContainer
             return Linking.Finish(opened.LinkId, opened.LinkSecret, device.Register(Base64UrlEncoder.Default.Decode(claim.Options!.Challenge)), "Phone");
         }
     }
+
+    // A link store that, the first time an approval is stored, starts a removal on another thread and gives it a moment
+    // to run before the approval is written.  The lock is re-entrant, so only another thread shows whether the two exclude
+    // each other: when they do, the removal is still waiting as the approval is written.
+    private sealed class RemoveBeforeApproval : IDeviceLinkRepository
+    {
+        private readonly InMemoryDeviceLinkRepository _inner = new InMemoryDeviceLinkRepository();
+        private Func<PasskeyRemoval>? _removal;
+        private Thread? _thread;
+        private PasskeyRemoval _removed = PasskeyRemoval.NotFound;
+
+        public bool RanFirst { get; private set; }
+
+        public void Arm(Func<PasskeyRemoval> removal)
+        {
+            _removal = removal;
+        }
+
+        public PasskeyRemoval Removal()
+        {
+            _thread?.Join(TimeSpan.FromSeconds(30));
+            return _removed;
+        }
+
+        public void Add(DeviceLinkRecord record) => _inner.Add(record);
+        public DeviceLinkRecord? Find(string linkId) => _inner.Find(linkId);
+        public DeviceLinkRecord? FindPendingByCode(string codeHash) => _inner.FindPendingByCode(codeHash);
+        public IReadOnlyList<DeviceLinkRecord> FindApprovedBy(string personHandle) => _inner.FindApprovedBy(personHandle);
+        public int RemoveFor(string personHandle) => _inner.RemoveFor(personHandle);
+        public int Prune(DateTime expiredBefore) => _inner.Prune(expiredBefore);
+
+        public bool Update(DeviceLinkRecord record)
+        {
+            Func<PasskeyRemoval>? removal = _removal;
+            if (removal is not null && record.CurrentState() == DeviceLinkState.Approved)
+            {
+                _removal = null;
+                _thread = new Thread(() => _removed = removal());
+                _thread.Start();
+                RanFirst = _thread.Join(TimeSpan.FromSeconds(1));
+            }
+            return _inner.Update(record);
+        }
+    }
+
+    private sealed record RaceOutcome(bool RemovalRanFirst, DeviceLinkDecision Approved, PasskeyRemoval Removed, DeviceLinkState State, DeviceLinkFinished Finished, int PasskeysBefore, int PasskeysAfter);
 
     private sealed record Removal(SyntheticAuthenticator KeySet, string KeySetId, SyntheticAuthenticator Spare, string SpareId, int PasskeysBefore);
 

@@ -54,10 +54,22 @@ public sealed class DeviceLinkRevocation
         {
             return 0;
         }
-        int ended = 0;
+        IReadOnlyList<DeviceLinkRecord> approved;
         try
         {
-            foreach (DeviceLinkRecord record in _links.FindApprovedBy(personHandle))
+            approved = _links.FindApprovedBy(personHandle);
+        }
+        catch (Exception e)
+        {
+            Log.Warn("Finding the device links of {0} to end after passkey {1} was removed failed: {2}", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removedCredentialId),
+                WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+            return 0;
+        }
+        int ended = 0;
+        foreach (DeviceLinkRecord record in approved)
+        {
+            // One link at a time, so a fault on one still ends the others.
+            try
             {
                 if (record.CurrentState() != DeviceLinkState.Approved)
                 {
@@ -70,11 +82,11 @@ public sealed class DeviceLinkRevocation
                     Log.Info("Device link {0} of {1} ended: passkey {2} was removed", record.LinkId, WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removedCredentialId));
                 }
             }
-        }
-        catch (Exception e)
-        {
-            Log.Warn("Ending the device links of {0} after passkey {1} was removed failed: {2}", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removedCredentialId),
-                WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+            catch (Exception e)
+            {
+                Log.Warn("Ending device link {0} of {1} after passkey {2} was removed failed: {3}", record.LinkId, WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removedCredentialId),
+                    WebAuthnText.Printable(e.Message, PasskeyVerification.MaxDetailLength));
+            }
         }
         return ended;
     }
