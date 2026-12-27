@@ -200,27 +200,46 @@ public sealed class DeviceLinking : IDeviceLinking
                 _links.Update(record);
                 return ApprovalRefused(record, personHandle, "the assertion is not for this link's approval ceremony.");
             }
-            PasskeySignInResult verified = _ceremony.CompleteAssertion(response with { CeremonyId = ceremonyId });
-            if (!verified.Success || !string.Equals(verified.PersonHandle, personHandle, StringComparison.Ordinal))
+            // Verification through the stored approval is one step under the lock every passkey removal takes
+            // (bam.useraccounts#196): a removal either comes first, and the approving passkey is refused, or comes
+            // after, and finds the link approved and ends it.  Removal never takes this class's lock, so the order holds.
+            PasskeySignInResult verified;
+            lock (PasskeyInventory.RemovalLock)
             {
+                verified = _ceremony.CompleteAssertion(response with { CeremonyId = ceremonyId });
+                if (!verified.Success || !string.Equals(verified.PersonHandle, personHandle, StringComparison.Ordinal))
+                {
+                    _links.Update(record);
+                    return ApprovalRefused(record, personHandle, "the assertion did not verify for the approver: " + verified.Failure);
+                }
+                if (!verified.UserVerified)
+                {
+                    _links.Update(record);
+                    return ApprovalRefused(record, personHandle, "the assertion was not user-verified.");
+                }
+                if (!StillHeld(personHandle, verified.CredentialId))
+                {
+                    _links.Update(record);
+                    return ApprovalRefused(record, personHandle, "the approving passkey is no longer on the account.");
+                }
+                DateTime now = Now;
+                record.State = nameof(DeviceLinkState.Approved);
+                record.ApprovedHandle = personHandle;
+                record.ApprovedUtc = now;
+                record.ClaimExpiresUtc = now.Add(_options.ClaimWindow);
                 _links.Update(record);
-                return ApprovalRefused(record, personHandle, "the assertion did not verify for the approver: " + verified.Failure);
             }
-            if (!verified.UserVerified)
-            {
-                _links.Update(record);
-                return ApprovalRefused(record, personHandle, "the assertion was not user-verified.");
-            }
-            DateTime now = Now;
-            record.State = nameof(DeviceLinkState.Approved);
-            record.ApprovedHandle = personHandle;
-            record.ApprovedUtc = now;
-            record.ClaimExpiresUtc = now.Add(_options.ClaimWindow);
-            _links.Update(record);
             Log.Warn("Device link {0} (\"{1}\") approved by {2} with passkey {3}", record.LinkId, WebAuthnText.Printable(record.DeviceName),
                 WebAuthnText.Printable(personHandle), WebAuthnText.Printable(verified.CredentialId ?? string.Empty));
             return new DeviceLinkDecision { Refusal = DeviceLinkRefusal.None, LinkId = record.LinkId };
         }
+    }
+
+    // Whether the approving passkey is still one of the person's passkeys, as the inventory lists them (pending rows aren't).
+    private bool StillHeld(string personHandle, string? credentialId)
+    {
+        return !string.IsNullOrEmpty(credentialId)
+            && _inventory.List(personHandle).Any(credential => string.Equals(credential.CredentialId, credentialId, StringComparison.Ordinal));
     }
 
     /// <inheritdoc />
@@ -473,12 +492,7 @@ public sealed class DeviceLinking : IDeviceLinking
     // Ends a link; false when the store refused, because the link had already ended elsewhere.
     private bool End(DeviceLinkRecord record, DeviceLinkState state)
     {
-        record.State = state.ToString();
-        record.EndedUtc = Now;
-        record.EndToken = Base64UrlEncoder.Default.Encode(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
-        record.ApprovalCeremonyId = null;
-        record.ApprovalHandle = null;
-        return _links.Update(record);
+        return DeviceLinkRevocation.End(_links, record, state, Now);
     }
 
     // At most once a minute, drops links nobody approved a day after their code expired.
