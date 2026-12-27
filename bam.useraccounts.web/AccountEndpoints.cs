@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Bam.Logging;
 using Bam.Protocol;
 using Bam.UserAccounts.Passkeys;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -46,7 +47,12 @@ public static class AccountEndpoints
         group.MapPost("/passkey/registration/complete", CompleteRegistrationAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         group.MapPost("/passkey/assertion/begin", BeginAssertionAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         group.MapPost("/passkey/assertion/complete", CompleteAssertionAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
-        group.MapPost("/passkey/additional/begin", BeginAdditional).RequireAuthorization(AccountWebRegistration.Policy);
+        // Asking for a passkey again, for the signed-in person only: their passkeys are listed, so no other account's can
+        // answer, and passkey/assertion/complete re-issues the session with a new auth_time (bam.useraccounts#192).
+        group.MapPost("/passkey/reauthentication/begin", BeginReauthentication).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        // Beginning to add a passkey, and removing one, need a recent passkey sign-in (bam.useraccounts#192).  A first
+        // passkey, at sign-up, goes through registration/begin and isn't affected.
+        group.MapPost("/passkey/additional/begin", BeginAdditional).RequireAuthorization(AccountWebRegistration.Policy).RequireRecentSignIn();
         group.MapPost("/passkey/additional/complete", CompleteAdditionalAsync).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapPost("/signout", SignOutAsync);
         if (site.SignUp.AllowHandleAvailabilityCheck)
@@ -56,7 +62,7 @@ public static class AccountEndpoints
         group.MapGet("/passkeys", ListPasskeys).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapGet("/passkeys/{credentialId}/pin", PinSettings).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapPost("/passkeys/{credentialId}/name", RenameAsync).RequireAuthorization(AccountWebRegistration.Policy);
-        group.MapDelete("/passkeys/{credentialId}", RemoveAsync).RequireAuthorization(AccountWebRegistration.Policy);
+        group.MapDelete("/passkeys/{credentialId}", RemoveAsync).RequireAuthorization(AccountWebRegistration.Policy).RequireRecentSignIn();
         // Signed in, but each begin stores a challenge row and each complete runs a ceremony, so
         // they share the ceremony endpoints' per-client budget rather than going unlimited.
         group.MapPost("/passkeys/{credentialId}/handover/begin", BeginHandoverAsync).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
@@ -210,7 +216,7 @@ public static class AccountEndpoints
         }
         PasskeyAssertionResponse response = body.Credential with { CeremonyId = string.IsNullOrEmpty(body.CeremonyId) ? body.Credential.CeremonyId : body.CeremonyId };
         PasskeySignInResult result = ceremony.CompleteAssertion(response);
-        ClaimsPrincipal? principal = AccountPrincipal.From(result, session.Now);
+        ClaimsPrincipal? principal = AccountPrincipal.From(result, session.Now, await CurrentDisplayNameAsync(context, result));
         if (principal is null)
         {
             // One code and one message for every cause: the response never says which check failed.
@@ -218,6 +224,24 @@ public static class AccountEndpoints
         }
         await session.SignInAsync(context, principal);
         return Json(SignedIn(principal, recovery, site, body.ReturnUrl));
+    }
+
+    // The display name of the session this request already carries, when it is the same person's: confirming with a
+    // passkey (bam.useraccounts#192) keeps the name they chose rather than falling back to the handle.  The endpoint is
+    // anonymous and a host may have another default scheme, so the account scheme is authenticated explicitly.  A name
+    // never carries over to a different handle.
+    private static async Task<string?> CurrentDisplayNameAsync(HttpContext context, PasskeySignInResult result)
+    {
+        if (!result.Success || string.IsNullOrEmpty(result.PersonHandle))
+        {
+            return null;
+        }
+        AuthenticateResult current = await context.AuthenticateAsync(AccountCookieOptions.Scheme);
+        if (!current.Succeeded || !string.Equals(AccountPrincipal.Handle(current.Principal), result.PersonHandle, StringComparison.Ordinal))
+        {
+            return null;
+        }
+        return AccountPrincipal.DisplayName(current.Principal);
     }
 
     /// <summary>
@@ -263,6 +287,14 @@ public static class AccountEndpoints
     private static PasskeyRegistrationResponse WithCeremony(PasskeyRegistrationResponse credential, string? ceremonyId)
     {
         return credential with { CeremonyId = string.IsNullOrEmpty(ceremonyId) ? credential.CeremonyId : ceremonyId };
+    }
+
+    // Assertion options scoped to the session's own handle; the ceremony refuses a completion with anyone else's passkey.
+    private static IResult BeginReauthentication(HttpContext context, IPasskeyCeremony ceremony)
+    {
+        string handle = AccountPrincipal.Handle(context.User)!;
+        PasskeyRequestOptions options = ceremony.BeginAssertion(handle);
+        return Json(new RequestOptionsResponse { Options = options, CeremonyId = options.CeremonyId ?? string.Empty });
     }
 
     private static IResult BeginAdditional(HttpContext context, IPasskeyCeremony ceremony)

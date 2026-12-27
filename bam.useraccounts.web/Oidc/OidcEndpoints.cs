@@ -95,7 +95,7 @@ public static class OidcEndpoints
         AuthorizationRequest request = check.Request!;
         string? handle = AccountPrincipal.Handle(context.User);
         string? credentialId = AccountPrincipal.CredentialId(context.User);
-        DateTimeOffset? signedInAt = AuthTime(context.User);
+        DateTimeOffset? signedInAt = AccountPrincipal.AuthenticationTime(context.User);
         // A session without a readable auth_time can't show how old it is, so it doesn't count (bam.useraccounts#124).
         bool signedIn = context.User.Identity?.IsAuthenticated == true && handle is not null && credentialId is not null && signedInAt is not null;
         if (signedIn && !session.StillHeld(handle!, credentialId!))
@@ -230,14 +230,6 @@ public static class OidcEndpoints
         }
         query.Add(new KeyValuePair<string, string?>("iss", options.Issuer));
         return Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(redirectUri, query);
-    }
-
-    private static DateTimeOffset? AuthTime(System.Security.Claims.ClaimsPrincipal principal)
-    {
-        string? value = principal.FindFirst(AccountClaims.AuthenticationTime)?.Value;
-        return value is not null && value.Length <= 12 && long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long seconds)
-            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
-            : null;
     }
 
     private static IResult Metadata<TDocument>(HttpContext context, TDocument document, OidcIssuerOptions options) where TDocument : class
