@@ -30,6 +30,7 @@ public sealed class PasskeyInventory : IPasskeyInventory
     private readonly IPasskeyCredentialRepository _credentials;
     private readonly IKeySetHandover? _handover;
     private readonly IKeySetRecoveryRepository? _recoveries;
+    private readonly DeviceLinkRevocation? _links;
 
     /// <summary>Initializes the inventory over passkey custody, with no key-set handover.</summary>
     /// <param name="credentials">Passkey custody.</param>
@@ -51,10 +52,21 @@ public sealed class PasskeyInventory : IPasskeyInventory
     /// <param name="handover">The key-set handover, or null when the host has none.</param>
     /// <param name="recoveries">Recovery custody, which records each removed passkey's key so a later recovery can move only a key set a passkey of the person held; null when the host has none.</param>
     public PasskeyInventory(IPasskeyCredentialRepository credentials, IKeySetHandover? handover, IKeySetRecoveryRepository? recoveries)
+        : this(credentials, handover, recoveries, null)
+    {
+    }
+
+    /// <summary>Initializes the inventory over passkey custody, the key-set handover, recovery custody and device links.</summary>
+    /// <param name="credentials">Passkey custody.</param>
+    /// <param name="handover">The key-set handover, or null when the host has none.</param>
+    /// <param name="recoveries">Recovery custody, which records each removed passkey's key; null when the host has none.</param>
+    /// <param name="links">Ends the person's approved, unfinished device links when a passkey is removed (bam.useraccounts#196); null when the host doesn't link devices.</param>
+    public PasskeyInventory(IPasskeyCredentialRepository credentials, IKeySetHandover? handover, IKeySetRecoveryRepository? recoveries, DeviceLinkRevocation? links)
     {
         _credentials = credentials;
         _handover = handover;
         _recoveries = recoveries;
+        _links = links;
     }
 
     /// <inheritdoc />
@@ -127,6 +139,8 @@ public sealed class PasskeyInventory : IPasskeyInventory
             {
                 return PasskeyRemoval.NotFound;
             }
+            // A link this person approved and the new device hasn't finished ends with the passkey (bam.useraccounts#196).
+            _links?.PasskeyRemoved(personHandle, credential.CredentialId);
         }
         if (credential.IsRegisteredKeySet)
         {

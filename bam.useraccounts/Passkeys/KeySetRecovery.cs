@@ -41,6 +41,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
     private readonly Func<PasskeyCeremony> _ceremony;
     private readonly PasskeyOptions _options;
     private readonly TimeProvider _clock;
+    private readonly DeviceLinkRevocation? _links;
 
     /// <summary>Initializes the recovery over its collaborators.</summary>
     /// <param name="credentials">Passkey custody.</param>
@@ -53,7 +54,24 @@ public sealed class KeySetRecovery : IKeySetRecovery
     /// <param name="clock">The clock the age gate and the delay are measured with; the recovery proof must use the same one.</param>
     public KeySetRecovery(IPasskeyCredentialRepository credentials, IKeySetRecoveryRepository recoveries, IPublicKeySetRegistrar registrar, KeySetRotationProofs? proofs,
         IConfirmationChallengeRepository challenges, Func<PasskeyCeremony> ceremony, PasskeyOptions options, TimeProvider clock)
+        : this(credentials, recoveries, registrar, proofs, challenges, ceremony, options, clock, null)
     {
+    }
+
+    /// <summary>Initializes the recovery, as above, ending device links when it removes a passkey.</summary>
+    /// <param name="credentials">Passkey custody.</param>
+    /// <param name="recoveries">Recovery custody.</param>
+    /// <param name="registrar">The registrar the key set is rotated through.</param>
+    /// <param name="proofs">The trusted rotation proofs, or null when the host trusts none.</param>
+    /// <param name="challenges">Where recovery challenges are kept.</param>
+    /// <param name="ceremony">The passkey ceremony, resolved per use.</param>
+    /// <param name="options">The passkey options.</param>
+    /// <param name="clock">The clock.</param>
+    /// <param name="links">Ends the person's approved, unfinished device links when the recovery removes a passkey (bam.useraccounts#196); null when the host doesn't link devices.</param>
+    public KeySetRecovery(IPasskeyCredentialRepository credentials, IKeySetRecoveryRepository recoveries, IPublicKeySetRegistrar registrar, KeySetRotationProofs? proofs,
+        IConfirmationChallengeRepository challenges, Func<PasskeyCeremony> ceremony, PasskeyOptions options, TimeProvider clock, DeviceLinkRevocation? links)
+    {
+        _links = links;
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(recoveries);
         ArgumentNullException.ThrowIfNull(registrar);
@@ -307,6 +325,7 @@ public sealed class KeySetRecovery : IKeySetRecovery
                 // set the removed passkey held.
                 PasskeyInventory.RecordRemovedKey(_recoveries, removes);
                 _credentials.Remove(personHandle, removes.CredentialId);
+                _links?.PasskeyRemoved(personHandle, removes.CredentialId);
             }
             Log.Warn("Key-set recovery {0} for {1} proved by passkey {2}: the key set moves at {3} unless canceled{4}", WebAuthnText.Printable(recoveryId), WebAuthnText.Printable(personHandle),
                 WebAuthnText.Printable(heir.CredentialId), recovery.EffectiveUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture),

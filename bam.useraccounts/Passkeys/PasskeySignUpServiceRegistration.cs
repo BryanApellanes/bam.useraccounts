@@ -37,7 +37,7 @@ public static class PasskeySignUpServiceRegistration
             .For<PasskeySignUp>().Use<PasskeySignUp>()
             .For<IPasskeySignUp>().Use<PasskeySignUp>()
             .For<PasskeyInventory>().Use<PasskeyInventory>(reg => new PasskeyInventory(reg.Get<IPasskeyCredentialRepository>(), reg.Get<IKeySetHandover>(),
-                reg.Contains<IKeySetRecoveryRepository>() ? reg.Get<IKeySetRecoveryRepository>() : null))
+                reg.Contains<IKeySetRecoveryRepository>() ? reg.Get<IKeySetRecoveryRepository>() : null, DeviceLinkRevocation.From(reg)))
             .For<IPasskeyInventory>().Use<PasskeyInventory>(reg => reg.Get<PasskeyInventory>());
         return registry;
     }

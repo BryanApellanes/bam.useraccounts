@@ -116,7 +116,8 @@ public static class PasskeysServiceRegistration
             reg.Get<IConfirmationChallengeRepository>(),
             () => reg.Get<PasskeyCeremony>(),
             reg.Get<PasskeyOptions>(),
-            Clock(reg)));
+            Clock(reg),
+            DeviceLinkRevocation.From(reg)));
         registry.For<IKeySetHandover>().Use<KeySetHandover>(reg => new KeySetHandover(
             reg.Get<IPasskeyCredentialRepository>(),
             reg.Get<IPublicKeySetRegistrar>(),
@@ -124,7 +125,8 @@ public static class PasskeysServiceRegistration
             reg.Get<IConfirmationChallengeRepository>(),
             reg.Get<PasskeyOptions>(),
             reg.Get<IKeySetRecovery>(),
-            Clock(reg)));
+            Clock(reg),
+            DeviceLinkRevocation.From(reg)));
         if (registry.Contains<KeySetRotationProofs>())
         {
             registry.AddPasskeyKeySetRotation();

@@ -473,12 +473,7 @@ public sealed class DeviceLinking : IDeviceLinking
     // Ends a link; false when the store refused, because the link had already ended elsewhere.
     private bool End(DeviceLinkRecord record, DeviceLinkState state)
     {
-        record.State = state.ToString();
-        record.EndedUtc = Now;
-        record.EndToken = Base64UrlEncoder.Default.Encode(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
-        record.ApprovalCeremonyId = null;
-        record.ApprovalHandle = null;
-        return _links.Update(record);
+        return DeviceLinkRevocation.End(_links, record, state, Now);
     }
 
     // At most once a minute, drops links nobody approved a day after their code expired.
