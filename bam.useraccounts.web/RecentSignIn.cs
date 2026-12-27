@@ -68,6 +68,11 @@ public static class RecentSignInConventions
     /// Refuses the endpoint with <see cref="RecentSignIn.Refusal"/> unless the request's session signed in with a passkey
     /// within <see cref="AccountSiteOptions.RecentSignInLimit"/>.  Put it on an endpoint that already requires the account
     /// session, so a request with no session is still answered as not signed in.
+    /// <para>
+    /// It is an endpoint filter, so it applies to minimal-API and controller endpoints only.  Razor component endpoints
+    /// (<c>MapRazorComponents</c>) never run endpoint filters, so on a page it would do nothing: a page calls
+    /// <see cref="RecentSignIn.IsRecent"/> with the request's user instead.
+    /// </para>
     /// </summary>
     /// <typeparam name="TBuilder">The endpoint builder.</typeparam>
     /// <param name="builder">The endpoint.</param>

@@ -195,6 +195,49 @@ public class RecentSignInShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void KeepTheDisplayNameWhenTheSamePersonConfirms()
+    {
+        When.A<ManualClock>("signs up as Alice Example, passes the limit, confirms with a passkey, then signs in as Bob from Alice's session", () => new ManualClock(), (clock) =>
+            {
+                using AccountHost host = Host(clock);
+                SyntheticAuthenticator alices = new SyntheticAuthenticator();
+                SyntheticAuthenticator bobs = new SyntheticAuthenticator();
+                string alice = host.SignUp("alice", "Alice Example", alices).SessionCookie!;
+                host.SignUp("bob", "Bob Example", bobs);
+                clock.Advance(Limit + Second);
+                AccountReply confirmed = Reauthenticate(host, alices, alice);
+                string renewed = confirmed.SessionCookie ?? alice;
+                AccountReply begun = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), renewed);
+                AccountReply page = host.Get("/account", renewed);
+
+                // Bob signs in on a browser still holding Alice's session.
+                AccountReply bobBegun = host.Post("/account/passkey/assertion/begin", new AssertionBeginRequest { Handle = "bob" });
+                RequestOptionsResponse bobOptions = bobBegun.As<RequestOptionsResponse>();
+                bobs.SignCount++;
+                AccountReply bobSignedIn = host.Post("/account/passkey/assertion/complete", new AssertionCompleteRequest
+                {
+                    CeremonyId = bobOptions.CeremonyId,
+                    Credential = bobs.Assert(Base64UrlEncoder.Default.Decode(bobOptions.Options.Challenge))
+                }, renewed);
+                AccountReply bobBegins = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), bobSignedIn.SessionCookie);
+                return new DisplayNameOutcome(confirmed, begun, page, bobSignedIn, bobBegins);
+            })
+            .TheTest
+            .ShouldPass<DisplayNameOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"confirming re-issues the session ({outcome.Confirmed.Status})", outcome.Confirmed.Status == HttpStatusCode.OK && outcome.Confirmed.SessionCookie is not null);
+                because.ItsTrue($"under the name the person chose ({outcome.Confirmed.Body})", outcome.Confirmed.As<SignedInResponse>().DisplayName == "Alice Example");
+                because.ItsTrue($"the new passkey's options carry it too ({outcome.Begun.Status})", outcome.Begun.Status == HttpStatusCode.OK && outcome.Begun.As<CreationOptionsResponse>().Options.User.DisplayName == "Alice Example");
+                because.ItsTrue($"and the account page shows it ({outcome.Page.Status})", outcome.Page.Status == HttpStatusCode.OK && outcome.Page.Body.Contains("Alice Example", StringComparison.Ordinal));
+                because.ItsTrue($"another person signing in from that browser doesn't inherit it ({outcome.BobSignedIn.Status}: {outcome.BobSignedIn.Body})",
+                    outcome.BobSignedIn.Status == HttpStatusCode.OK && outcome.BobSignedIn.As<SignedInResponse>().Handle == "bob" && outcome.BobSignedIn.As<SignedInResponse>().DisplayName == "bob");
+                because.ItsTrue($"nor do Bob's new passkey's options ({outcome.BobBegins.Status})", outcome.BobBegins.Status == HttpStatusCode.OK && outcome.BobBegins.As<CreationOptionsResponse>().Options.User.DisplayName == "bob");
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void FollowTheHostsLimit()
     {
         When.A<ManualClock>("on a host with a one-hour limit, adds after thirty minutes and after sixty-one", () => new ManualClock(), (clock) =>
@@ -207,7 +250,9 @@ public class RecentSignInShould : UnitTestMenuContainer
                 AccountReply past = host.Post("/account/passkey/additional/begin", new AssertionBeginRequest(), session);
                 bool zeroRefused = Refuses(TimeSpan.Zero);
                 bool negativeRefused = Refuses(TimeSpan.FromMinutes(-1));
-                return new LimitOutcome(halfway, past, zeroRefused, negativeRefused, new AccountSiteOptions().RecentSignInLimit);
+                bool subSecondRefused = Refuses(TimeSpan.FromMilliseconds(500));
+                bool oneSecondRefused = Refuses(TimeSpan.FromSeconds(1));
+                return new LimitOutcome(halfway, past, zeroRefused, negativeRefused, subSecondRefused, oneSecondRefused, new AccountSiteOptions().RecentSignInLimit);
             })
             .TheTest
             .ShouldPass<LimitOutcome>((because, outcome) =>
@@ -217,6 +262,8 @@ public class RecentSignInShould : UnitTestMenuContainer
                 because.ItsTrue($"past the hour, it's refused ({outcome.Past.Status} {outcome.Past.ErrorCode})", outcome.Past.Status == HttpStatusCode.Forbidden && outcome.Past.ErrorCode == AccountErrorCodes.RecentSignInRequired);
                 because.ItsTrue("a zero limit is refused at startup", outcome.ZeroRefused);
                 because.ItsTrue("so is a negative one", outcome.NegativeRefused);
+                because.ItsTrue("and one under a second, the precision auth_time is stamped with", outcome.SubSecondRefused);
+                because.ItsFalse("one second is accepted", outcome.OneSecondRefused);
             })
             .SoBeHappy()
             .UnlessItFailed();
@@ -234,9 +281,12 @@ public class RecentSignInShould : UnitTestMenuContainer
                     recent.IsRecent(Principal(now - Limit, AccountCookieOptions.Scheme)),
                     recent.IsRecent(Principal(now - Limit - Second, AccountCookieOptions.Scheme)),
                     recent.IsRecent(Principal(now + TimeSpan.FromMinutes(1), AccountCookieOptions.Scheme)),
-                    recent.IsRecent(Principal(null, AccountCookieOptions.Scheme)),
+                    recent.IsRecent(Principal((string?)null, AccountCookieOptions.Scheme)),
                     recent.IsRecent(Principal(now, "Other")),
-                    recent.IsRecent(null));
+                    recent.IsRecent(null),
+                    AccountPrincipal.AuthenticationTime(Principal("253402300800", AccountCookieOptions.Scheme)),
+                    AccountPrincipal.AuthenticationTime(Principal("999999999999", AccountCookieOptions.Scheme)),
+                    AccountPrincipal.AuthenticationTime(Principal("253402300799", AccountCookieOptions.Scheme)));
             })
             .TheTest
             .ShouldPass<PrincipalOutcome>((because, outcome) =>
@@ -248,6 +298,8 @@ public class RecentSignInShould : UnitTestMenuContainer
                 because.ItsFalse("a session with no sign-in time isn't", outcome.NoTime);
                 because.ItsFalse("another scheme's identity isn't", outcome.OtherScheme);
                 because.ItsFalse("no principal isn't", outcome.Nobody);
+                because.ItsTrue("an auth_time past the last representable second reads as none, not an exception", outcome.PastMax is null && outcome.TwelveNines is null);
+                because.ItsTrue("the last representable second still reads", outcome.AtMax == DateTimeOffset.MaxValue.AddTicks(-(DateTimeOffset.MaxValue.Ticks % TimeSpan.TicksPerSecond)));
             })
             .SoBeHappy()
             .UnlessItFailed();
@@ -306,14 +358,19 @@ public class RecentSignInShould : UnitTestMenuContainer
 
     private static ClaimsPrincipal Principal(DateTimeOffset? signedInAt, string scheme)
     {
+        return Principal(signedInAt?.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), scheme);
+    }
+
+    private static ClaimsPrincipal Principal(string? authTime, string scheme)
+    {
         List<Claim> claims = new List<Claim>
         {
             new Claim(AccountClaims.Handle, "alice"),
             new Claim(AccountClaims.CredentialId, "cred-1")
         };
-        if (signedInAt is DateTimeOffset at)
+        if (authTime is not null)
         {
-            claims.Add(new Claim(AccountClaims.AuthenticationTime, at.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)));
+            claims.Add(new Claim(AccountClaims.AuthenticationTime, authTime));
         }
         return new ClaimsPrincipal(new ClaimsIdentity(claims, scheme, AccountClaims.Handle, ClaimTypes.Role));
     }
@@ -328,7 +385,9 @@ public class RecentSignInShould : UnitTestMenuContainer
 
     private sealed record OwnPasskeyOutcome(AccountReply Anonymous, AccountReply Begun, List<string> Allowed, string AlicesId, AccountReply WithBobs, AccountReply StillStale, AccountReply Own, AccountReply Add);
 
-    private sealed record LimitOutcome(AccountReply Halfway, AccountReply Past, bool ZeroRefused, bool NegativeRefused, TimeSpan Default);
+    private sealed record DisplayNameOutcome(AccountReply Confirmed, AccountReply Begun, AccountReply Page, AccountReply BobSignedIn, AccountReply BobBegins);
 
-    private sealed record PrincipalOutcome(bool Now, bool AtLimit, bool PastLimit, bool Future, bool NoTime, bool OtherScheme, bool Nobody);
+    private sealed record LimitOutcome(AccountReply Halfway, AccountReply Past, bool ZeroRefused, bool NegativeRefused, bool SubSecondRefused, bool OneSecondRefused, TimeSpan Default);
+
+    private sealed record PrincipalOutcome(bool Now, bool AtLimit, bool PastLimit, bool Future, bool NoTime, bool OtherScheme, bool Nobody, DateTimeOffset? PastMax, DateTimeOffset? TwelveNines, DateTimeOffset? AtMax);
 }

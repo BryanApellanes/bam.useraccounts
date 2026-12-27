@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Bam.Logging;
 using Bam.Protocol;
 using Bam.UserAccounts.Passkeys;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -215,7 +216,7 @@ public static class AccountEndpoints
         }
         PasskeyAssertionResponse response = body.Credential with { CeremonyId = string.IsNullOrEmpty(body.CeremonyId) ? body.Credential.CeremonyId : body.CeremonyId };
         PasskeySignInResult result = ceremony.CompleteAssertion(response);
-        ClaimsPrincipal? principal = AccountPrincipal.From(result, session.Now);
+        ClaimsPrincipal? principal = AccountPrincipal.From(result, session.Now, await CurrentDisplayNameAsync(context, result));
         if (principal is null)
         {
             // One code and one message for every cause: the response never says which check failed.
@@ -223,6 +224,24 @@ public static class AccountEndpoints
         }
         await session.SignInAsync(context, principal);
         return Json(SignedIn(principal, recovery, site, body.ReturnUrl));
+    }
+
+    // The display name of the session this request already carries, when it is the same person's: confirming with a
+    // passkey (bam.useraccounts#192) keeps the name they chose rather than falling back to the handle.  The endpoint is
+    // anonymous and a host may have another default scheme, so the account scheme is authenticated explicitly.  A name
+    // never carries over to a different handle.
+    private static async Task<string?> CurrentDisplayNameAsync(HttpContext context, PasskeySignInResult result)
+    {
+        if (!result.Success || string.IsNullOrEmpty(result.PersonHandle))
+        {
+            return null;
+        }
+        AuthenticateResult current = await context.AuthenticateAsync(AccountCookieOptions.Scheme);
+        if (!current.Succeeded || !string.Equals(AccountPrincipal.Handle(current.Principal), result.PersonHandle, StringComparison.Ordinal))
+        {
+            return null;
+        }
+        return AccountPrincipal.DisplayName(current.Principal);
     }
 
     /// <summary>

@@ -101,9 +101,13 @@ The session's passkey is checked against the credential store every `Cookie.Reva
 
 ### Recent sign-in
 
-Beginning to add a passkey and removing one need a recent passkey sign-in: the session's `auth_time` must be no older than `AccountSiteOptions.RecentSignInLimit` (5 minutes by default) on the host's clock. An older session gets 403 `RecentSignInRequired`. The page then asks for a passkey (`POST /passkey/reauthentication/begin`, then `POST /passkey/assertion/complete`), which re-issues the session with a new `auth_time`, and sends the request again; the browser module does this by itself. Only a passkey ceremony sets `auth_time`: the revalidation above keeps it as it was, so it never counts. A first passkey, at sign-up, isn't affected.
+Beginning to add a passkey and removing one need a recent passkey sign-in: the session's `auth_time` must be no older than `AccountSiteOptions.RecentSignInLimit` (5 minutes by default, at least one second) on the host's clock. An older session gets 403 `RecentSignInRequired`. The page then asks for a passkey (`POST /passkey/reauthentication/begin`, then `POST /passkey/assertion/complete`), which re-issues the session with a new `auth_time`, and sends the request again; the browser module does this by itself. Only a passkey ceremony sets `auth_time`: the revalidation above keeps it as it was, so it never counts. A first passkey, at sign-up, isn't affected.
 
-A host can ask the same of its own endpoints with `.RequireRecentSignIn()` after `.RequireAuthorization(AccountWebRegistration.Policy)`, or call `RecentSignIn.IsRecent(user)` itself.
+A host can ask the same of its own endpoints with `.RequireRecentSignIn()` after `.RequireAuthorization(AccountWebRegistration.Policy)`, or call `RecentSignIn.IsRecent(user)` itself. `.RequireRecentSignIn()` is an endpoint filter, and Razor component endpoints never run those: on a page, call `RecentSignIn.IsRecent(user)`.
+
+Confirming keeps the session's display name when the passkey is the same person's; a different person signing in never inherits it.
+
+The key-set handover, lost-device recovery and device-link approval also change a person's passkeys but aren't guarded, on purpose: each already asks for a passkey assertion of its own at that moment (the handover from the passkey being removed, recovery and linking user-verified), so a recent sign-in would add a second prompt and no protection.
 
 `AddPasskeyAccounts` makes `Bam.Account` the default authentication scheme only when the host hasn't set one.
 

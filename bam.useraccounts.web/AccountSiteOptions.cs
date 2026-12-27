@@ -77,7 +77,8 @@ public sealed class AccountSiteOptions
     /// How recent a person's last passkey sign-in must be, by the session's <c>auth_time</c>, before they may begin adding
     /// a passkey or remove one (bam.useraccounts#192).  An older session is refused with
     /// <see cref="AccountErrorCodes.RecentSignInRequired"/> and asked for a passkey again.  Routine session revalidation
-    /// leaves <c>auth_time</c> as it was, so it never counts.  Defaults to 5 minutes; must be positive.
+    /// leaves <c>auth_time</c> as it was, so it never counts.  Defaults to 5 minutes; must be at least one second, the
+    /// precision <c>auth_time</c> is stamped with.
     /// </summary>
     public TimeSpan RecentSignInLimit { get; set; } = TimeSpan.FromMinutes(5);
 
@@ -110,9 +111,9 @@ public sealed class AccountSiteOptions
         (RateLimits ?? throw new InvalidOperationException("AccountSiteOptions.RateLimits is required.")).Validate();
         (SignUp ?? throw new InvalidOperationException("AccountSiteOptions.SignUp is required.")).Validate();
         (DeviceLinking ?? throw new InvalidOperationException("AccountSiteOptions.DeviceLinking is required.")).Validate();
-        if (RecentSignInLimit <= TimeSpan.Zero)
+        if (RecentSignInLimit < TimeSpan.FromSeconds(1))
         {
-            throw new InvalidOperationException("AccountSiteOptions.RecentSignInLimit must be positive.");
+            throw new InvalidOperationException("AccountSiteOptions.RecentSignInLimit must be at least one second.");
         }
     }
 

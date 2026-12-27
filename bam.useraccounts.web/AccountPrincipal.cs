@@ -32,6 +32,9 @@ public static class AccountClaims
 /// <summary>Builds the account session's principal from a verified ceremony, and reads it back.</summary>
 public static class AccountPrincipal
 {
+    // The last second DateTimeOffset can hold (9999-12-31T23:59:59Z); a later auth_time reads as none.
+    private static readonly long MaxUnixSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
     /// <summary>The principal for a verified sign-in, or null when the result is not a success.</summary>
     /// <param name="result">The ceremony's sign-in result.</param>
     /// <param name="signedInAt">When the person signed in, from the host's clock (<see cref="AccountSession.Now"/>): it becomes <c>auth_time</c>.</param>
@@ -95,6 +98,7 @@ public static class AccountPrincipal
     {
         string? value = Read(principal, AccountClaims.AuthenticationTime);
         return value is not null && value.Length <= 12 && long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long seconds)
+            && seconds <= MaxUnixSeconds
             ? DateTimeOffset.FromUnixTimeSeconds(seconds)
             : null;
     }

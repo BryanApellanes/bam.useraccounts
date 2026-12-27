@@ -222,6 +222,10 @@ async function recently(run) {
         if (!(error instanceof AccountError) || error.code !== "RecentSignInRequired") {
             throw error;
         }
+        // Say why a passkey prompt is about to open: the host's wording for the refusal.
+        if (activeShell) {
+            status(activeShell, error.message, false);
+        }
     }
     await confirmSignIn();
     return run();

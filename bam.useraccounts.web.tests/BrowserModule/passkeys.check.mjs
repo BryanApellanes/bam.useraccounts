@@ -591,6 +591,17 @@ expect("a stale add asks for a passkey, then begins again and adds",
     && fetched[4].url === "/account/passkey/additional/complete" && fetched[4].body.ceremonyId === "a-1" && fetched[4].body.name === "phone"
     && assigned[0] === "(reload)", { fetched, assigned });
 
+// The host's reason is shown before the prompt opens: here the confirmation is dismissed, so it is still showing.
+const recentStatus = new Element({ dataset: { accountStatus: "" }, parent: recentPage });
+const seenStatuses = [];
+Object.defineProperty(recentStatus, "textContent", { get: () => seenStatuses[seenStatuses.length - 1] || "", set: text => seenStatuses.push(text) });
+const getBeforeDismiss = navigator.credentials.get;
+navigator.credentials.get = async () => { throw Object.assign(new Error("dismissed"), { name: "NotAllowedError" }); };
+await click(staleRemove, {}, [notRecent, reauthBegun]);
+navigator.credentials.get = getBeforeDismiss;
+expect("a stale removal says why before asking for a passkey",
+    fetched.length === 2 && fetched[1].url === "/account/passkey/reauthentication/begin" && seenStatuses.includes("Confirm it's you"), { fetched, seenStatuses });
+
 await click(staleRemove, {}, [notRecent, reauthBegun, { status: 400, body: { error: "SignInFailed", message: "no" } }]);
 expect("a failed confirmation removes nothing", fetched.length === 3 && fetched.filter(request => request.method === "DELETE").length === 1 && assigned.length === 0, { fetched, assigned });
 
