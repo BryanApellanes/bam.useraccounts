@@ -669,7 +669,8 @@ const actions = {
         const messages = settingsOf(shell).messages;
         const minutes = Math.floor((Date.now() - utc(preview.requestedUtc)) / 60000);
         const name = preview.deviceName && preview.deviceName !== preview.platform ? preview.deviceName + " (" + preview.platform + ")" : preview.platform || preview.deviceName;
-        part(shell, "device").textContent = name;
+        // The name and platform are what the device sent: shown as its own claim, beside the warning (#197).
+        part(shell, "device").textContent = fill(messages.linkCallsItself || "It calls itself {0}.", name);
         part(shell, "asked").textContent = minutes >= 1 ? fill(messages.linkAskedMinutesAgo, minutes) : messages.linkAskedJustNow || "";
         part(shell, "warning").textContent = preview.warning;
         approving = { code, linkId: preview.linkId, name };

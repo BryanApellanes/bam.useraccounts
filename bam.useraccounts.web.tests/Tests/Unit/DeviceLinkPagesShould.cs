@@ -62,6 +62,8 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
             because.ItsTrue("and hands the module the host's wording for each refusal code",
                 outcome.ManageOn.Body.Contains("link.DeviceLinkExpired", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("link.DeviceLinkLocked", StringComparison.Ordinal)
                 && outcome.ManageOn.Body.Contains("link.PasskeyNotAdded", StringComparison.Ordinal));
+            because.ItsTrue("including how a waiting device's name is shown: as the device's own claim (#197)",
+                outcome.ManageOn.Body.Contains("linkCallsItself", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("It calls itself {0}.", StringComparison.Ordinal));
             because.ItsFalse("no device was linked, so there's no notice", outcome.ManageOn.Body.Contains("account-linked-notice", StringComparison.Ordinal));
         })
         .SoBeHappy()

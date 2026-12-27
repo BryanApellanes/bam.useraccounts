@@ -321,6 +321,7 @@ const linkMessages = {
     linkDenied: "Denied.",
     linkTakenBack: "Taken back.",
     linkApprovedDevice: "Approved: {0}",
+    linkCallsItself: "It calls itself {0}.",
     linkTooLate: "Too late.",
     linkExpiresIn: "Expires in {0}",
     linkJoining: "Joins @{0}."
@@ -363,8 +364,8 @@ const previewed = { linkId: "l-1", deviceName: "Chrome on Windows", platform: "C
 await click(lookUp, previewed);
 expect("a typed code is previewed through the module's own path",
     fetched.length === 1 && fetched[0].url === "/account/devices/link/preview" && fetched[0].body.code === "abcd-efgh" && fetched[0].header === "1", fetched);
-expect("the preview shows the device, when it asked and the warning",
-    preview.hidden === false && linkPart(managePage, "device").textContent === "Chrome on Windows" && linkPart(managePage, "asked").textContent === "Asked 3 min ago"
+expect("the preview shows the device's name as its own claim, when it asked and the warning",
+    preview.hidden === false && linkPart(managePage, "device").textContent === "It calls itself Chrome on Windows." && linkPart(managePage, "asked").textContent === "Asked 3 min ago"
     && linkPart(managePage, "warning").textContent === "Only approve a device you are holding.", { hidden: preview.hidden, device: linkPart(managePage, "device").textContent, asked: linkPart(managePage, "asked").textContent });
 
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);

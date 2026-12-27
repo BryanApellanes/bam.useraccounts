@@ -390,6 +390,12 @@ public sealed class AccountStrings
     /// <summary>Names the approved device beside its take-back; {0} is the device.</summary>
     public string LinkDeviceApprovedDevice { get; set; } = "Approved: {0}";
 
+    /// <summary>
+    /// How a device waiting for approval is named on the manage page, {0} being the name and platform it sent: what the
+    /// device says about itself, not something the site checked (bam.useraccounts#197).
+    /// </summary>
+    public string LinkDeviceCallsItself { get; set; } = "It calls itself {0}.";
+
     /// <summary>Takes back an approval before the device finishes.</summary>
     public string LinkDeviceTakeBack { get; set; } = "Take it back";
 
