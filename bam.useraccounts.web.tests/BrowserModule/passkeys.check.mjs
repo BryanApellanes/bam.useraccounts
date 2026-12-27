@@ -599,6 +599,8 @@ expect("a stale removal asks for a passkey, then removes",
     && fetched[2].url === "/account/passkey/assertion/complete" && fetched[2].body.ceremonyId === "r-1" && fetched[2].body.returnUrl === null
     && fetched[3].method === "DELETE" && fetched[3].url === "/account/passkeys/cred-9" && assigned[0] === "(reload)", { fetched, assigned });
 expect("and confirms the removal only once", confirmed === 1, confirmed);
+expect("the confirmation for a removal names the passkey being removed, so it isn't offered",
+    fetched[1].method === "POST" && fetched[1].body.removingCredentialId === "cred-9" && Object.keys(fetched[1].body).length === 1, fetched[1]);
 
 const addForm = new Element({ id: "account-add", parent: recentPage });
 addForm.values = [["name", "phone"]];
@@ -610,6 +612,12 @@ expect("a stale add asks for a passkey, then begins again and adds",
     && fetched[3].url === "/account/passkey/additional/begin"
     && fetched[4].url === "/account/passkey/additional/complete" && fetched[4].body.ceremonyId === "a-1" && fetched[4].body.name === "phone"
     && assigned[0] === "(reload)", { fetched, assigned });
+expect("the confirmation for an add names no passkey", Object.keys(fetched[1].body).length === 0, fetched[1]);
+
+// The account's only passkey: the confirmation is refused with the answer removal gives, and nothing is removed.
+await click(staleRemove, {}, [notRecent, { status: 409, body: { error: "LastPasskey", message: "That's your only passkey" } }]);
+expect("a stale removal of the only passkey shows the refusal without asking for a passkey or removing",
+    fetched.length === 2 && fetched[1].body.removingCredentialId === "cred-9" && fetched.filter(request => request.method === "DELETE").length === 1 && assigned.length === 0, { fetched, assigned });
 
 // The host's reason is shown before the prompt opens: here the confirmation is dismissed, so it is still showing.
 const recentStatus = new Element({ dataset: { accountStatus: "" }, parent: recentPage });

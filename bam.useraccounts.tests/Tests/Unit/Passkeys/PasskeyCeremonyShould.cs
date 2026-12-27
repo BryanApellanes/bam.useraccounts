@@ -1154,4 +1154,131 @@ public class PasskeyCeremonyShould : UnitTestMenuContainer
     private sealed record ClockOutcome(PasskeyRegistrationResult SignedUp, PasskeyRegistrationResult LateSignUp, PasskeySignInResult SignedIn, PasskeySignInResult LateSignIn, DateTime LastUsed, DateTime SignedInAt);
 
     private sealed record StalePendingClockOutcome(bool StampedFromClock, bool PendingJustInside, bool SettledJustPast);
+
+    [UnitTest]
+    public void LeaveThePasskeyBeingRemovedOutOfAReauthentication()
+    {
+        After.Setup(reg => reg.Set(new PasskeyFixture()))
+        .When<PasskeyFixture>("begins reauthentications to remove one of two passkeys, completes them with it and with the other, and names another person's passkey", (fixture, reg) =>
+        {
+            SyntheticAuthenticator first = new SyntheticAuthenticator();
+            SyntheticAuthenticator second = new SyntheticAuthenticator();
+            SyntheticAuthenticator bobs = new SyntheticAuthenticator();
+            fixture.Register(first);
+            fixture.RegisterAdditional(second);
+            fixture.Register(bobs, "other-person");
+
+            PasskeyReauthenticationStart removing = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, second.CredentialIdBase64Url);
+            PasskeySignInResult withRemoved = fixture.Ceremony.CompleteAssertion(Bump(second).Assert(Base64UrlEncoder.Default.Decode(removing.Options!.Challenge), removing.Options.CeremonyId));
+            PasskeyReauthenticationStart again = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, second.CredentialIdBase64Url);
+            PasskeySignInResult withOther = fixture.Ceremony.CompleteAssertion(Bump(first).Assert(Base64UrlEncoder.Default.Decode(again.Options!.Challenge), again.Options.CeremonyId));
+
+            PasskeyReauthenticationStart plain = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, null);
+            PasskeyReauthenticationStart blank = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, string.Empty);
+            PasskeyRequestOptions assertion = fixture.Ceremony.BeginAssertion(PasskeyFixture.Handle);
+            PasskeyReauthenticationStart someoneElses = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, bobs.CredentialIdBase64Url);
+            PasskeyReauthenticationStart unknown = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, "no-such-passkey");
+            PasskeySignInResult plainWithSecond = fixture.Ceremony.CompleteAssertion(Bump(second).Assert(Base64UrlEncoder.Default.Decode(plain.Options!.Challenge), plain.Options.CeremonyId));
+            PasskeySignInResult someoneElsesWithSecond = fixture.Ceremony.CompleteAssertion(Bump(second).Assert(Base64UrlEncoder.Default.Decode(someoneElses.Options!.Challenge), someoneElses.Options.CeremonyId));
+            return new ReauthenticationExclusionOutcome(first.CredentialIdBase64Url, second.CredentialIdBase64Url, Allowed(removing.Options), withRemoved, withOther,
+                Allowed(plain.Options), Allowed(blank.Options), Allowed(assertion), Allowed(someoneElses.Options), Allowed(unknown.Options), plainWithSecond, someoneElsesWithSecond);
+        })
+        .TheTest
+        .ShouldPass<ReauthenticationExclusionOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the passkey being removed is left out of the allowed credentials ({string.Join(", ", outcome.Removing)})",
+                outcome.Removing.Count == 1 && outcome.Removing[0] == outcome.FirstId);
+            because.ItsTrue($"completing with it is refused as an unknown credential ({outcome.WithRemoved.Failure})",
+                !outcome.WithRemoved.Success && outcome.WithRemoved.Failure == PasskeyVerificationFailure.UnknownCredential && outcome.WithRemoved.Message == PasskeyCeremony.VerificationFailedMessage);
+            because.ItsTrue($"the person's other passkey completes it ({outcome.WithOther.Message})", outcome.WithOther.Success && outcome.WithOther.CredentialId == outcome.FirstId);
+            because.ItsTrue($"without an id, both passkeys are listed, as for a handle-scoped sign-in ({string.Join(", ", outcome.Plain)})",
+                outcome.Plain.Count == 2 && outcome.Plain.SequenceEqual(outcome.Assertion) && outcome.Blank.SequenceEqual(outcome.Plain));
+            because.ItsTrue("another person's passkey id is ignored: the options are the same as without one", outcome.SomeoneElses.SequenceEqual(outcome.Plain));
+            because.ItsTrue("an unknown id is ignored the same way", outcome.Unknown.SequenceEqual(outcome.Plain));
+            because.ItsTrue($"without an id, either passkey completes it ({outcome.PlainWithSecond.Message})", outcome.PlainWithSecond.Success && outcome.PlainWithSecond.CredentialId == outcome.SecondId);
+            because.ItsTrue($"and with another person's id, nothing is refused ({outcome.SomeoneElsesWithSecond.Message})", outcome.SomeoneElsesWithSecond.Success);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAReauthenticationToRemoveTheOnlyPasskey()
+    {
+        After.Setup(reg => reg.Set(new PasskeyFixture()))
+        .When<PasskeyFixture>("begins a reauthentication to remove a person's only passkey, then one without an id", (fixture, reg) =>
+        {
+            SyntheticAuthenticator only = new SyntheticAuthenticator();
+            fixture.Register(only);
+            PasskeyReauthenticationStart refused = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, only.CredentialIdBase64Url);
+            PasskeyReauthenticationStart plain = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, null);
+            PasskeySignInResult signedIn = fixture.Ceremony.CompleteAssertion(Bump(only).Assert(Base64UrlEncoder.Default.Decode(plain.Options!.Challenge), plain.Options.CeremonyId));
+            return new OnlyPasskeyOutcome(refused, plain, signedIn);
+        })
+        .TheTest
+        .ShouldPass<OnlyPasskeyOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"nothing begins ({outcome.Refused.Refusal})", !outcome.Refused.Success && outcome.Refused.Options is null);
+            because.ItsTrue("and the refusal is the last passkey", outcome.Refused.Refusal == PasskeyReauthenticationRefusal.LastCredential);
+            because.ItsTrue("without an id the only passkey is asked for", outcome.Plain.Success && outcome.Plain.Refusal == PasskeyReauthenticationRefusal.None && outcome.Plain.Options!.AllowCredentials.Count == 1);
+            because.ItsTrue($"and completes it ({outcome.SignedIn.Message})", outcome.SignedIn.Success);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void FailClosedOnAnUnreadableExcludingBinding()
+    {
+        After.Setup(reg => reg.Set(new PasskeyFixture()))
+        .When<PasskeyFixture>("completes reauthentications whose excluding binding row was replaced", (fixture, reg) =>
+        {
+            SyntheticAuthenticator first = new SyntheticAuthenticator();
+            SyntheticAuthenticator second = new SyntheticAuthenticator();
+            fixture.Register(first);
+            fixture.RegisterAdditional(second);
+            byte[] handle = System.Text.Encoding.UTF8.GetBytes(PasskeyFixture.Handle);
+            List<byte[]> replacements = new List<byte[]>
+            {
+                new byte[] { 0x02 },
+                new byte[] { 0x02, 0x00, 0x00, 0x00 },
+                new byte[] { 0x02, 0x00, 0x00, 0x00, 0x00, 0x41 },
+                new byte[] { 0x02, 0x7F, 0xFF, 0xFF, 0xFF, 0x41 },
+                new byte[] { 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0x41 },
+                new byte[] { 0x02, 0x00, 0x00, 0x00, (byte)handle.Length }.Concat(handle).ToArray()
+            };
+            List<PasskeySignInResult> results = new List<PasskeySignInResult>();
+            foreach (byte[] replacement in replacements)
+            {
+                PasskeyRequestOptions request = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, second.CredentialIdBase64Url).Options!;
+                ConfirmationChallenge? binding = fixture.Challenges.Take("passkey-assertion-handle:" + request.CeremonyId);
+                fixture.Challenges.Save(new ConfirmationChallenge { PersonHandle = "passkey-assertion-handle:" + request.CeremonyId, ChallengeBytes = replacement, ExpiresUtc = binding!.ExpiresUtc });
+                results.Add(fixture.Ceremony.CompleteAssertion(Bump(first).Assert(Base64UrlEncoder.Default.Decode(request.Challenge), request.CeremonyId)));
+            }
+            PasskeyRequestOptions intactRequest = fixture.Ceremony.BeginReauthentication(PasskeyFixture.Handle, second.CredentialIdBase64Url).Options!;
+            PasskeySignInResult intact = fixture.Ceremony.CompleteAssertion(Bump(first).Assert(Base64UrlEncoder.Default.Decode(intactRequest.Challenge), intactRequest.CeremonyId));
+            return new ExcludingBindingOutcome(results, intact);
+        })
+        .TheTest
+        .ShouldPass<ExcludingBindingOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a truncated, zero-length, over-long, negative or id-less excluding binding never signs in ({string.Join(", ", outcome.Replaced.Select(result => result.Failure))})",
+                outcome.Replaced.All(result => !result.Success && result.Failure == PasskeyVerificationFailure.NoPendingChallenge));
+            because.ItsTrue($"an intact one signs in with the person's other passkey ({outcome.Intact.Message})", outcome.Intact.Success);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static List<string> Allowed(PasskeyRequestOptions? options)
+    {
+        return options is null ? new List<string>() : options.AllowCredentials.Select(credential => credential.Id).ToList();
+    }
+
+    private sealed record ReauthenticationExclusionOutcome(string FirstId, string SecondId, List<string> Removing, PasskeySignInResult WithRemoved, PasskeySignInResult WithOther,
+        List<string> Plain, List<string> Blank, List<string> Assertion, List<string> SomeoneElses, List<string> Unknown, PasskeySignInResult PlainWithSecond, PasskeySignInResult SomeoneElsesWithSecond);
+
+    private sealed record ExcludingBindingOutcome(List<PasskeySignInResult> Replaced, PasskeySignInResult Intact);
+
+    private sealed record OnlyPasskeyOutcome(PasskeyReauthenticationStart Refused, PasskeyReauthenticationStart Plain, PasskeySignInResult SignedIn);
 }

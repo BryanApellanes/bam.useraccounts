@@ -54,6 +54,11 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     // "discoverable" into "row lost".
     private const byte DiscoverableBinding = 0x00;
     private const byte HandleBinding = 0x01;
+    // A handle-scoped ceremony that also refuses one of the handle's passkeys, the one a reauthentication is for
+    // removing (bam.useraccounts#203): the marker, the handle's UTF-8 length as four big-endian bytes, the handle, then
+    // the refused credential id.  The length keeps the variable-length handle from running into the id.
+    private const byte HandleExcludingBinding = 0x02;
+    private const int BindingLengthBytes = 4;
 
     /// <summary>
     /// How long a credential row may stay pending (saved, not yet activated) before the next
@@ -144,6 +149,30 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     /// <inheritdoc />
     public PasskeyRequestOptions BeginAssertion(string? personHandle)
     {
+        return BeginAssertion(personHandle, excluded: null);
+    }
+
+    /// <inheritdoc />
+    public PasskeyReauthenticationStart BeginReauthentication(string personHandle, string? removingCredentialId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(personHandle);
+        List<PasskeyCredentialData> active = ActiveByHandle(personHandle);
+        // Only one of the person's own active passkeys is left out; any other id changes nothing, so the options
+        // never say whether it names someone else's passkey, a pending one or none at all.
+        PasskeyCredentialData? removing = string.IsNullOrEmpty(removingCredentialId)
+            ? null
+            : active.FirstOrDefault(credential => string.Equals(credential.CredentialId, removingCredentialId, StringComparison.Ordinal));
+        if (removing is not null && active.Count <= 1)
+        {
+            // The same rule PasskeyInventory.Remove applies: the person's only active passkey can't be removed.
+            Log.Info("Reauthentication for {0} to remove passkey {1} refused: it is their only passkey", WebAuthnText.Printable(personHandle), removing.CredentialId);
+            return new PasskeyReauthenticationStart { Refusal = PasskeyReauthenticationRefusal.LastCredential };
+        }
+        return new PasskeyReauthenticationStart { Options = BeginAssertion(personHandle, removing?.CredentialId) };
+    }
+
+    private PasskeyRequestOptions BeginAssertion(string? personHandle, string? excluded)
+    {
         byte[] challenge = RandomBytes(32);
         string ceremonyId = PasskeyCeremonyId.New();
         DateTime expiresUtc = Now.Add(_options.ChallengeLifetime);
@@ -152,13 +181,16 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         // handle's UTF-8 bytes for a handle-scoped ceremony.  Completion refuses a credential
         // that belongs to anyone else, and fails closed when the row is gone or unreadable, so a
         // binding can never be lost without the ceremony being lost with it.
+        // A ceremony begun to remove one of the handle's passkeys carries that id too, and completion refuses it.
         bool scoped = !string.IsNullOrWhiteSpace(personHandle);
         byte[] binding = scoped
-            ? new byte[] { HandleBinding }.Concat(Encoding.UTF8.GetBytes(personHandle!)).ToArray()
+            ? Binding(personHandle!, excluded)
             : new byte[] { DiscoverableBinding };
         _challenges.Save(new ConfirmationChallenge { PersonHandle = AssertionHandlePrefix + ceremonyId, ChallengeBytes = binding, ExpiresUtc = expiresUtc });
         List<PasskeyCredentialDescriptor> allow = scoped
-            ? ActiveByHandle(personHandle!).Select(Describe).ToList()
+            ? ActiveByHandle(personHandle!)
+                .Where(credential => excluded is null || !string.Equals(credential.CredentialId, excluded, StringComparison.Ordinal))
+                .Select(Describe).ToList()
             : new List<PasskeyCredentialDescriptor>();
         return BuildRequestOptions(challenge, allow, ceremonyId);
     }
@@ -178,7 +210,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         {
             return SignInFailed(response.Id, PasskeyVerificationFailure.NoPendingChallenge, "no assertion is pending for the ceremony id.");
         }
-        if (scopedHandle is null || !TryReadBinding(scopedHandle.ChallengeBytes, out string? boundHandle))
+        if (scopedHandle is null || !TryReadBinding(scopedHandle.ChallengeBytes, out string? boundHandle, out string? excludedCredentialId))
         {
             return SignInFailed(response.Id, PasskeyVerificationFailure.NoPendingChallenge, "the ceremony's handle binding is missing.");
         }
@@ -195,6 +227,12 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         if (boundHandle is not null && !string.Equals(boundHandle, credential.PersonHandle, StringComparison.Ordinal))
         {
             return SignInFailed(response.Id, PasskeyVerificationFailure.UnknownCredential, "the credential does not belong to the handle the ceremony was begun for.");
+        }
+        if (excludedCredentialId is not null && string.Equals(excludedCredentialId, credential.CredentialId, StringComparison.Ordinal))
+        {
+            // Confirming a removal with the passkey being removed would renew the session on it, and the removal would
+            // then end that session (bam.useraccounts#203).
+            return SignInFailed(response.Id, PasskeyVerificationFailure.UnknownCredential, "the credential is the one the ceremony was begun to remove.");
         }
         return Assert(response, challenge.ChallengeBytes, credential);
     }
@@ -552,9 +590,10 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         return PasskeyKeySet.Contains(_registrar.Resolve(row.PersonHandle), row);
     }
 
-    private static bool TryReadBinding(byte[]? binding, out string? boundHandle)
+    private static bool TryReadBinding(byte[]? binding, out string? boundHandle, out string? excludedCredentialId)
     {
         boundHandle = null;
+        excludedCredentialId = null;
         if (binding is null || binding.Length == 0)
         {
             return false;
@@ -563,12 +602,53 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         {
             return binding.Length == 1;
         }
+        if (binding[0] == HandleExcludingBinding)
+        {
+            return TryReadExcludingBinding(binding, out boundHandle, out excludedCredentialId);
+        }
         if (binding[0] != HandleBinding || binding.Length == 1)
         {
             return false;
         }
         boundHandle = Encoding.UTF8.GetString(binding, 1, binding.Length - 1);
         return true;
+    }
+
+    // A row that doesn't hold a handle and a credential id, both non-empty, is unreadable, and completion fails closed.
+    private static bool TryReadExcludingBinding(byte[] binding, out string? boundHandle, out string? excludedCredentialId)
+    {
+        boundHandle = null;
+        excludedCredentialId = null;
+        int start = 1 + BindingLengthBytes;
+        if (binding.Length <= start)
+        {
+            return false;
+        }
+        int handleLength = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(binding.AsSpan(1, BindingLengthBytes));
+        if (handleLength <= 0 || handleLength >= binding.Length - start)
+        {
+            return false;
+        }
+        boundHandle = Encoding.UTF8.GetString(binding, start, handleLength);
+        excludedCredentialId = Encoding.UTF8.GetString(binding, start + handleLength, binding.Length - start - handleLength);
+        return true;
+    }
+
+    // The handle binding row for a handle-scoped assertion, refusing the excluded credential when there is one.
+    private static byte[] Binding(string personHandle, string? excluded)
+    {
+        byte[] handle = Encoding.UTF8.GetBytes(personHandle);
+        if (string.IsNullOrEmpty(excluded))
+        {
+            return new byte[] { HandleBinding }.Concat(handle).ToArray();
+        }
+        byte[] credential = Encoding.UTF8.GetBytes(excluded);
+        byte[] binding = new byte[1 + BindingLengthBytes + handle.Length + credential.Length];
+        binding[0] = HandleExcludingBinding;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(binding.AsSpan(1, BindingLengthBytes), handle.Length);
+        handle.CopyTo(binding, 1 + BindingLengthBytes);
+        credential.CopyTo(binding, 1 + BindingLengthBytes + handle.Length);
+        return binding;
     }
 
     private PasskeyCredentialData BuildCredential(string personHandle, ParsedPasskeyCredential credential, string pem, string userHandle, bool isRegisteredKeySet)

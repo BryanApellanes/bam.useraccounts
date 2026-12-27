@@ -205,17 +205,21 @@ export async function signIn(handle, returnUrl) {
 /**
  * Asks the signed-in person for one of their own passkeys again, which renews the session's sign-in time
  * (bam.useraccounts#192). Resolves to { handle, displayName, nextUrl, pendingRecovery }, as signIn does.
+ * When the confirmation is for removing a passkey, pass its credential id: that passkey isn't offered, so the
+ * session isn't renewed on the passkey the removal then takes away (bam.useraccounts#203). Refused with code
+ * LastPasskey when it is the account's only passkey.
  */
-export async function confirmSignIn() {
+export async function confirmSignIn(removingCredentialId) {
     requireSupport();
-    const begun = await call("POST", "/passkey/reauthentication/begin", {});
+    const begun = await call("POST", "/passkey/reauthentication/begin", removingCredentialId ? { removingCredentialId } : {});
     const credential = await prompt(() => navigator.credentials.get({ publicKey: requestOptions(begun.options) }));
     return call("POST", "/passkey/assertion/complete", { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential), returnUrl: null });
 }
 
 // Runs a request that needs a recent sign-in. Refused with RecentSignInRequired, it asks for a passkey once and
-// runs the request again, so the person carries on where they were.
-async function recently(run) {
+// runs the request again, so the person carries on where they were. A removal names the passkey it removes, which
+// the confirmation leaves out.
+async function recently(run, removingCredentialId) {
     try {
         return await run();
     } catch (error) {
@@ -227,7 +231,7 @@ async function recently(run) {
             status(activeShell, error.message, false);
         }
     }
-    await confirmSignIn();
+    await confirmSignIn(removingCredentialId);
     return run();
 }
 
@@ -258,7 +262,7 @@ export function rename(credentialId, name) {
  * leave the key set where it is.
  */
 export function remove(credentialId, keepKeySet) {
-    return recently(() => call("DELETE", "/passkeys/" + encodeURIComponent(credentialId) + (keepKeySet ? "?keySet=keep" : "")));
+    return recently(() => call("DELETE", "/passkeys/" + encodeURIComponent(credentialId) + (keepKeySet ? "?keySet=keep" : "")), credentialId);
 }
 
 /**
