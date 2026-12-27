@@ -22,6 +22,8 @@ public sealed class LinkFixture
         Links = new InMemoryDeviceLinkRepository();
         Inventory = Substitute.For<IPasskeyInventory>();
         Inventory.Rename(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string?>()).Returns(true);
+        // The person's passkeys as the real inventory lists them: approval checks the approving passkey is still one of them.
+        Inventory.List(Arg.Any<string>()).Returns(call => Passkeys.Credentials.FindByHandle(call.Arg<string>()).Where(credential => !credential.Pending).ToList());
         Notice = new RecordingNotice();
         Options = new DeviceLinkOptions { Enabled = true };
         Linking = new DeviceLinking(Links, Passkeys.Ceremony, Inventory, Notice, new DeviceLinkCode(), Options, Clock);

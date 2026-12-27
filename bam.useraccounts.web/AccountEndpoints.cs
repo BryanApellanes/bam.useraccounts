@@ -299,6 +299,10 @@ public static class AccountEndpoints
 
     private static IResult BeginAdditional(HttpContext context, IPasskeyCeremony ceremony)
     {
+        if (SessionPasskeyGone(context))
+        {
+            return SessionEnded(context);
+        }
         string handle = AccountPrincipal.Handle(context.User)!;
         PasskeyCreationOptions options = ceremony.BeginAdditionalRegistration(handle, AccountPrincipal.DisplayName(context.User) ?? handle);
         return Json(new CreationOptionsResponse { Options = options, CeremonyId = options.CeremonyId ?? string.Empty });
@@ -306,13 +310,22 @@ public static class AccountEndpoints
 
     private static async Task<IResult> CompleteAdditionalAsync(HttpContext context, IPasskeyCeremony ceremony, IPasskeyInventory inventory, AccountSiteOptions site)
     {
+        if (SessionPasskeyGone(context))
+        {
+            return SessionEnded(context);
+        }
         AdditionalCompleteRequest? body = await ReadAsync<AdditionalCompleteRequest>(context.Request);
         if (body is null || body.Credential is null)
         {
             return BadRequest(site);
         }
         string handle = AccountPrincipal.Handle(context.User)!;
-        PasskeyRegistrationResult result = ceremony.CompleteAdditionalRegistration(handle, WithCeremony(body.Credential, body.CeremonyId));
+        // Checked again as the passkey is saved, in the same step, so a removal since the check above can't slip through.
+        PasskeyRegistrationResult result = ceremony.CompleteAdditionalRegistration(handle, WithCeremony(body.Credential, body.CeremonyId), AccountPrincipal.CredentialId(context.User)!);
+        if (result.Failure == PasskeyVerificationFailure.SessionCredentialNotHeld)
+        {
+            return SessionEnded(context);
+        }
         if (!result.Success || string.IsNullOrEmpty(result.CredentialId))
         {
             return Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.PasskeyNotAdded, site.Strings.ActionFailedMessage);
@@ -588,6 +601,28 @@ public static class AccountEndpoints
             SignUpRefusal.EmailRequired => Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.EmailRequired, strings.EmailRequiredMessage),
             _ => Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.SignUpFailed, strings.SignUpFailedMessage)
         };
+    }
+
+    // Whether the session's own passkey is gone (bam.useraccounts#201), checked as authorize and consent check it
+    // (AccountSession.StillHeld), rather than waiting for the cookie's next revalidation.
+    private static bool SessionPasskeyGone(HttpContext context)
+    {
+        string? handle = AccountPrincipal.Handle(context.User);
+        string? credentialId = AccountPrincipal.CredentialId(context.User);
+        AccountSession session = context.RequestServices.GetRequiredService<AccountSession>();
+        if (handle is not null && credentialId is not null && session.StillHeld(handle, credentialId))
+        {
+            return false;
+        }
+        Log.Info("Account request by {0} refused: the session's passkey is no longer registered", WebAuthnText.Printable(handle ?? string.Empty));
+        return true;
+    }
+
+    // How a session that has ended is answered, as consent answers it: 401 NotSignedIn.
+    private static IResult SessionEnded(HttpContext context)
+    {
+        AccountSiteOptions site = context.RequestServices.GetRequiredService<AccountSiteOptions>();
+        return Refusal(StatusCodes.Status401Unauthorized, AccountErrorCodes.NotSignedIn, site.Strings.ActionFailedMessage);
     }
 
     internal static IResult BadRequest(AccountSiteOptions site)

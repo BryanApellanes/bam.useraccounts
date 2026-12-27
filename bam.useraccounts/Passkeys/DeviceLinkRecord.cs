@@ -14,7 +14,7 @@ public enum DeviceLinkState
     /// <summary>The new device made its passkey (or tried to): the link is used up.</summary>
     Consumed,
 
-    /// <summary>A signed-in person said no.</summary>
+    /// <summary>A signed-in person said no, or a passkey left the approver's account before the device finished (bam.useraccounts#196).</summary>
     Denied,
 
     /// <summary>Not approved within its lifetime, or not finished within the claim window.</summary>

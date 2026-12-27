@@ -562,10 +562,10 @@ public sealed class DeviceLinkPreviewResponse
     /// <summary>The link's id.</summary>
     public string LinkId { get; set; } = string.Empty;
 
-    /// <summary>The name the device gave itself.</summary>
+    /// <summary>The name the device gave itself; empty when it gave none.</summary>
     public string DeviceName { get; set; } = string.Empty;
 
-    /// <summary>The coarse platform it named.</summary>
+    /// <summary>The coarse platform it named; empty when it named none.</summary>
     public string Platform { get; set; } = string.Empty;
 
     /// <summary>When it asked.</summary>

@@ -36,6 +36,7 @@ public sealed class KeySetHandover : IKeySetHandover
     private readonly PasskeyOptions _options;
     private readonly IKeySetRecovery? _recovery;
     private readonly TimeProvider _clock;
+    private readonly DeviceLinkRevocation? _links;
 
     /// <summary>Initializes the handover over its collaborators, on a host without lost-device recovery.</summary>
     /// <param name="credentials">Passkey custody.</param>
@@ -69,7 +70,22 @@ public sealed class KeySetHandover : IKeySetHandover
     /// <param name="recovery">Lost-device recovery, or null; while a recovery waits, a handover is refused with <see cref="KeySetHandoverRefusal.RecoveryPending"/>.</param>
     /// <param name="clock">The host's clock: it sets and checks the handover's lifetime (bam.useraccounts#136).</param>
     public KeySetHandover(IPasskeyCredentialRepository credentials, IPublicKeySetRegistrar registrar, KeySetRotationProofs? proofs, IConfirmationChallengeRepository challenges, PasskeyOptions options, IKeySetRecovery? recovery, TimeProvider clock)
+        : this(credentials, registrar, proofs, challenges, options, recovery, clock, null)
     {
+    }
+
+    /// <summary>Initializes the handover, as above, ending device links when it removes a passkey.</summary>
+    /// <param name="credentials">Passkey custody.</param>
+    /// <param name="registrar">The registrar the key set is rotated through.</param>
+    /// <param name="proofs">The trusted rotation proofs, or null when the host trusts none.</param>
+    /// <param name="challenges">Where handover challenges are kept.</param>
+    /// <param name="options">The passkey options.</param>
+    /// <param name="recovery">Key-set recovery, or null.</param>
+    /// <param name="clock">The clock.</param>
+    /// <param name="links">Ends the person's approved, unfinished device links when the handover removes a passkey (bam.useraccounts#196); null when the host doesn't link devices.</param>
+    public KeySetHandover(IPasskeyCredentialRepository credentials, IPublicKeySetRegistrar registrar, KeySetRotationProofs? proofs, IConfirmationChallengeRepository challenges, PasskeyOptions options, IKeySetRecovery? recovery, TimeProvider clock, DeviceLinkRevocation? links)
+    {
+        _links = links;
         ArgumentNullException.ThrowIfNull(clock);
         _clock = clock;
         ArgumentNullException.ThrowIfNull(credentials);
@@ -216,6 +232,7 @@ public sealed class KeySetHandover : IKeySetHandover
             // passkey signing in but no longer the key set, and its removal is then plain.
             _credentials.SetRegisteredKeySet(personHandle, heir.CredentialId, true);
             _credentials.Remove(personHandle, removes.CredentialId);
+            _links?.PasskeyRemoved(personHandle, removes.CredentialId);
             Log.Info("Key-set handover for {0} done: the key set moved from passkey {1} to {2}, and {1} was removed", WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removes.CredentialId), WebAuthnText.Printable(heir.CredentialId));
             return new KeySetHandoverResult
             {
