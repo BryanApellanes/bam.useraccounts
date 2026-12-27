@@ -202,12 +202,39 @@ export async function signIn(handle, returnUrl) {
     return call("POST", "/passkey/assertion/complete", { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential), returnUrl: returnUrl || null });
 }
 
-/** Adds a passkey to the signed-in account. Resolves to { credentialId }. */
-export async function addPasskey(name) {
+/**
+ * Asks the signed-in person for one of their own passkeys again, which renews the session's sign-in time
+ * (bam.useraccounts#192). Resolves to { handle, displayName, nextUrl, pendingRecovery }, as signIn does.
+ */
+export async function confirmSignIn() {
     requireSupport();
-    const begun = await call("POST", "/passkey/additional/begin", {});
-    const credential = await prompt(() => navigator.credentials.create({ publicKey: creationOptions(begun.options) }));
-    return call("POST", "/passkey/additional/complete", { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential), name: name || null });
+    const begun = await call("POST", "/passkey/reauthentication/begin", {});
+    const credential = await prompt(() => navigator.credentials.get({ publicKey: requestOptions(begun.options) }));
+    return call("POST", "/passkey/assertion/complete", { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential), returnUrl: null });
+}
+
+// Runs a request that needs a recent sign-in. Refused with RecentSignInRequired, it asks for a passkey once and
+// runs the request again, so the person carries on where they were.
+async function recently(run) {
+    try {
+        return await run();
+    } catch (error) {
+        if (!(error instanceof AccountError) || error.code !== "RecentSignInRequired") {
+            throw error;
+        }
+    }
+    await confirmSignIn();
+    return run();
+}
+
+/** Adds a passkey to the signed-in account, asking for a passkey first when the sign-in isn't recent. Resolves to { credentialId }. */
+export function addPasskey(name) {
+    return recently(async () => {
+        requireSupport();
+        const begun = await call("POST", "/passkey/additional/begin", {});
+        const credential = await prompt(() => navigator.credentials.create({ publicKey: creationOptions(begun.options) }));
+        return call("POST", "/passkey/additional/complete", { ceremonyId: begun.ceremonyId, credential: credentialToJson(credential), name: name || null });
+    });
 }
 
 /** The values that pin one of the signed-in person's passkeys on another site (bam.useraccounts#54). */
@@ -221,12 +248,13 @@ export function rename(credentialId, name) {
 }
 
 /**
- * Removes one of the signed-in person's passkeys. Resolves to { signedOut, nextUrl }. A passkey
- * that holds the account's key set is refused with code KeySetHandoverRequired: hand it over with
- * handOver, or pass keepKeySet to remove it and leave the key set where it is.
+ * Removes one of the signed-in person's passkeys, asking for a passkey first when the sign-in isn't
+ * recent. Resolves to { signedOut, nextUrl }. A passkey that holds the account's key set is refused
+ * with code KeySetHandoverRequired: hand it over with handOver, or pass keepKeySet to remove it and
+ * leave the key set where it is.
  */
 export function remove(credentialId, keepKeySet) {
-    return call("DELETE", "/passkeys/" + encodeURIComponent(credentialId) + (keepKeySet ? "?keySet=keep" : ""));
+    return recently(() => call("DELETE", "/passkeys/" + encodeURIComponent(credentialId) + (keepKeySet ? "?keySet=keep" : "")));
 }
 
 /**

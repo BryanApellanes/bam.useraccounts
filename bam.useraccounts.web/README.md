@@ -99,6 +99,12 @@ A verified sign-up or sign-in issues a cookie under the `Bam.Account` scheme: `H
 
 The session's passkey is checked against the credential store every `Cookie.RevalidateEvery` (5 minutes). With `SlidingExpiration` off the cookie is never reissued, so the check runs on every request instead. Removing a passkey ends the sessions opened with it at their next check.
 
+### Recent sign-in
+
+Beginning to add a passkey and removing one need a recent passkey sign-in: the session's `auth_time` must be no older than `AccountSiteOptions.RecentSignInLimit` (5 minutes by default) on the host's clock. An older session gets 403 `RecentSignInRequired`. The page then asks for a passkey (`POST /passkey/reauthentication/begin`, then `POST /passkey/assertion/complete`), which re-issues the session with a new `auth_time`, and sends the request again; the browser module does this by itself. Only a passkey ceremony sets `auth_time`: the revalidation above keeps it as it was, so it never counts. A first passkey, at sign-up, isn't affected.
+
+A host can ask the same of its own endpoints with `.RequireRecentSignIn()` after `.RequireAuthorization(AccountWebRegistration.Policy)`, or call `RecentSignIn.IsRecent(user)` itself.
+
 `AddPasskeyAccounts` makes `Bam.Account` the default authentication scheme only when the host hasn't set one.
 
 On sign-in the display name claim is the handle. Sign-up carries the name the person typed.
@@ -113,12 +119,13 @@ All under `/account`, JSON in and out, camelCase. The types are in `AccountWire.
 | `POST /passkey/registration/complete` | the same fields plus `ceremonyId`, `credential` (the `RegistrationResponseJSON`) and optional `returnUrl`. Without the begin's `ceremonyId` nothing completes | `{ handle, displayName, nextUrl, profileCreated }` (`nextUrl`: a post-sign-up step's page, else a local `returnUrl`, else `DefaultReturnUrl`) and the cookie |
 | `POST /passkey/assertion/begin` | `{ handle? }` | `{ options, ceremonyId }` for `navigator.credentials.get` |
 | `POST /passkey/assertion/complete` | `{ ceremonyId, credential, returnUrl? }` | `{ handle, displayName, nextUrl, pendingRecovery }` and the cookie. While a key-set recovery waits, `pendingRecovery` is set and `nextUrl` is the manage page |
-| `POST /passkey/additional/begin` | `{}` | `{ options, ceremonyId }`. Session required |
+| `POST /passkey/reauthentication/begin` | `{}` | `{ options, ceremonyId }` for `navigator.credentials.get`, listing only the session's own passkeys; complete it with `assertion/complete`. Session required |
+| `POST /passkey/additional/begin` | `{}` | `{ options, ceremonyId }`. 403 `RecentSignInRequired` when the session's sign-in is older than `RecentSignInLimit`. Session required |
 | `POST /passkey/additional/complete` | `{ ceremonyId, credential, name? }` | `{ credentialId }`. Session required |
 | `GET /passkeys` | | `{ passkeys: [{ id, name, createdUtc, lastUsedUtc, current, registeredKeySet, backedUp }] }`. `backedUp` is the authenticator's backup-state flag from the passkey's most recent verified ceremony, so it is as current as `lastUsedUtc`. Session required |
 | `GET /passkeys/{id}/pin` | | `{ name, credentialId, userHandle, publicKeyPem, algorithm, rpId }`: what another site needs to accept exactly this passkey. It binds into a `PinnedPasskeyCredential` as is; `name` defaults to the person's handle and the pinning site may change it. Only the session's own passkeys, else 404 `NotFound`; `Cache-Control: no-store`. Session required. Like every GET here, not origin-guarded: the SameSite session cookie and the absence of CORS keep it same-site |
 | `POST /passkeys/{id}/name` | `{ name }` | 204. Session required |
-| `DELETE /passkeys/{id}` | | `{ signedOut, nextUrl }`. 409 `KeySetHandoverRequired` when the passkey holds the key set and it can move; `?keySet=keep` removes it anyway and leaves the key registered. Session required |
+| `DELETE /passkeys/{id}` | | `{ signedOut, nextUrl }`. 409 `KeySetHandoverRequired` when the passkey holds the key set and it can move; `?keySet=keep` removes it anyway and leaves the key registered. 403 `RecentSignInRequired` when the session's sign-in is older than `RecentSignInLimit`. Session required |
 | `POST /passkeys/{id}/handover/begin` | `{ heir? }` | `{ handoverId, options }` for `navigator.credentials.get` with the passkey being removed. 404 `NotFound`, 409 `LastCredential`, 400 `InvalidHeir`, 400 `NotKeySet`, 409 `RotationUnavailable`. Session required |
 | `POST /passkeys/{id}/handover/complete` | `{ handoverId, credential }` | `{ signedOut, nextUrl }`: the key set has moved and the passkey is removed. 400 `HandoverExpired`, 400 `ProofRefused`, 409 `KeySetChanged`, 409 `HeirGone`. Session required |
 | `POST /keyset/recovery/begin` | `{ removes?, heir? }` | `{ recoveryId, options }` for `navigator.credentials.get` with the heir (default: the session's passkey), user verification required. 409 `HeirTooNew` with `eligibleUtc`, 400 `RemovesRequired`, 400 `NotKeySet`, 400 `InvalidHeir`, 404 `NotFound`, 409 `NoKeySet`, 409 `RecoveryPending`, 409 `RotationUnavailable`. Session required |

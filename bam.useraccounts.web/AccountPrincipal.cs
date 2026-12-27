@@ -86,6 +86,19 @@ public static class AccountPrincipal
         return Read(principal, AccountClaims.CredentialId);
     }
 
+    /// <summary>
+    /// When an account session's person last signed in with a passkey (its <c>auth_time</c>), or null when the principal is
+    /// not an account session or carries no readable time.  Revalidating or renewing the session leaves it unchanged.
+    /// </summary>
+    /// <param name="principal">The request's user.</param>
+    public static DateTimeOffset? AuthenticationTime(ClaimsPrincipal? principal)
+    {
+        string? value = Read(principal, AccountClaims.AuthenticationTime);
+        return value is not null && value.Length <= 12 && long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long seconds)
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+            : null;
+    }
+
     /// <summary>The display name of an account session's principal, falling back to its handle.</summary>
     /// <param name="principal">The request's user.</param>
     public static string? DisplayName(ClaimsPrincipal? principal)

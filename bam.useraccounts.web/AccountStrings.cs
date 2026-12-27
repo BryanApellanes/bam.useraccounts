@@ -206,6 +206,9 @@ public sealed class AccountStrings
     /// <summary>Shown when the person tries to remove their only passkey.</summary>
     public string LastPasskeyMessage { get; set; } = "This is your only passkey. Add another before removing it.";
 
+    /// <summary>Shown when adding or removing a passkey needs a recent passkey sign-in first (bam.useraccounts#192).</summary>
+    public string RecentSignInRequiredMessage { get; set; } = "Confirm it's you with a passkey to continue.";
+
     /// <summary>Asked when the passkey being removed holds the account's key (bam.useraccounts#20).</summary>
     public string KeySetHandoverPrompt { get; set; } = "This passkey holds your account's key. Confirm with it once to move the key to another of your passkeys, then it's removed.";
 

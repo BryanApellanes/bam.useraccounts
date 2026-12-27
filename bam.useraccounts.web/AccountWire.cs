@@ -175,6 +175,12 @@ public static class AccountErrorCodes
     /// <summary>The passkey is the person's only one and cannot be removed.</summary>
     public const string LastPasskey = "LastPasskey";
 
+    /// <summary>
+    /// The session's last passkey sign-in is older than <see cref="AccountSiteOptions.RecentSignInLimit"/>: ask for a passkey
+    /// (<c>passkey/reauthentication/begin</c>, then <c>passkey/assertion/complete</c>) and send the request again.
+    /// </summary>
+    public const string RecentSignInRequired = "RecentSignInRequired";
+
     /// <summary>Too many requests from this address.</summary>
     public const string RateLimited = "RateLimited";
 

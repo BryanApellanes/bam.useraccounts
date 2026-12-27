@@ -46,7 +46,12 @@ public static class AccountEndpoints
         group.MapPost("/passkey/registration/complete", CompleteRegistrationAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         group.MapPost("/passkey/assertion/begin", BeginAssertionAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         group.MapPost("/passkey/assertion/complete", CompleteAssertionAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
-        group.MapPost("/passkey/additional/begin", BeginAdditional).RequireAuthorization(AccountWebRegistration.Policy);
+        // Asking for a passkey again, for the signed-in person only: their passkeys are listed, so no other account's can
+        // answer, and passkey/assertion/complete re-issues the session with a new auth_time (bam.useraccounts#192).
+        group.MapPost("/passkey/reauthentication/begin", BeginReauthentication).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        // Beginning to add a passkey, and removing one, need a recent passkey sign-in (bam.useraccounts#192).  A first
+        // passkey, at sign-up, goes through registration/begin and isn't affected.
+        group.MapPost("/passkey/additional/begin", BeginAdditional).RequireAuthorization(AccountWebRegistration.Policy).RequireRecentSignIn();
         group.MapPost("/passkey/additional/complete", CompleteAdditionalAsync).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapPost("/signout", SignOutAsync);
         if (site.SignUp.AllowHandleAvailabilityCheck)
@@ -56,7 +61,7 @@ public static class AccountEndpoints
         group.MapGet("/passkeys", ListPasskeys).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapGet("/passkeys/{credentialId}/pin", PinSettings).RequireAuthorization(AccountWebRegistration.Policy);
         group.MapPost("/passkeys/{credentialId}/name", RenameAsync).RequireAuthorization(AccountWebRegistration.Policy);
-        group.MapDelete("/passkeys/{credentialId}", RemoveAsync).RequireAuthorization(AccountWebRegistration.Policy);
+        group.MapDelete("/passkeys/{credentialId}", RemoveAsync).RequireAuthorization(AccountWebRegistration.Policy).RequireRecentSignIn();
         // Signed in, but each begin stores a challenge row and each complete runs a ceremony, so
         // they share the ceremony endpoints' per-client budget rather than going unlimited.
         group.MapPost("/passkeys/{credentialId}/handover/begin", BeginHandoverAsync).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
@@ -263,6 +268,14 @@ public static class AccountEndpoints
     private static PasskeyRegistrationResponse WithCeremony(PasskeyRegistrationResponse credential, string? ceremonyId)
     {
         return credential with { CeremonyId = string.IsNullOrEmpty(ceremonyId) ? credential.CeremonyId : ceremonyId };
+    }
+
+    // Assertion options scoped to the session's own handle; the ceremony refuses a completion with anyone else's passkey.
+    private static IResult BeginReauthentication(HttpContext context, IPasskeyCeremony ceremony)
+    {
+        string handle = AccountPrincipal.Handle(context.User)!;
+        PasskeyRequestOptions options = ceremony.BeginAssertion(handle);
+        return Json(new RequestOptionsResponse { Options = options, CeremonyId = options.CeremonyId ?? string.Empty });
     }
 
     private static IResult BeginAdditional(HttpContext context, IPasskeyCeremony ceremony)

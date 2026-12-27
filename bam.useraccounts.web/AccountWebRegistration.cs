@@ -91,6 +91,8 @@ public static class AccountWebRegistration
         // that an earlier AddAuthentication registers; a clock the host added itself is kept and checked at startup.
         AccountClock.Register(services, registry);
         services.AddScoped<AccountSession>();
+        // Adding or removing a passkey needs a recent passkey sign-in, on the same clock (bam.useraccounts#192).
+        services.AddSingleton<RecentSignIn>();
 
         services.AddAuthentication(options => options.DefaultScheme ??= AccountCookieOptions.Scheme)
             .AddCookie(AccountCookieOptions.Scheme, options => ConfigureCookie(options, site));

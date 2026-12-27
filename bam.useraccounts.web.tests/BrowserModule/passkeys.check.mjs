@@ -564,6 +564,39 @@ at("/account/consent");
 await click(new Element({ dataset: { accountAction: "logoutconfirm", accountQuery: logoutQuery }, parent: shell() }), { nextUrl: "/account/signedout" });
 expect("a logout answer is sent only from the logout page", fetched.length === 0, fetched);
 
+// Adding or removing a passkey with a sign-in older than the host's limit (bam.useraccounts#192): the server
+// refuses, the module asks for one of the person's passkeys, then sends the same request again.
+const notRecent = { status: 403, body: { error: "RecentSignInRequired", message: "Confirm it's you" } };
+const reauthBegun = { status: 200, body: { options: {}, ceremonyId: "r-1" } };
+const reSignedIn = { status: 200, body: { handle: "jane-doe", nextUrl: "/account" } };
+at("/account");
+const recentPage = shell();
+const staleRemove = new Element({ dataset: { accountAction: "remove", accountCredential: "cred-9" }, parent: recentPage });
+await click(staleRemove, {}, [notRecent, reauthBegun, reSignedIn, { status: 200, body: { signedOut: false } }]);
+expect("a stale removal asks for a passkey, then removes",
+    fetched.length === 4 && fetched[0].method === "DELETE" && fetched[0].url === "/account/passkeys/cred-9"
+    && fetched[1].url === "/account/passkey/reauthentication/begin"
+    && fetched[2].url === "/account/passkey/assertion/complete" && fetched[2].body.ceremonyId === "r-1" && fetched[2].body.returnUrl === null
+    && fetched[3].method === "DELETE" && fetched[3].url === "/account/passkeys/cred-9" && assigned[0] === "(reload)", { fetched, assigned });
+expect("and confirms the removal only once", confirmed === 1, confirmed);
+
+const addForm = new Element({ id: "account-add", parent: recentPage });
+addForm.values = [["name", "phone"]];
+const staleAdd = new Element({ dataset: { accountAction: "add", accountForm: "account-add" }, parent: recentPage });
+await click(staleAdd, {}, [notRecent, reauthBegun, reSignedIn, { status: 200, body: { options: {}, ceremonyId: "a-1" } }, { status: 200, body: { credentialId: "new-cred" } }]);
+expect("a stale add asks for a passkey, then begins again and adds",
+    fetched.length === 5 && fetched[0].url === "/account/passkey/additional/begin"
+    && fetched[1].url === "/account/passkey/reauthentication/begin" && fetched[2].url === "/account/passkey/assertion/complete"
+    && fetched[3].url === "/account/passkey/additional/begin"
+    && fetched[4].url === "/account/passkey/additional/complete" && fetched[4].body.ceremonyId === "a-1" && fetched[4].body.name === "phone"
+    && assigned[0] === "(reload)", { fetched, assigned });
+
+await click(staleRemove, {}, [notRecent, reauthBegun, { status: 400, body: { error: "SignInFailed", message: "no" } }]);
+expect("a failed confirmation removes nothing", fetched.length === 3 && fetched.filter(request => request.method === "DELETE").length === 1 && assigned.length === 0, { fetched, assigned });
+
+await click(staleRemove, {}, [notRecent, reauthBegun, reSignedIn, notRecent]);
+expect("a second refusal is shown rather than asked again", fetched.length === 4 && assigned.length === 0, { fetched, assigned });
+
 for (const [agent, label] of [
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Chrome on Windows"],
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0", "Edge on Windows"],
