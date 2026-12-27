@@ -1,4 +1,5 @@
 using System.Text;
+using Bam.Theme;
 
 namespace Bam.UserAccounts.Web;
 
@@ -48,7 +49,11 @@ public sealed class AccountTheme
         return style.ToString();
     }
 
-    /// <summary>Throws <see cref="InvalidOperationException"/> when a value could end its declaration and start another.</summary>
+    /// <summary>
+    /// Throws <see cref="InvalidOperationException"/> when a value isn't a single CSS value: one that could end its
+    /// declaration and start another, open a comment, load a resource with <c>url(</c>, or leave a quote or bracket
+    /// open.  The checks are bam.theme's <see cref="ThemeValue"/>, shared with <c>SiteTheme</c> (bamtk#549).
+    /// </summary>
     public void Validate()
     {
         Check(nameof(Primary), Primary);
@@ -70,16 +75,6 @@ public sealed class AccountTheme
 
     private static void Check(string name, string? value)
     {
-        if (value is null)
-        {
-            return;
-        }
-        foreach (char character in value)
-        {
-            if (character == ';' || character == '{' || character == '}' || character == '<' || character == '>' || character == '\\' || char.IsControl(character))
-            {
-                throw new InvalidOperationException($"AccountTheme.{name} must be a single CSS value (no ';', braces, angle brackets, backslashes or control characters).");
-            }
-        }
+        ThemeValue.Check(nameof(AccountTheme), name, value);
     }
 }

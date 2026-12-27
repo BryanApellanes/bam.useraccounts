@@ -37,6 +37,8 @@ public class AccountOptionsShould : UnitTestMenuContainer
                 problems.Add(Problem(site => site.RateLimits.PermitLimit = 0));
                 problems.Add(Problem(site => site.SignUp.HandlePattern = "("));
                 problems.Add(Problem(site => site.RateLimits.DeviceClaimPermitLimit = 0));
+                problems.Add(Problem(site => site.Theme.Font = "\"Inter, url(https://evil.example/x)"));
+                problems.Add(Problem(site => site.Theme.Font = "\"Segoe UI\", rgb(1, 2, 3)"));
                 return problems;
             })
             .TheTest
@@ -58,6 +60,8 @@ public class AccountOptionsShould : UnitTestMenuContainer
                 because.ItsTrue("a zero permit limit is refused", problems[13].Contains("PermitLimit", StringComparison.Ordinal));
                 because.ItsTrue("an invalid handle pattern is refused", problems[14].Contains("HandlePattern", StringComparison.Ordinal));
                 because.ItsTrue("a zero claim-poll limit is refused", problems[15].Contains("DeviceClaimPermitLimit", StringComparison.Ordinal));
+                because.ItsTrue("a theme value that loads a resource or leaves a quote open is refused by bam.theme's shared checks (bamtk#549)", problems[16].Contains("AccountTheme.Font", StringComparison.Ordinal));
+                because.ItsTrue($"a quoted font and a balanced function pass the shared checks ({problems[17]})", problems[17].Length == 0);
             })
             .SoBeHappy()
             .UnlessItFailed();
