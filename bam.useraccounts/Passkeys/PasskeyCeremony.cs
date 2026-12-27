@@ -25,7 +25,7 @@ namespace Bam.UserAccounts.Passkeys;
 /// Two registration paths exist.  <see cref="BeginRegistration"/> / <see cref="CompleteRegistration"/>
 /// is sign-up: it may be exposed to anonymous callers and claims a handle for its first passkey
 /// through the registrar's first-registration-wins policy, refusing a handle that already has a
-/// passkey or a key set.  <see cref="BeginAdditionalRegistration"/> / <see cref="CompleteAdditionalRegistration"/>
+/// passkey or a key set.  <see cref="BeginAdditionalRegistration"/> / <see cref="CompleteAdditionalRegistration(string, PasskeyRegistrationResponse?)"/>
 /// adds a passkey to an existing person and must only be reached by a caller the host has already
 /// authenticated as that person.
 /// </para>

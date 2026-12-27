@@ -60,11 +60,66 @@ public class SessionPasskeyHeldShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void CheckTheSessionsPasskeyInTheSameStepAsTheSave()
+    {
+        When.A<PasskeyFixture>("holds the removal lock, starts a completion on another thread, waits until it blocks, removes the session's passkey, then releases the lock", new PasskeyFixture(), (fixture) =>
+        {
+            SyntheticAuthenticator session = new SyntheticAuthenticator();
+            SyntheticAuthenticator spare = new SyntheticAuthenticator();
+            fixture.Register(session);
+            fixture.RegisterAdditional(spare);
+            SyntheticAuthenticator added = new SyntheticAuthenticator();
+            PasskeyCreationOptions begun = fixture.Ceremony.BeginAdditionalRegistration(Handle, "Jane Doe");
+            PasskeyRegistrationResponse response = added.Register(Base64UrlEncoder.Default.Decode(begun.Challenge)) with { CeremonyId = begun.CeremonyId };
+            PasskeyRegistrationResult? result = null;
+            Thread completion = new Thread(() => result = fixture.Ceremony.CompleteAdditionalRegistration(Handle, response, session.CredentialIdBase64Url));
+            bool blocked;
+            // The completion has verified the response and waits for the lock every passkey removal takes; the
+            // session's passkey goes while it waits, as a removal that got the lock first would remove it.
+            lock (PasskeyInventory.RemovalLock)
+            {
+                completion.Start();
+                blocked = WaitUntilBlocked(completion);
+                fixture.Credentials.Remove(Handle, session.CredentialIdBase64Url);
+            }
+            bool finished = completion.Join(TimeSpan.FromSeconds(30));
+            return new LockedOutcome(blocked, finished, result, fixture.Credentials.FindByCredentialId(added.CredentialIdBase64Url) is not null);
+        })
+        .TheTest
+        .ShouldPass<LockedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("the completion waits for the removal lock before it saves", outcome.Blocked);
+            because.ItsTrue("and finishes once the lock is released", outcome.Finished);
+            because.ItsTrue($"it finds the session's passkey gone ({outcome.Result?.Failure})",
+                outcome.Result is not null && !outcome.Result.Success && outcome.Result.Failure == PasskeyVerificationFailure.SessionCredentialNotHeld);
+            because.ItsFalse("and saves nothing", outcome.Saved);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    // As KeySetHandoverShould waits for a thread to block on the removal lock.
+    private static bool WaitUntilBlocked(Thread thread)
+    {
+        for (int attempt = 0; attempt < 1000; attempt++)
+        {
+            if ((thread.ThreadState & ThreadState.WaitSleepJoin) != 0)
+            {
+                return true;
+            }
+            Thread.Sleep(5);
+        }
+        return false;
+    }
+
     private static PasskeyRegistrationResult Complete(PasskeyFixture fixture, PasskeyCreationOptions begun, SyntheticAuthenticator authenticator, string sessionCredentialId)
     {
         byte[] challenge = Base64UrlEncoder.Default.Decode(begun.Challenge);
         return fixture.Ceremony.CompleteAdditionalRegistration(Handle, authenticator.Register(challenge) with { CeremonyId = begun.CeremonyId }, sessionCredentialId);
     }
+
+    private sealed record LockedOutcome(bool Blocked, bool Finished, PasskeyRegistrationResult? Result, bool Saved);
 
     private sealed record HeldOutcome(PasskeyRegistrationResult AfterRemoval, bool AfterRemovalSaved, PasskeyRegistrationResult WithOthers, bool WithOthersSaved,
         PasskeyRegistrationResult WithHeld, bool WithHeldSaved);
