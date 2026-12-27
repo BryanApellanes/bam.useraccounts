@@ -95,6 +95,21 @@ public interface IPasskeyCeremony
     PasskeyRequestOptions BeginAssertion(string? personHandle);
 
     /// <summary>
+    /// Asks the signed-in person for one of their own passkeys again (bam.useraccounts#192): as
+    /// <see cref="BeginAssertion"/> with their handle.  When <paramref name="removingCredentialId"/> names one of the
+    /// person's active passkeys, the confirmation is for removing it (bam.useraccounts#203): it is left out of the
+    /// allowed credentials and the ceremony's binding refuses it, so <see cref="CompleteAssertion"/> fails with it the
+    /// same way it fails with another person's passkey.  When it is the person's only active passkey nothing begins and
+    /// the result is refused with <see cref="PasskeyReauthenticationRefusal.LastCredential"/>.  An id that isn't one of the
+    /// person's active passkeys (unknown, pending, or someone else's) is ignored, so the options say nothing about it.
+    /// <b>The host must have authenticated the caller as <paramref name="personHandle"/> before calling this.</b>
+    /// </summary>
+    /// <param name="personHandle">The authenticated person's handle.</param>
+    /// <param name="removingCredentialId">The credential id (base64url) of the passkey the confirmation is for removing, or null.</param>
+    /// <returns>The options, or the refusal.</returns>
+    PasskeyReauthenticationStart BeginReauthentication(string personHandle, string? removingCredentialId);
+
+    /// <summary>
     /// Verifies an assertion response against the challenge its <see cref="PasskeyAssertionResponse.CeremonyId"/>
     /// names and the stored credential its id names, recording the sign counter on success.  The
     /// pending challenge is consumed whatever the outcome.  Hosts establish the session from

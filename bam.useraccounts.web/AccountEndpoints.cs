@@ -48,8 +48,9 @@ public static class AccountEndpoints
         group.MapPost("/passkey/assertion/begin", BeginAssertionAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         group.MapPost("/passkey/assertion/complete", CompleteAssertionAsync).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         // Asking for a passkey again, for the signed-in person only: their passkeys are listed, so no other account's can
-        // answer, and passkey/assertion/complete re-issues the session with a new auth_time (bam.useraccounts#192).
-        group.MapPost("/passkey/reauthentication/begin", BeginReauthentication).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
+        // answer, and passkey/assertion/complete re-issues the session with a new auth_time (bam.useraccounts#192).  A
+        // confirmation for a removal names the passkey being removed, which is left out (bam.useraccounts#203).
+        group.MapPost("/passkey/reauthentication/begin", BeginReauthenticationAsync).RequireAuthorization(AccountWebRegistration.Policy).RequireRateLimiting(AccountRateLimitOptions.AnonymousPolicy);
         // Beginning to add a passkey, and removing one, need a recent passkey sign-in (bam.useraccounts#192).  A first
         // passkey, at sign-up, goes through registration/begin and isn't affected.
         group.MapPost("/passkey/additional/begin", BeginAdditional).RequireAuthorization(AccountWebRegistration.Policy).RequireRecentSignIn();
@@ -290,11 +291,24 @@ public static class AccountEndpoints
     }
 
     // Assertion options scoped to the session's own handle; the ceremony refuses a completion with anyone else's passkey.
-    private static IResult BeginReauthentication(HttpContext context, IPasskeyCeremony ceremony)
+    // A confirmation for removing one of the person's passkeys leaves that passkey out (bam.useraccounts#203), so
+    // confirming can't renew the session on the passkey the removal then takes away.  The body is optional: a request
+    // without one, or without the id, begins exactly as before.
+    private static async Task<IResult> BeginReauthenticationAsync(HttpContext context, IPasskeyCeremony ceremony, AccountSiteOptions site)
     {
+        ReauthenticationBeginRequest? body = await ReadAsync<ReauthenticationBeginRequest>(context.Request);
         string handle = AccountPrincipal.Handle(context.User)!;
-        PasskeyRequestOptions options = ceremony.BeginAssertion(handle);
-        return Json(new RequestOptionsResponse { Options = options, CeremonyId = options.CeremonyId ?? string.Empty });
+        PasskeyReauthenticationStart start = ceremony.BeginReauthentication(handle, body?.RemovingCredentialId);
+        if (start.Refusal == PasskeyReauthenticationRefusal.LastCredential)
+        {
+            // The answer removing the person's only passkey gets.
+            return Refusal(StatusCodes.Status409Conflict, AccountErrorCodes.LastPasskey, site.Strings.LastPasskeyMessage);
+        }
+        if (start.Options is null)
+        {
+            return BadRequest(site);
+        }
+        return Json(new RequestOptionsResponse { Options = start.Options, CeremonyId = start.Options.CeremonyId ?? string.Empty });
     }
 
     private static IResult BeginAdditional(HttpContext context, IPasskeyCeremony ceremony)

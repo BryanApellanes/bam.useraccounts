@@ -40,6 +40,17 @@ public sealed class AssertionBeginRequest
     public string? Handle { get; set; }
 }
 
+/// <summary>Body of <c>passkey/reauthentication/begin</c> (bam.useraccounts#192); the body may be omitted.</summary>
+public sealed class ReauthenticationBeginRequest
+{
+    /// <summary>
+    /// The credential id of the passkey this confirmation is for removing, or null (bam.useraccounts#203).  When it is
+    /// one of the session's own passkeys it is left out of the options and can't complete the ceremony; when it is their
+    /// only passkey, begin is refused with <see cref="AccountErrorCodes.LastPasskey"/>.  Any other id is ignored.
+    /// </summary>
+    public string? RemovingCredentialId { get; set; }
+}
+
 /// <summary>Body of <c>assertion/complete</c>.</summary>
 public sealed class AssertionCompleteRequest
 {
