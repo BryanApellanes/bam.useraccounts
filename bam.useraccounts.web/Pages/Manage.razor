@@ -167,7 +167,7 @@
                 <PasskeyButton Mode="linkpreview" FormId="account-link" Label="@Site.Strings.LinkDeviceLookUp" CssClass="btn-outline-primary" />
             </form>
             <div class="account-link-preview alert alert-info" data-account-link-preview hidden>
-                <p><strong data-account-link-device></strong> <span class="text-muted small" data-account-link-asked></span></p>
+                <p><span data-account-link-claim-before></span><strong data-account-link-device></strong><span data-account-link-claim-after></span> <span class="text-muted small" data-account-link-asked></span></p>
                 <p class="account-warning" data-account-link-warning></p>
                 <PasskeyButton Mode="linkapprove" Label="@Site.Strings.LinkDeviceApprove" />
                 <PasskeyButton Mode="linkdeny" Label="@Site.Strings.LinkDeviceDeny" CssClass="btn-outline-danger" />

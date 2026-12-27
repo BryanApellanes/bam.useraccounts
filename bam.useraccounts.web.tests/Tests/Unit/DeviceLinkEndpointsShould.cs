@@ -383,6 +383,35 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void NotPresentTheServersPlaceholderAsTheDevicesName()
+    {
+        When.A<AccountHost>("previews a link from a device that sent no name or platform",
+            () => new AccountHost(site => site.DeviceLinking.Enabled = true),
+            (host) =>
+            {
+                try
+                {
+                    string session = host.SignUp("alice", "Alice Example", new SyntheticAuthenticator()).SessionCookie!;
+                    DeviceLinkOpenedResponse opened = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceKeySpki = "reserved" }).As<DeviceLinkOpenedResponse>();
+                    return host.Post(Link + "preview", new DeviceLinkCodeRequest { Code = opened.UserCode }, session);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+        .TheTest
+        .ShouldPass<AccountReply>((because, preview) =>
+        {
+            DeviceLinkPreviewResponse body = preview.As<DeviceLinkPreviewResponse>();
+            because.ItsTrue($"the preview answers ({preview.Status})", preview.Status == HttpStatusCode.OK);
+            because.ItsTrue($"with no name rather than the server's own label ({body.DeviceName})", body.DeviceName.Length == 0 && body.Platform.Length == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     private sealed record UriOutcome(string Proxied, string Direct);
 
     private sealed record ClientShapeOutcome(AccountReply Plain, AccountReply Claimed, AccountReply NamesAnother, AccountReply SecondPending);
