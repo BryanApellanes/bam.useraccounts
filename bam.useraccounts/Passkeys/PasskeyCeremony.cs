@@ -25,7 +25,7 @@ namespace Bam.UserAccounts.Passkeys;
 /// Two registration paths exist.  <see cref="BeginRegistration"/> / <see cref="CompleteRegistration"/>
 /// is sign-up: it may be exposed to anonymous callers and claims a handle for its first passkey
 /// through the registrar's first-registration-wins policy, refusing a handle that already has a
-/// passkey or a key set.  <see cref="BeginAdditionalRegistration"/> / <see cref="CompleteAdditionalRegistration"/>
+/// passkey or a key set.  <see cref="BeginAdditionalRegistration"/> / <see cref="CompleteAdditionalRegistration(string, PasskeyRegistrationResponse?)"/>
 /// adds a passkey to an existing person and must only be reached by a caller the host has already
 /// authenticated as that person.
 /// </para>
@@ -125,13 +125,20 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
     /// <inheritdoc />
     public PasskeyRegistrationResult CompleteRegistration(string personHandle, PasskeyRegistrationResponse? response)
     {
-        return Complete(personHandle, response, additional: false);
+        return Complete(personHandle, response, additional: false, sessionCredentialId: null);
     }
 
     /// <inheritdoc />
     public PasskeyRegistrationResult CompleteAdditionalRegistration(string personHandle, PasskeyRegistrationResponse? response)
     {
-        return Complete(personHandle, response, additional: true);
+        return Complete(personHandle, response, additional: true, sessionCredentialId: null);
+    }
+
+    /// <inheritdoc />
+    public PasskeyRegistrationResult CompleteAdditionalRegistration(string personHandle, PasskeyRegistrationResponse? response, string sessionCredentialId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionCredentialId);
+        return Complete(personHandle, response, additional: true, sessionCredentialId);
     }
 
     /// <inheritdoc />
@@ -277,7 +284,7 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         return prefix + ceremonyId + ":" + personHandle;
     }
 
-    private PasskeyRegistrationResult Complete(string personHandle, PasskeyRegistrationResponse? response, bool additional)
+    private PasskeyRegistrationResult Complete(string personHandle, PasskeyRegistrationResponse? response, bool additional, string? sessionCredentialId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(personHandle);
         if (response is null || !PasskeyCeremonyId.IsWellFormed(response.CeremonyId))
@@ -333,7 +340,25 @@ public sealed class PasskeyCeremony : IPasskeyCeremony
         // Custody refuses a credential id that already has a row, so a registration that raced
         // past the check above stores nothing and touches nobody else's row.
         stored.Pending = first;
-        if (!TrySave(stored))
+        bool saved;
+        if (sessionCredentialId is null)
+        {
+            saved = TrySave(stored);
+        }
+        else
+        {
+            // The session's passkey is checked and the new one saved as one step under the lock every passkey removal
+            // takes, so a removal can't land in between (bam.useraccounts#201).
+            lock (PasskeyInventory.RemovalLock)
+            {
+                if (!_credentials.StillHeld(personHandle, sessionCredentialId))
+                {
+                    return RegistrationFailed(personHandle, PasskeyVerificationFailure.SessionCredentialNotHeld, "the session's passkey is no longer held.");
+                }
+                saved = TrySave(stored);
+            }
+        }
+        if (!saved)
         {
             return RegistrationFailed(personHandle, PasskeyVerificationFailure.CredentialAlreadyRegistered, "the credential id was registered while this registration was completing.");
         }

@@ -11,7 +11,7 @@ namespace Bam.UserAccounts.Passkeys;
 /// completion refuses anything but a verified, user-verified assertion by the approver's own
 /// passkey for that same ceremony.  Finishing runs
 /// <see cref="IPasskeyCeremony.BeginAdditionalRegistration"/> and
-/// <see cref="IPasskeyCeremony.CompleteAdditionalRegistration"/> for the approved handle.  Those
+/// <see cref="IPasskeyCeremony.CompleteAdditionalRegistration(string, PasskeyRegistrationResponse?)"/> for the approved handle.  Those
 /// two require "an authenticated caller"; on this anonymous path the user-verified approval plus
 /// the link secret, which only the requesting device holds, stand in for the session.  Nothing
 /// else may call them anonymously.

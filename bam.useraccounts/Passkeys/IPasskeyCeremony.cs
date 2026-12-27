@@ -71,6 +71,19 @@ public interface IPasskeyCeremony
     PasskeyRegistrationResult CompleteAdditionalRegistration(string personHandle, PasskeyRegistrationResponse? response);
 
     /// <summary>
+    /// As <see cref="CompleteAdditionalRegistration(string, PasskeyRegistrationResponse?)"/>, for a caller signed in with a
+    /// passkey: the new credential is saved only if <paramref name="sessionCredentialId"/> is still held by
+    /// <paramref name="personHandle"/>, checked in the same step as the save and serialized with passkey removal, so a
+    /// removal of the session's passkey can't land between the check and the save (bam.useraccounts#201).  Otherwise
+    /// nothing is saved and the result fails with <see cref="PasskeyVerificationFailure.SessionCredentialNotHeld"/>.
+    /// </summary>
+    /// <param name="personHandle">The authenticated person's handle.</param>
+    /// <param name="response">The browser's registration response.</param>
+    /// <param name="sessionCredentialId">The credential id of the passkey the caller's session was opened with.</param>
+    /// <returns>The outcome.</returns>
+    PasskeyRegistrationResult CompleteAdditionalRegistration(string personHandle, PasskeyRegistrationResponse? response, string sessionCredentialId);
+
+    /// <summary>
     /// Issues request options carrying a fresh challenge.  With a handle, the options list that
     /// person's credentials (identifier-first sign-in) and the ceremony is bound to the handle:
     /// <see cref="CompleteAssertion"/> refuses a credential belonging to anyone else.  Without one,
