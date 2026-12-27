@@ -24,6 +24,8 @@
     <ProjectReference Include="..\bam.useraccounts\bam.useraccounts.csproj" />
     <!-- AnonymousAccessAttribute: marks the account routes for hosts that also run the actor middleware. -->
     <ProjectReference Include="$(BamFrameworkRoot)bam.protocol\bam.protocol\bam.protocol.csproj" />
+    <!-- ThemeValue: AccountTheme's value checks, shared with SiteTheme so there is one copy (bamtk#549). -->
+    <ProjectReference Include="$(BamFrameworkRoot)bam.theme\bam.theme\bam.theme.csproj" />
   </ItemGroup>
 
 </Project>
