@@ -63,7 +63,10 @@ public class DeviceLinkPagesShould : UnitTestMenuContainer
                 outcome.ManageOn.Body.Contains("link.DeviceLinkExpired", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("link.DeviceLinkLocked", StringComparison.Ordinal)
                 && outcome.ManageOn.Body.Contains("link.PasskeyNotAdded", StringComparison.Ordinal));
             because.ItsTrue("including how a waiting device's name is shown: as the device's own claim (#197)",
-                outcome.ManageOn.Body.Contains("linkCallsItself", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("It calls itself {0}.", StringComparison.Ordinal));
+                outcome.ManageOn.Body.Contains("linkCallsItself", StringComparison.Ordinal) && outcome.ManageOn.Body.Contains("It calls itself {0}.", StringComparison.Ordinal)
+                && outcome.ManageOn.Body.Contains("linkGaveNoName", StringComparison.Ordinal));
+            because.ItsTrue("with the site's words around the device's element, not inside it (#197 review)",
+                outcome.ManageOn.Body.Contains("<span data-account-link-claim-before></span><strong data-account-link-device></strong><span data-account-link-claim-after></span>", StringComparison.Ordinal));
             because.ItsFalse("no device was linked, so there's no notice", outcome.ManageOn.Body.Contains("account-linked-notice", StringComparison.Ordinal));
         })
         .SoBeHappy()

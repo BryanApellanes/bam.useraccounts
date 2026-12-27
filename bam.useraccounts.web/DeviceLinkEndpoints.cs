@@ -112,7 +112,8 @@ public static class DeviceLinkEndpoints
         return AccountEndpoints.Json(new DeviceLinkPreviewResponse
         {
             LinkId = preview.LinkId!,
-            DeviceName = preview.DeviceName ?? string.Empty,
+            // The server's own label for a device that gave no name isn't something the device said (#197 review).
+            DeviceName = preview.DeviceName is null || preview.DeviceName == DeviceLinking.UnnamedDevice ? string.Empty : preview.DeviceName,
             Platform = preview.Platform ?? string.Empty,
             RequestedUtc = preview.RequestedUtc,
             Warning = site.Strings.DeviceLinkWarning

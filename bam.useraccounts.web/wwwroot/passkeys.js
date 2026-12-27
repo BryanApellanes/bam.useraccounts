@@ -477,6 +477,37 @@ function hide(element) {
     }
 }
 
+// What the device said it is: its name, with the platform in brackets when it named a different one; empty when it
+// said nothing.
+function claimedName(preview) {
+    const device = preview.deviceName || "";
+    const platform = preview.platform || "";
+    return device && platform && device !== platform ? device + " (" + platform + ")" : device || platform;
+}
+
+// The site's sentence goes around the device's element, never inside it.  A page without the before and after
+// elements (one cached from an older version) gets the whole sentence in the device's element, as it did before.
+function showClaim(shell, messages, name) {
+    const device = part(shell, "device");
+    const before = part(shell, "claim-before");
+    const after = part(shell, "claim-after");
+    const template = messages.linkCallsItself || "It calls itself {0}.";
+    if (!before || !after) {
+        device.textContent = name ? fill(template, name) : messages.linkGaveNoName || "";
+        return;
+    }
+    if (!name) {
+        before.textContent = messages.linkGaveNoName || "";
+        device.textContent = "";
+        after.textContent = "";
+        return;
+    }
+    const at = template.indexOf("{0}");
+    before.textContent = at < 0 ? template + " " : template.slice(0, at);
+    device.textContent = name;
+    after.textContent = at < 0 ? "" : template.slice(at + 3);
+}
+
 function fill(template, value) {
     return typeof template === "string" ? template.replace("{0}", () => String(value)) : String(value);
 }
@@ -668,12 +699,13 @@ const actions = {
         const preview = await previewLink(code);
         const messages = settingsOf(shell).messages;
         const minutes = Math.floor((Date.now() - utc(preview.requestedUtc)) / 60000);
-        const name = preview.deviceName && preview.deviceName !== preview.platform ? preview.deviceName + " (" + preview.platform + ")" : preview.platform || preview.deviceName;
-        // The name and platform are what the device sent: shown as its own claim, beside the warning (#197).
-        part(shell, "device").textContent = fill(messages.linkCallsItself || "It calls itself {0}.", name);
+        const name = claimedName(preview);
+        // The name and platform are what the device sent: shown as its own claim, beside the warning (#197), and kept
+        // in their own element so the site's words around them can't be continued by a name.
+        showClaim(shell, messages, name);
         part(shell, "asked").textContent = minutes >= 1 ? fill(messages.linkAskedMinutesAgo, minutes) : messages.linkAskedJustNow || "";
         part(shell, "warning").textContent = preview.warning;
-        approving = { code, linkId: preview.linkId, name };
+        approving = { code, linkId: preview.linkId, name: name || code };
         show(part(shell, "preview"));
     },
     async linkapprove(button, shell) {

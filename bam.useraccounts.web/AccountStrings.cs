@@ -392,9 +392,13 @@ public sealed class AccountStrings
 
     /// <summary>
     /// How a device waiting for approval is named on the manage page, {0} being the name and platform it sent: what the
-    /// device says about itself, not something the site checked (bam.useraccounts#197).
+    /// device says about itself, not something the site checked (bam.useraccounts#197).  The words around {0} are shown
+    /// apart from the device's own text, so a name can't pass as the site's words.
     /// </summary>
     public string LinkDeviceCallsItself { get; set; } = "It calls itself {0}.";
+
+    /// <summary>Shown on the manage page in place of <see cref="LinkDeviceCallsItself"/> when the device sent no name or platform.</summary>
+    public string LinkDeviceGaveNoName { get; set; } = "It didn't say what it is.";
 
     /// <summary>Takes back an approval before the device finishes.</summary>
     public string LinkDeviceTakeBack { get; set; } = "Take it back";

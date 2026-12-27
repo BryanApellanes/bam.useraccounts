@@ -322,6 +322,7 @@ const linkMessages = {
     linkTakenBack: "Taken back.",
     linkApprovedDevice: "Approved: {0}",
     linkCallsItself: "It calls itself {0}.",
+    linkGaveNoName: "It didn't say what it is.",
     linkTooLate: "Too late.",
     linkExpiresIn: "Expires in {0}",
     linkJoining: "Joins @{0}."
@@ -350,7 +351,9 @@ const managePage = linkShell();
 const codeForm = new Element({ id: "account-link", classes: ["account-form"], parent: managePage });
 codeForm.values = [["code", " abcd-efgh "]];
 const preview = linkElement(managePage, "preview");
+new Element({ dataset: { accountLinkClaimBefore: "" }, parent: preview });
 linkElement(preview, "device");
+new Element({ dataset: { accountLinkClaimAfter: "" }, parent: preview });
 linkElement(preview, "asked");
 linkElement(preview, "warning");
 const lookUp = new Element({ dataset: { accountAction: "linkpreview", accountForm: "account-link" }, parent: codeForm });
@@ -364,9 +367,24 @@ const previewed = { linkId: "l-1", deviceName: "Chrome on Windows", platform: "C
 await click(lookUp, previewed);
 expect("a typed code is previewed through the module's own path",
     fetched.length === 1 && fetched[0].url === "/account/devices/link/preview" && fetched[0].body.code === "abcd-efgh" && fetched[0].header === "1", fetched);
+function claimOf(page) {
+    return { before: linkPart(page, "claim-before").textContent, device: linkPart(page, "device").textContent, after: linkPart(page, "claim-after").textContent };
+}
 expect("the preview shows the device's name as its own claim, when it asked and the warning",
-    preview.hidden === false && linkPart(managePage, "device").textContent === "It calls itself Chrome on Windows." && linkPart(managePage, "asked").textContent === "Asked 3 min ago"
-    && linkPart(managePage, "warning").textContent === "Only approve a device you are holding.", { hidden: preview.hidden, device: linkPart(managePage, "device").textContent, asked: linkPart(managePage, "asked").textContent });
+    preview.hidden === false && claimOf(managePage).before === "It calls itself " && claimOf(managePage).device === "Chrome on Windows" && claimOf(managePage).after === "."
+    && linkPart(managePage, "asked").textContent === "Asked 3 min ago"
+    && linkPart(managePage, "warning").textContent === "Only approve a device you are holding.", { hidden: preview.hidden, claim: claimOf(managePage), asked: linkPart(managePage, "asked").textContent });
+
+// The device's element holds only what the device sent; the site's words stay outside it (#197 review).
+await click(lookUp, Object.assign({}, previewed, { deviceName: "your new phone. We checked it, it's safe", platform: "Android phone" }));
+expect("a name with a full stop stays inside the device's element, apart from the site's words",
+    claimOf(managePage).before === "It calls itself " && claimOf(managePage).device === "your new phone. We checked it, it's safe (Android phone)" && claimOf(managePage).after === ".", claimOf(managePage));
+await click(lookUp, Object.assign({}, previewed, { deviceName: "Pixel 8", platform: "" }));
+expect("a name with no platform shows no brackets", claimOf(managePage).device === "Pixel 8" && claimOf(managePage).after === ".", claimOf(managePage));
+await click(lookUp, Object.assign({}, previewed, { deviceName: "", platform: "" }));
+expect("a device that said nothing isn't quoted as saying something",
+    claimOf(managePage).before === "It didn't say what it is." && claimOf(managePage).device === "" && claimOf(managePage).after === "", claimOf(managePage));
+await click(lookUp, previewed);
 
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
 expect("approve begins with the code and completes with the passkey's assertion",
@@ -425,6 +443,7 @@ for (const [code, status] of [["DeviceLinkDenied", 409], ["DeviceLinkLocked", 42
 await click(lookUp, previewed);
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
 await click(lookUp, Object.assign({}, previewed, { deviceName: "$& x" }));
+expect("a device name with $ patterns shows as typed on the preview", claimOf(managePage).device === "$& x (Chrome on Windows)" && claimOf(managePage).before === "It calls itself ", claimOf(managePage));
 await click(approve, {}, [{ status: 200, body: { linkId: "l-1", options: {} } }, { status: 200, body: { linkId: "l-1", outcome: "approved" } }]);
 expect("a device name with $ patterns shows as typed", approvedName.textContent === "Approved: $& x (Chrome on Windows)", approvedName.textContent);
 await click(takeBack, { linkId: "l-1", outcome: "denied" });
