@@ -333,6 +333,27 @@ public sealed class AccountStrings
     /// <summary>A linked device whose passkey didn't register.</summary>
     public string DeviceLinkRegistrationFailedMessage { get; set; } = "This device's passkey wasn't added. Start again.";
 
+    /// <summary>A code approved on the wrong screen: a pairing code where a passkey link was expected, or the other way (bam.useraccounts#213).</summary>
+    public string DeviceLinkPurposeMismatchMessage { get; set; } = "That code is for a different kind of request.";
+
+    /// <summary>A claim or finish of a pairing link that hasn't been confirmed yet.</summary>
+    public string DeviceLinkNotPairedMessage { get; set; } = "Finish adding this device on your other device first.";
+
+    /// <summary>This server doesn't pair devices; ordinary device links still work.</summary>
+    public string PairingDisabledMessage { get; set; } = "This account server can't add devices to your account's keys.";
+
+    /// <summary>A pairing whose window and grace have ended.</summary>
+    public string PairingWindowClosedMessage { get; set; } = "The time to add this device ran out. Start again.";
+
+    /// <summary>A pairing step that came too early.</summary>
+    public string PairingOutOfOrderMessage { get; set; } = "That step came too early. Wait for your other device.";
+
+    /// <summary>An end the existing device sent after it added the new one.</summary>
+    public string PairingAlreadyAddedMessage { get; set; } = "The new device was already added. Remove it from your devices instead.";
+
+    /// <summary>Shown on a pairing link's preview, in place of the approve button: it can only be approved from the app.</summary>
+    public string LinkDevicePairInApp { get; set; } = "Approve this from the app on your other device.";
+
     /// <summary>Heading of the manage page's connected-apps section (bam.useraccounts#112).</summary>
     public string ConnectedAppsTitle { get; set; } = "Connected apps";
 

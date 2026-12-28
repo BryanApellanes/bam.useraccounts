@@ -93,6 +93,56 @@ public class DeviceLinkRecord : KeyedAuditRepoData
     /// <summary>Wrong link secrets presented so far.</summary>
     public int WrongSecrets { get; set; }
 
+    /// <summary>
+    /// What the link is for, as its name (<see cref="DeviceLinkPurpose"/>), fixed when it opens.  Rows stored before
+    /// purposes existed read as <see cref="DeviceLinkPurpose.Passkey"/>.
+    /// </summary>
+    public string Purpose { get; set; } = nameof(DeviceLinkPurpose.Passkey);
+
+    /// <summary>When the approver wrote the pairing's <c>Added</c> slot.  Set once, never cleared, and kept after the slots are deleted.</summary>
+    public DateTime? AddedUtc { get; set; }
+
+    /// <summary>When the new device confirmed the pairing.  Set once; the passkey's claim window counts from it.</summary>
+    public DateTime? PairedUtc { get; set; }
+
+    /// <summary>When the approver withheld the passkey after <see cref="AddedUtc"/> (a deny that isn't an end).  Set once.</summary>
+    public DateTime? DeniedUtc { get; set; }
+
+    /// <summary>Why a side ended the pairing, as its name (<see cref="PairingEndReason"/>).  Set once.</summary>
+    public string? EndReason { get; set; }
+
+    /// <summary>Which side ended the pairing, as its name (<see cref="PairingSide"/>).  Set with <see cref="EndReason"/>.</summary>
+    public string? EndedBy { get; set; }
+
+    /// <summary>The purpose as the enum; anything but <c>Pair</c> reads as <see cref="DeviceLinkPurpose.Passkey"/>.</summary>
+    public DeviceLinkPurpose CurrentPurpose()
+    {
+        return string.Equals(Purpose, nameof(DeviceLinkPurpose.Pair), StringComparison.Ordinal) ? DeviceLinkPurpose.Pair : DeviceLinkPurpose.Passkey;
+    }
+
+    /// <summary>
+    /// The pairing's state as a mailbox read reports it.  Paired is final.  Otherwise a side's end, or a link that was
+    /// denied, locked or expired, reads as ended; everything else is open.
+    /// </summary>
+    public PairingState PairingStateNow()
+    {
+        if (PairedUtc is not null)
+        {
+            return new PairingState(PairingPhase.Paired, null, null, AddedUtc, DeniedUtc);
+        }
+        if (Enum.TryParse(EndReason, out PairingEndReason reason) && Enum.TryParse(EndedBy, out PairingSide side))
+        {
+            return new PairingState(PairingPhase.Ended, reason, side, AddedUtc, DeniedUtc);
+        }
+        return CurrentState() switch
+        {
+            DeviceLinkState.Denied => new PairingState(PairingPhase.Ended, PairingEndReason.Denied, PairingSide.Link, AddedUtc, DeniedUtc),
+            DeviceLinkState.Locked => new PairingState(PairingPhase.Ended, PairingEndReason.Locked, PairingSide.Link, AddedUtc, DeniedUtc),
+            DeviceLinkState.Expired or DeviceLinkState.Consumed => new PairingState(PairingPhase.Ended, PairingEndReason.Expired, PairingSide.Link, AddedUtc, DeniedUtc),
+            _ => new PairingState(PairingPhase.Open, null, null, AddedUtc, DeniedUtc),
+        };
+    }
+
     /// <summary>The state as the enum; an unreadable value reads as <see cref="DeviceLinkState.Expired"/>.</summary>
     public DeviceLinkState CurrentState()
     {
@@ -121,7 +171,13 @@ public class DeviceLinkRecord : KeyedAuditRepoData
             RegistrationCeremonyId = RegistrationCeremonyId,
             LinkedCredentialId = LinkedCredentialId,
             EndToken = EndToken,
-            WrongSecrets = WrongSecrets
+            WrongSecrets = WrongSecrets,
+            Purpose = Purpose,
+            AddedUtc = AddedUtc,
+            PairedUtc = PairedUtc,
+            DeniedUtc = DeniedUtc,
+            EndReason = EndReason,
+            EndedBy = EndedBy
         };
     }
 
@@ -177,6 +233,16 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         LinkedCredentialId = changed.LinkedCredentialId;
         EndToken = changed.EndToken;
         WrongSecrets = changed.WrongSecrets;
+        // The purpose is fixed when the link opens, and the pairing's marks are set once: a stale copy from before one of
+        // them can't clear it, so an end can't later read as before Added, and a confirmed pairing stays confirmed.
+        AddedUtc ??= changed.AddedUtc;
+        PairedUtc ??= changed.PairedUtc;
+        DeniedUtc ??= changed.DeniedUtc;
+        if (string.IsNullOrEmpty(EndReason) && !string.IsNullOrEmpty(changed.EndReason))
+        {
+            EndReason = changed.EndReason;
+            EndedBy = changed.EndedBy;
+        }
         return true;
     }
 }

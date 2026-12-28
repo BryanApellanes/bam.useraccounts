@@ -207,15 +207,18 @@ public static class PasskeysServiceRegistration
         }
         DeviceLinking? linking = null;
         object gate = new object();
-        // One instance, built on first use: it holds the per-session wrong-code counts.
-        registry.For<IDeviceLinking>().Use<DeviceLinking>(reg =>
+        DeviceLinking Build(ServiceRegistry reg)
         {
             lock (gate)
             {
                 return linking ??= new DeviceLinking(reg.Get<IDeviceLinkRepository>(), reg.Get<IPasskeyCeremony>(), reg.Get<IPasskeyInventory>(),
                     reg.Get<IDeviceLinkNotice>(), reg.Get<DeviceLinkCode>(), reg.Get<DeviceLinkOptions>(), Clock(reg));
             }
-        });
+        }
+        // One instance, built on first use: it holds the per-session wrong-code counts.  The pairing mailbox's link checks
+        // (bam.useraccounts#213) are the same instance, so they share its lock and counts.
+        registry.For<IDeviceLinking>().Use<DeviceLinking>(Build);
+        registry.For<IDeviceLinkAccess>().Use<DeviceLinking>(Build);
         return registry;
     }
 

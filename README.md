@@ -309,6 +309,21 @@ DeviceLinkFinished finished = linking.Finish(opened.LinkId, opened.LinkSecret, r
 - Known limit until bam.useraccounts#23: the pending registration is keyed by handle, so another add-a-passkey for the same person during the claim window makes the device's finish fail closed, using the link up.
 - The web template maps `/account/devices/link/request`, `preview`, `approve/begin`, `approve/complete`, `deny`, `claim` and `finish` only when `AccountSiteOptions.DeviceLinking.Enabled` is set.
 
+### Pairing links (bam.useraccounts#213)
+A link can be opened for a device pairing (relay device pairing, design bam.maui#117) rather than a passkey: `Open(name, platform, DeviceLinkPurpose.Pair)`, or `purpose: "Pair"` on `devices/link/request`. The purpose is fixed when the link opens and echoed in the open response and the preview. A row stored before purposes existed reads as `Passkey`.
+- **Off by default.** `DeviceLinkOptions.Pairing.Enabled` turns it on (dev and test first). While it's off, a pairing request is refused with `PairingDisabled` and ordinary links work as before.
+- **The approval names the purpose.** `BeginApproval` and `CompleteApproval` take a `pairing` flag (`pairing` on both approval routes). It must match the link's purpose either way, or the approval is refused with `DeviceLinkPurposeMismatch` before any passkey prompt. That refusal doesn't count as a wrong code. The web account page shows a pairing link's preview with "Approve this from the app on your other device." and no approve button.
+- **Approval opens the pairing, not the passkey.** `Claim` and `Finish` on a pairing link answer `NotPaired` until the new device confirms (`PairedUtc`). The passkey's claim window counts from then. Until then the link lasts for `Pairing.PairingWindow` (10 minutes from approval) plus `Pairing.ChainGrace` (5 minutes), however long the claim window is.
+- **The link side of the mailbox** is `IDeviceLinkAccess`, implemented by `DeviceLinking`:
+  - `ApproverWindow` and `RequesterWindow` give the pairing's state (`Open`, `Paired` or `Ended`, with the reason, the side, `AddedUtc` and `DeniedUtc`) and its windows. An unknown link, another person's link, an ordinary link and a wrong secret all answer `CodeInvalid`. A wrong secret counts towards the lock, as on `Claim`.
+  - `MarkAdded` records `AddedUtc` once, until the grace ends.
+  - `MarkPaired` confirms. It is refused before `Added` (`PairingOutOfOrder`), after a deny (`DeviceLinkDenied`, final) and after the grace (`PairingWindowClosed`). A repeated confirmation succeeds.
+  - `EndPairing` ends it with one of that side's own reasons. The existing device can't end it after `Added` (`PairingAlreadyAdded`).
+  - `Paired` is final: after it, every read says `Paired`, even after the claim window, a use or a lock.
+- **A deny after `Added` isn't an end.** It records `DeniedUtc` and withholds the passkey: the confirmation, `Claim` and `Finish` refuse. The pairing state is left alone. A passkey leaving the approver's account does the same to such a link. After `Finish`, a deny answers `DeviceLinkUsed`: the passkey exists.
+- `AddedUtc`, `PairedUtc`, `DeniedUtc` and the end's reason and side are set once. A stale copy from another instance can't clear them.
+- The mailbox itself (its slots, store, sweep and routes) builds on this.
+
 ## Known Gaps / Not Yet Implemented
 
 - **`IAuthenticator` interface** -- Contains a `TODO: redesign this concept to align with modern authentication concepts` comment, suggesting a future move toward challenge-based authentication.

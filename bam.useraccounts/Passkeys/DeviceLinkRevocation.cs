@@ -9,8 +9,10 @@ namespace Bam.UserAccounts.Passkeys;
 /// (bam.useraccounts#196): plain removal (<see cref="PasskeyInventory"/>), key-set handover
 /// (<see cref="KeySetHandover"/>) and lost-device recovery (<see cref="KeySetRecovery"/>).  A link
 /// ended this way is <see cref="DeviceLinkState.Denied"/>, so the new device is answered as for any
-/// other ended link, and finishing it adds no passkey.  Links that already finished, ended or are
-/// still waiting for approval are left as they are, as are other people's links.
+/// other ended link, and finishing it adds no passkey.  A pairing link whose <c>Added</c> was written isn't ended:
+/// its passkey is withheld (<see cref="DeviceLinkRecord.DeniedUtc"/>), as a deny does, so the pairing state and the new
+/// device's keys stay (bam.useraccounts#213).  Links that already finished, ended or are still waiting for approval are
+/// left as they are, as are other people's links.
 /// </summary>
 public sealed class DeviceLinkRevocation
 {
@@ -73,6 +75,19 @@ public sealed class DeviceLinkRevocation
             {
                 if (record.CurrentState() != DeviceLinkState.Approved)
                 {
+                    continue;
+                }
+                if (record.CurrentPurpose() == DeviceLinkPurpose.Pair && record.AddedUtc is not null)
+                {
+                    if (record.DeniedUtc is null)
+                    {
+                        record.DeniedUtc = _clock.GetUtcNow().UtcDateTime;
+                        if (_links.Update(record))
+                        {
+                            ended++;
+                            Log.Info("Device link {0} of {1}: passkey withheld, passkey {2} was removed", record.LinkId, WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removedCredentialId));
+                        }
+                    }
                     continue;
                 }
                 // Forward only: a link the device finished first stays finished, and the device can't move this one back.

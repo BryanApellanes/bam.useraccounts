@@ -9,10 +9,15 @@ namespace Bam.UserAccounts.Passkeys;
 /// </summary>
 public interface IDeviceLinking
 {
-    /// <summary>Opens a link for a device that isn't signed in.  Anonymous: the host must rate-limit it.</summary>
+    /// <summary>
+    /// Opens a link for a device that isn't signed in.  Anonymous: the host must rate-limit it.  A
+    /// <see cref="DeviceLinkPurpose.Pair"/> link is refused with <see cref="DeviceLinkRefusal.PairingDisabled"/> while
+    /// pairing is off.
+    /// </summary>
     /// <param name="deviceName">The name the device gives itself.</param>
     /// <param name="platform">The coarse platform it runs on.</param>
-    DeviceLinkOpened Open(string? deviceName, string? platform);
+    /// <param name="purpose">What the link is for; fixed from here on.</param>
+    DeviceLinkOpened Open(string? deviceName, string? platform, DeviceLinkPurpose purpose = DeviceLinkPurpose.Passkey);
 
     /// <summary>
     /// Looks up a pending link by its code for a signed-in person.  A wrong code counts against
@@ -31,7 +36,9 @@ public interface IDeviceLinking
     /// <param name="personHandle">The signed-in person's handle, from the session.</param>
     /// <param name="code">The code as typed.</param>
     /// <param name="sessionKey">What identifies the session, for the lockout.</param>
-    DeviceLinkApprovalStart BeginApproval(string personHandle, string? code, string sessionKey);
+    /// <param name="pairing">Whether the caller is approving a pairing.  It must match the link's purpose, either way,
+    /// or the approval is refused with <see cref="DeviceLinkRefusal.PurposeMismatch"/> before any passkey prompt.</param>
+    DeviceLinkApprovalStart BeginApproval(string personHandle, string? code, string sessionKey, bool pairing = false);
 
     /// <summary>
     /// Approves the link with the assertion begun by <see cref="BeginApproval"/>.  Refused unless
@@ -44,9 +51,15 @@ public interface IDeviceLinking
     /// <param name="personHandle">The signed-in person's handle, from the session.</param>
     /// <param name="linkId">The link.</param>
     /// <param name="response">The browser's assertion, with or without a ceremony id.</param>
-    DeviceLinkDecision CompleteApproval(string personHandle, string? linkId, PasskeyAssertionResponse? response);
+    /// <param name="pairing">The same flag as at begin; checked against the link's purpose again.</param>
+    DeviceLinkDecision CompleteApproval(string personHandle, string? linkId, PasskeyAssertionResponse? response, bool pairing = false);
 
-    /// <summary>Denies a pending link.</summary>
+    /// <summary>
+    /// Denies a link: a pending one, or one this person approved that hasn't finished.  On a pairing link written
+    /// <c>Added</c>, a deny isn't an end: it records <see cref="DeviceLinkRecord.DeniedUtc"/> and withholds the passkey
+    /// (confirm, claim and finish refuse), and leaves the pairing state alone.  After finish it answers
+    /// <see cref="DeviceLinkRefusal.Used"/>: the passkey exists.
+    /// </summary>
     /// <param name="personHandle">The signed-in person's handle, from the session.</param>
     /// <param name="linkId">The link.</param>
     DeviceLinkDecision Deny(string personHandle, string? linkId);
@@ -54,7 +67,8 @@ public interface IDeviceLinking
     /// <summary>
     /// The new device asks whether its link was approved.  Needs the link secret.  Once approved,
     /// returns creation options for the approved account (additional registration, so the device's
-    /// own authenticator is excluded if it already has a passkey there).
+    /// own authenticator is excluded if it already has a passkey there).  A pairing link answers
+    /// <see cref="DeviceLinkRefusal.NotPaired"/> until the pairing is confirmed.
     /// </summary>
     /// <param name="linkId">The link.</param>
     /// <param name="linkSecret">The secret from <see cref="Open"/>.</param>

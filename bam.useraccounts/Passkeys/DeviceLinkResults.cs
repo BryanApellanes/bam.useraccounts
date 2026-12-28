@@ -31,7 +31,25 @@ public enum DeviceLinkRefusal
     ApprovalRefused,
 
     /// <summary>The new device's passkey did not register.</summary>
-    RegistrationFailed
+    RegistrationFailed,
+
+    /// <summary>An approval's <c>pairing</c> flag doesn't match the link's purpose, either way (bam.useraccounts#213).</summary>
+    PurposeMismatch,
+
+    /// <summary>A claim or finish of a pairing link that hasn't been confirmed (<see cref="DeviceLinkRecord.PairedUtc"/>).</summary>
+    NotPaired,
+
+    /// <summary>Pairing links are off on this server (<see cref="PairingMailboxOptions.Enabled"/>); ordinary links still work.</summary>
+    PairingDisabled,
+
+    /// <summary>The pairing window and its grace have ended.</summary>
+    PairingWindowClosed,
+
+    /// <summary>A pairing step came before the one it needs (a confirmation before <c>Added</c>).</summary>
+    PairingOutOfOrder,
+
+    /// <summary>The approver tried to end a pairing after writing <c>Added</c>.</summary>
+    PairingAlreadyAdded
 }
 
 /// <summary>What the new device gets when it opens a link.</summary>
@@ -60,6 +78,9 @@ public sealed class DeviceLinkOpened
 
     /// <summary>How often to claim.</summary>
     public TimeSpan Interval { get; set; }
+
+    /// <summary>What the link is for, as opened.</summary>
+    public DeviceLinkPurpose Purpose { get; set; }
 }
 
 /// <summary>What a signed-in person sees about a link before approving it.  No IP address or user agent: only what the device said it is.</summary>
@@ -82,6 +103,9 @@ public sealed class DeviceLinkPreview
 
     /// <summary>When it asked.</summary>
     public DateTime RequestedUtc { get; set; }
+
+    /// <summary>What the link is for: a pairing link is approved only from the app.</summary>
+    public DeviceLinkPurpose Purpose { get; set; }
 }
 
 /// <summary>The start of an approval: assertion options for the approver, user verification required.</summary>
