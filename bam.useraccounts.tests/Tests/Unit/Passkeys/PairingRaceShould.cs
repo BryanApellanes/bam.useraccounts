@@ -112,8 +112,13 @@ public class PairingRaceShould : UnitTestMenuContainer
             removeStore.BeforeUpdate = () => fixture.Linking.MarkAdded(Handle, removing.LinkId);
             int removed = new DeviceLinkRevocation(removeStore, fixture.Clock).PasskeyRemoved(Handle, "removed");
             DeviceLinkRecord removeRow = fixture.Links.Find(removing.LinkId!)!;
+
+            DeviceLinkOpened leaving = Approved(fixture);
+            InterleavedDeviceLinkRepository leaveStore = new InterleavedDeviceLinkRepository(fixture.Links);
+            leaveStore.BeforeUpdate = () => fixture.Linking.MarkAdded(Handle, leaving.LinkId);
+            PairingAccess left = Second(fixture, leaveStore).EndPairing(PairingSide.Requester, leaving.LinkId, leaving.LinkSecret, PairingEndReason.Cancelled);
             return new StaleOutcome(claim, end, afterEnd, deny, denyRow.CurrentState(), denyRow.DeniedUtc is not null, denyRow.PairingStateNow(),
-                removed, removeRow.CurrentState(), removeRow.DeniedUtc is not null);
+                removed, removeRow.CurrentState(), removeRow.DeniedUtc is not null, left);
         })
         .TheTest
         .ShouldPass<StaleOutcome>((because, outcome) =>
@@ -124,6 +129,8 @@ public class PairingRaceShould : UnitTestMenuContainer
             because.ItsTrue("a deny read before Added becomes a withhold: " + outcome.Deny.Refusal, outcome.Deny.Success && outcome.DenyState == DeviceLinkState.Approved
                 && outcome.DenyMarked && outcome.DenyPairing.Phase == PairingPhase.Open);
             because.ItsTrue("and so does a removal: " + outcome.Removed, outcome.Removed >= 1 && outcome.RemoveState == DeviceLinkState.Approved && outcome.RemoveMarked);
+            because.ItsTrue("the new device's own end read before Added is accepted, and its reply says it came after Added: " + outcome.Left.State,
+                outcome.Left.Success && outcome.Left.State!.Phase == PairingPhase.Ended && outcome.Left.State.EndedBy == PairingSide.Requester && outcome.Left.State.AddedUtc is not null);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -142,7 +149,12 @@ public class PairingRaceShould : UnitTestMenuContainer
 
             DeviceLinkOpened unconfirmed = Opened(fixture, pair: true, paired: false);
             DeviceLinkFinished early = fixture.Linking.Finish(unconfirmed.LinkId, unconfirmed.LinkSecret, new SyntheticAuthenticator().Register(new byte[32]), "Phone");
-            return new FinishGateOutcome(claim, deny, afterDeny, early, fixture.Passkeys.Credentials.FindByHandle(Handle).Count);
+
+            DeviceLinkOpened withheld = Opened(fixture, pair: true, paired: false);
+            fixture.Linking.Deny(Handle, withheld.LinkId);
+            fixture.Clock.Advance(TimeSpan.FromMinutes(16));
+            PairingAccess lateWithheld = fixture.Linking.MarkPaired(withheld.LinkId, withheld.LinkSecret);
+            return new FinishGateOutcome(claim, deny, afterDeny, early, fixture.Passkeys.Credentials.FindByHandle(Handle).Count, lateWithheld);
         })
         .TheTest
         .ShouldPass<FinishGateOutcome>((because, outcome) =>
@@ -151,6 +163,8 @@ public class PairingRaceShould : UnitTestMenuContainer
             because.ItsTrue("finish after the deny answers Denied: " + outcome.AfterDeny.Refusal, outcome.AfterDeny.Refusal == DeviceLinkRefusal.Denied);
             because.ItsTrue("finish before the confirmation answers NotPaired: " + outcome.Early.Refusal, outcome.Early.Refusal == DeviceLinkRefusal.NotPaired);
             because.ItsTrue("and neither added a passkey", outcome.Passkeys == 1);
+            because.ItsTrue("a withheld link confirmed past the grace answers Denied, the final answer, not the window: " + outcome.LateWithheld.Refusal,
+                outcome.LateWithheld.Refusal == DeviceLinkRefusal.Denied);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -331,9 +345,10 @@ public class PairingRaceShould : UnitTestMenuContainer
     private sealed record ConfirmOutcome(PairingAccess Confirm, bool Paired, bool Denied, DeviceLinkClaim Claim, string? Ceremony);
 
     private sealed record StaleOutcome(DeviceLinkClaim Claim, PairingAccess End, PairingState AfterEnd, DeviceLinkDecision Deny, DeviceLinkState DenyState, bool DenyMarked,
-        PairingState DenyPairing, int Removed, DeviceLinkState RemoveState, bool RemoveMarked);
+        PairingState DenyPairing, int Removed, DeviceLinkState RemoveState, bool RemoveMarked, PairingAccess Left);
 
-    private sealed record FinishGateOutcome(DeviceLinkClaim Claim, DeviceLinkDecision Deny, DeviceLinkFinished AfterDeny, DeviceLinkFinished Early, int Passkeys);
+    private sealed record FinishGateOutcome(DeviceLinkClaim Claim, DeviceLinkDecision Deny, DeviceLinkFinished AfterDeny, DeviceLinkFinished Early, int Passkeys,
+        PairingAccess LateWithheld);
 
     private sealed record ApprovalOutcome(DeviceLinkApprovalStart TurnedOff, DeviceLinkDecision Flagged, DeviceLinkState OrdinaryState, DeviceLinkApprovalStart OddBegin,
         DeviceLinkApprovalStart OddBeginPair, DeviceLinkClaim OddClaim);

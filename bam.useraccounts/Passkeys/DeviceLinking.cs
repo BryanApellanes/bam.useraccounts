@@ -556,8 +556,11 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
                     ? PairingAccess.Refused(DeviceLinkRefusal.PairingAlreadyAdded)
                     : Reread(record);
             }
-            Log.Info("Pairing on device link {0} ended by the {1}: {2}{3}", record.LinkId, side.ToString(), reason.ToString(), record.AddedUtc is null ? string.Empty : ", after Added");
-            return View(record);
+            // From the stored row, not this copy: an Added written meanwhile is kept by the store, and the new device must
+            // see it, because an end after Added never leads to deleting its keys.
+            PairingAccess ended = Reread(record);
+            Log.Info("Pairing on device link {0} ended by the {1}: {2}{3}", record.LinkId, side.ToString(), reason.ToString(), ended.State?.AddedUtc is null ? string.Empty : ", after Added");
+            return ended;
         }
     }
 
