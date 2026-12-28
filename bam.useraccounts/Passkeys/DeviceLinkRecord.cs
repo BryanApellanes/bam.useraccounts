@@ -114,10 +114,24 @@ public class DeviceLinkRecord : KeyedAuditRepoData
     /// <summary>Which side ended the pairing, as its name (<see cref="PairingSide"/>).  Set with <see cref="EndReason"/>.</summary>
     public string? EndedBy { get; set; }
 
-    /// <summary>The purpose as the enum; anything but <c>Pair</c> reads as <see cref="DeviceLinkPurpose.Passkey"/>.</summary>
+    /// <summary>
+    /// The purpose as the enum.  Null or empty (rows stored before purposes existed) reads as
+    /// <see cref="DeviceLinkPurpose.Passkey"/>; check <see cref="PurposeReadable"/> before trusting it for any other value.
+    /// </summary>
     public DeviceLinkPurpose CurrentPurpose()
     {
         return string.Equals(Purpose, nameof(DeviceLinkPurpose.Pair), StringComparison.Ordinal) ? DeviceLinkPurpose.Pair : DeviceLinkPurpose.Passkey;
+    }
+
+    /// <summary>
+    /// Whether the stored purpose is one this version knows: null, empty, <c>Passkey</c> or <c>Pair</c>.  A link with any
+    /// other purpose is neither approved nor claimed, so it never gives a passkey by default.
+    /// </summary>
+    public bool PurposeReadable()
+    {
+        return string.IsNullOrEmpty(Purpose)
+            || string.Equals(Purpose, nameof(DeviceLinkPurpose.Passkey), StringComparison.Ordinal)
+            || string.Equals(Purpose, nameof(DeviceLinkPurpose.Pair), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -217,12 +231,30 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         {
             return false;
         }
+        // A withheld passkey is final (bam.useraccounts#213): no confirmation, claim or finish moves the link on after it,
+        // whoever read the row first.
+        bool newCeremony = !string.IsNullOrEmpty(changed.RegistrationCeremonyId) && !string.Equals(RegistrationCeremonyId, changed.RegistrationCeremonyId, StringComparison.Ordinal);
+        if (DeniedUtc is not null && ((to == DeviceLinkState.Consumed && from != DeviceLinkState.Consumed) || (PairedUtc is null && changed.PairedUtc is not null) || newCeremony))
+        {
+            return false;
+        }
+        // After Added only the new device may end the pairing: an approver's end, a deny or a removal from a copy read
+        // before Added is refused, and its caller reads the row again.
+        bool beforeAdded = AddedUtc is not null && changed.AddedUtc is null;
+        if (beforeAdded && to != from && (to == DeviceLinkState.Denied || string.Equals(changed.EndedBy, nameof(PairingSide.Approver), StringComparison.Ordinal)))
+        {
+            return false;
+        }
         State = changed.State;
         ApprovalHandle = changed.ApprovalHandle;
         ApprovalCeremonyId = changed.ApprovalCeremonyId;
         ApprovedHandle = changed.ApprovedHandle;
         ApprovedUtc = changed.ApprovedUtc;
-        ClaimExpiresUtc = changed.ClaimExpiresUtc;
+        // The claim deadline is set with the confirmation: a copy from before it can't clear it.
+        if (PairedUtc is null || changed.PairedUtc is not null)
+        {
+            ClaimExpiresUtc = changed.ClaimExpiresUtc;
+        }
         EndedUtc = changed.EndedUtc;
         // Set by a claim, moved on only by a later claim: a stale copy from before the claim (another instance's
         // wrong-secret count, say) can't clear it and leave finish with no ceremony to complete.

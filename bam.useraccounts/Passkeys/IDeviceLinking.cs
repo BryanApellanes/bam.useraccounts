@@ -58,7 +58,7 @@ public interface IDeviceLinking
     /// Denies a link: a pending one, or one this person approved that hasn't finished.  On a pairing link written
     /// <c>Added</c>, a deny isn't an end: it records <see cref="DeviceLinkRecord.DeniedUtc"/> and withholds the passkey
     /// (confirm, claim and finish refuse), and leaves the pairing state alone.  After finish it answers
-    /// <see cref="DeviceLinkRefusal.Used"/>: the passkey exists.
+    /// <see cref="DeviceLinkRefusal.Used"/>: the link was used up, and its passkey may exist (registration can still fail after that).
     /// </summary>
     /// <param name="personHandle">The signed-in person's handle, from the session.</param>
     /// <param name="linkId">The link.</param>

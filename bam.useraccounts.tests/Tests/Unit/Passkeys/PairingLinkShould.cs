@@ -30,7 +30,7 @@ public class PairingLinkShould : UnitTestMenuContainer
             DeviceLinkOpened passkey = fixture.Linking.Open("Laptop", "Chrome on Windows");
             DeviceLinkPreview passkeyPreview = fixture.Linking.Preview(Handle, passkey.UserCode, LinkFixture.Session);
             DeviceLinkPurpose blank = new DeviceLinkRecord { Purpose = string.Empty }.CurrentPurpose();
-            DeviceLinkPurpose junk = new DeviceLinkRecord { Purpose = "pair" }.CurrentPurpose();
+            DeviceLinkRecord junk = new DeviceLinkRecord { Purpose = "pair" };
             return new OpenOutcome(off, pair, fixture.Links.Find(pair.LinkId!)!.Purpose, preview, passkey, passkeyPreview, blank, junk);
         })
         .TheTest
@@ -41,7 +41,9 @@ public class PairingLinkShould : UnitTestMenuContainer
             because.ItsTrue("and its preview says it's a pairing", outcome.Preview.Success && outcome.Preview.Purpose == DeviceLinkPurpose.Pair);
             because.ItsTrue("an ordinary link is a passkey link, as before", outcome.Passkey.Success && outcome.Passkey.Purpose == DeviceLinkPurpose.Passkey
                 && outcome.PasskeyPreview.Purpose == DeviceLinkPurpose.Passkey);
-            because.ItsTrue("a row from before purposes, or with anything but Pair, reads as a passkey link", outcome.Blank == DeviceLinkPurpose.Passkey && outcome.Junk == DeviceLinkPurpose.Passkey);
+            because.ItsTrue("a row from before purposes reads as a passkey link", outcome.Blank == DeviceLinkPurpose.Passkey);
+            because.ItsTrue("a purpose this version doesn't know isn't readable, so it is never approved or claimed", !outcome.Junk.PurposeReadable()
+                && new DeviceLinkRecord { Purpose = string.Empty }.PurposeReadable() && new DeviceLinkRecord { Purpose = "Passkey" }.PurposeReadable());
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -142,14 +144,15 @@ public class PairingLinkShould : UnitTestMenuContainer
             fixture.Clock.Advance(TimeSpan.FromMinutes(6));
             PairingAccess inGrace = fixture.Linking.MarkAdded(Handle, opened.LinkId);
             fixture.Clock.Advance(TimeSpan.FromMinutes(4));
-            PairingAccess pastGrace = fixture.Linking.MarkPaired(opened.LinkId, opened.LinkSecret);
+            PairingAccess lateConfirm = fixture.Linking.MarkPaired(opened.LinkId, opened.LinkSecret);
+            PairingAccess pastGrace = fixture.Linking.RequesterWindow(opened.LinkId, opened.LinkSecret);
             DeviceLinkState state = fixture.StateOf(opened);
 
             DeviceLinkOpened other = fixture.Linking.Open("Tablet", null, DeviceLinkPurpose.Pair);
             fixture.Approve(other.UserCode!, fixture.Approver, pairing: true);
             fixture.Clock.Advance(TimeSpan.FromMinutes(16));
             PairingAccess lateAdded = fixture.Linking.MarkAdded(Handle, other.LinkId);
-            return new WindowOutcome(pastClaimWindow, inGrace, pastGrace, state, lateAdded);
+            return new WindowOutcome(pastClaimWindow, inGrace, lateConfirm, pastGrace, state, lateAdded, fixture.Links.Find(other.LinkId!)!.AddedUtc is not null);
         })
         .TheTest
         .ShouldPass<WindowOutcome>((because, outcome) =>
@@ -158,10 +161,12 @@ public class PairingLinkShould : UnitTestMenuContainer
                 && outcome.PastClaimWindow.GraceEndsUtc == outcome.PastClaimWindow.WindowEndsUtc!.Value.AddMinutes(5)
                 && outcome.PastClaimWindow.WindowEndsUtc == outcome.PastClaimWindow.ApprovedUtc!.Value.AddMinutes(10));
             because.ItsTrue("Added is accepted in the grace after the window", outcome.InGrace.Success && outcome.InGrace.State!.AddedUtc is not null);
+            because.ItsTrue("a confirmation past the grace is refused as too late: " + outcome.LateConfirm.Refusal, outcome.LateConfirm.Refusal == DeviceLinkRefusal.PairingWindowClosed);
             because.ItsTrue("past the grace the pairing reads as expired, still after Added", outcome.PastGrace.Success && outcome.PastGrace.State!.Phase == PairingPhase.Ended
                 && outcome.PastGrace.State.EndReason == PairingEndReason.Expired && outcome.PastGrace.State.EndedBy == PairingSide.Link
                 && outcome.PastGrace.State.AddedUtc is not null && outcome.State == DeviceLinkState.Expired);
-            because.ItsTrue("and Added past the grace isn't recorded", outcome.LateAdded.State?.AddedUtc is null && outcome.LateAdded.State?.Phase != PairingPhase.Open);
+            because.ItsTrue("and Added past the grace is refused as too late, not recorded: " + outcome.LateAdded.Refusal, outcome.LateAdded.Refusal == DeviceLinkRefusal.PairingWindowClosed
+                && !outcome.LateAddedStored);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -257,7 +262,7 @@ public class PairingLinkShould : UnitTestMenuContainer
                 && outcome.AddedClaim.Refusal == DeviceLinkRefusal.Denied);
             because.ItsTrue("a deny after Paired withholds the passkey, and the pairing stays paired", outcome.PairedDeny.Success
                 && outcome.PairedFinish.Refusal == DeviceLinkRefusal.Denied && outcome.PairedState.State!.Phase == PairingPhase.Paired && outcome.PairedState.State.DeniedUtc is not null);
-            because.ItsTrue("a deny after finish says the passkey exists", outcome.Done.Success && outcome.FinishedDeny.Refusal == DeviceLinkRefusal.Used);
+            because.ItsTrue("a deny after finish says the link is used up", outcome.Done.Success && outcome.FinishedDeny.Refusal == DeviceLinkRefusal.Used);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -395,7 +400,7 @@ public class PairingLinkShould : UnitTestMenuContainer
     }
 
     private sealed record OpenOutcome(DeviceLinkOpened Off, DeviceLinkOpened Pair, string StoredPurpose, DeviceLinkPreview Preview, DeviceLinkOpened Passkey, DeviceLinkPreview PasskeyPreview,
-        DeviceLinkPurpose Blank, DeviceLinkPurpose Junk);
+        DeviceLinkPurpose Blank, DeviceLinkRecord Junk);
 
     private sealed record FlagOutcome(List<DeviceLinkRefusal> Unflagged, DeviceLinkApprovalStart Flagged, DeviceLinkApprovalStart Begun, DeviceLinkDecision Switched, DeviceLinkState AfterSwitch,
         DeviceLinkDecision Approved, DeviceLinkState PairState, DeviceLinkDecision Ordinary);
@@ -403,7 +408,8 @@ public class PairingLinkShould : UnitTestMenuContainer
     private sealed record ConfirmOutcome(PairingAccess BeforeApproval, DeviceLinkClaim PendingClaim, DeviceLinkClaim ApprovedClaim, PairingAccess Early, DeviceLinkClaim AfterEarly,
         PairingAccess Added, PairingAccess AddedAgain, PairingAccess Paired, PairingAccess PairedAgain, DeviceLinkClaim Claim, DeviceLinkClaim LateClaim, PairingAccess AfterWindow);
 
-    private sealed record WindowOutcome(PairingAccess PastClaimWindow, PairingAccess InGrace, PairingAccess PastGrace, DeviceLinkState State, PairingAccess LateAdded);
+    private sealed record WindowOutcome(PairingAccess PastClaimWindow, PairingAccess InGrace, PairingAccess LateConfirm, PairingAccess PastGrace, DeviceLinkState State, PairingAccess LateAdded,
+        bool LateAddedStored);
 
     private sealed record EndOutcome(List<PairingAccess> Refused, PairingAccess WrongCodes, PairingAccess SeenByNewDevice, PairingAccess EndedAgain, DeviceLinkClaim Claim,
         PairingAccess ApproverAfterAdded, PairingAccess NotAdded, PairingAccess SeenByApprover);

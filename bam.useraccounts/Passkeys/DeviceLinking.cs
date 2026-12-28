@@ -300,10 +300,16 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
             }
             if (!End(record, DeviceLinkState.Denied))
             {
-                // Another instance ended the link first (consumed or expired it): the deny didn't happen.
-                DeviceLinkRefusal ended = Settle(_links.Find(record.LinkId));
+                // Another instance moved the link first.  If it wrote the pairing's Added, the deny becomes a withhold;
+                // if it ended the link (consumed or expired it), the deny didn't happen.
+                DeviceLinkRecord? now = _links.Find(record.LinkId);
+                if (now is not null && Settle(now) == DeviceLinkRefusal.None && now.CurrentPurpose() == DeviceLinkPurpose.Pair && now.AddedUtc is not null
+                    && string.Equals(now.ApprovedHandle, personHandle, StringComparison.Ordinal))
+                {
+                    return WithholdPairing(now, personHandle);
+                }
                 Log.Warn("Device link {0}: deny by {1} refused, the link had already ended", record.LinkId, WebAuthnText.Printable(personHandle));
-                return new DeviceLinkDecision { Refusal = ended is DeviceLinkRefusal.None or DeviceLinkRefusal.Pending ? DeviceLinkRefusal.Used : ended };
+                return new DeviceLinkDecision { Refusal = LostTo(now) };
             }
             Log.Info("Device link {0} denied by {1}", record.LinkId, WebAuthnText.Printable(personHandle));
             return new DeviceLinkDecision { Refusal = DeviceLinkRefusal.None, LinkId = record.LinkId };
@@ -336,9 +342,9 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
                 // The store refuses only a link that is gone or ended elsewhere (finished, denied, expired).  Finish
                 // could never complete this ceremony, so hand out no options: the device would make a passkey for
                 // nothing (bam.useraccounts#80).  The begun ceremony is never completed and expires.
-                DeviceLinkRefusal ended = Settle(_links.Find(record.LinkId));
+                DeviceLinkRefusal ended = LostTo(_links.Find(record.LinkId));
                 Log.Warn("Device link {0}: claim refused, recording its registration ceremony was refused ({1})", record.LinkId, ended.ToString());
-                return new DeviceLinkClaim { Refusal = ended is DeviceLinkRefusal.None or DeviceLinkRefusal.Pending ? DeviceLinkRefusal.Used : ended, Interval = _options.PollInterval };
+                return new DeviceLinkClaim { Refusal = ended, Interval = _options.PollInterval };
             }
             return new DeviceLinkClaim { Refusal = DeviceLinkRefusal.None, Options = options, Interval = _options.PollInterval };
         }
@@ -368,9 +374,9 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
             handle = record.ApprovedHandle!;
             if (!End(record, DeviceLinkState.Consumed))
             {
-                // Another instance ended this link first (consumed, denied or expired it): register nothing.
-                DeviceLinkRefusal ended = Settle(_links.Find(record.LinkId));
-                return new DeviceLinkFinished { Refusal = ended is DeviceLinkRefusal.None or DeviceLinkRefusal.Pending ? DeviceLinkRefusal.Used : ended };
+                // Another instance ended this link first (consumed, denied or expired it), or withheld its passkey:
+                // register nothing.
+                return new DeviceLinkFinished { Refusal = LostTo(_links.Find(record.LinkId)) };
             }
         }
         // The ceremony is the claim's, from the link, never one the device names: a device holding the link secret can
@@ -446,14 +452,14 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
                 return refused;
             }
             DeviceLinkRecord record = found!;
+            if (record.AddedUtc is null && WindowPassed(record))
+            {
+                return PairingAccess.Refused(DeviceLinkRefusal.PairingWindowClosed);
+            }
             if (record.PairingStateNow().Phase != PairingPhase.Open || record.AddedUtc is not null)
             {
                 // Ended or paired: the state says so.  Added already: written once, so a repeat answers as it is.
                 return View(record);
-            }
-            if (GraceEnds(record) is not DateTime grace || Now > grace)
-            {
-                return PairingAccess.Refused(DeviceLinkRefusal.PairingWindowClosed);
             }
             record.AddedUtc = Now;
             if (!_links.Update(record))
@@ -476,6 +482,11 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
                 return refused;
             }
             DeviceLinkRecord record = found!;
+            if (WindowPassed(record))
+            {
+                // Settling has already expired it; say why rather than answer success with an ended state.
+                return PairingAccess.Refused(record.DeniedUtc is not null ? DeviceLinkRefusal.Denied : DeviceLinkRefusal.PairingWindowClosed);
+            }
             PairingPhase phase = record.PairingStateNow().Phase;
             if (phase != PairingPhase.Open)
             {
@@ -500,7 +511,9 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
             record.ClaimExpiresUtc = now.Add(_options.ClaimWindow);
             if (!_links.Update(record))
             {
-                return Reread(record);
+                // A withhold that landed first is final for the new device; anything else, as the row now stands.
+                DeviceLinkRecord? stored = _links.Find(record.LinkId);
+                return stored is not null && stored.PairedUtc is null && stored.DeniedUtc is not null ? PairingAccess.Refused(DeviceLinkRefusal.Denied) : Reread(record);
             }
             Log.Info("Pairing on device link {0} succeeded", record.LinkId);
             return View(record);
@@ -537,7 +550,11 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
             record.EndedBy = side.ToString();
             if (!End(record, DeviceLinkState.Expired))
             {
-                return Reread(record);
+                // An approver's end loses to an Added written meanwhile: the new device's keys may be on the chain.
+                DeviceLinkRecord? stored = _links.Find(record.LinkId);
+                return side == PairingSide.Approver && stored is not null && stored.AddedUtc is not null && stored.PairingStateNow().Phase == PairingPhase.Open
+                    ? PairingAccess.Refused(DeviceLinkRefusal.PairingAlreadyAdded)
+                    : Reread(record);
             }
             Log.Info("Pairing on device link {0} ended by the {1}: {2}{3}", record.LinkId, side.ToString(), reason.ToString(), record.AddedUtc is null ? string.Empty : ", after Added");
             return View(record);
@@ -632,9 +649,33 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
         return record.ApprovedUtc?.Add(_options.Pairing.PairingWindow).Add(_options.Pairing.ChainGrace);
     }
 
+    // Whether an unconfirmed pairing link's chain grace has passed without either side ending it.
+    private bool WindowPassed(DeviceLinkRecord record)
+    {
+        return record.PairedUtc is null && string.IsNullOrEmpty(record.EndReason)
+            && record.CurrentState() is DeviceLinkState.Approved or DeviceLinkState.Expired
+            && GraceEnds(record) is DateTime grace && Now > grace;
+    }
+
+    // What a caller whose write the store refused answers: the row's end, Denied for a withheld pairing link, else Used.
+    private DeviceLinkRefusal LostTo(DeviceLinkRecord? stored)
+    {
+        DeviceLinkRefusal ended = Settle(stored);
+        if (ended is not (DeviceLinkRefusal.None or DeviceLinkRefusal.Pending))
+        {
+            return ended;
+        }
+        return stored is not null && stored.CurrentPurpose() == DeviceLinkPurpose.Pair && stored.DeniedUtc is not null ? DeviceLinkRefusal.Denied : DeviceLinkRefusal.Used;
+    }
+
     // Whether an approval's pairing flag matches the link's purpose, and pairing is still on for a pairing link.
     private DeviceLinkRefusal PurposeCheck(DeviceLinkRecord record, bool pairing)
     {
+        if (!record.PurposeReadable())
+        {
+            // A purpose this version doesn't know is never approved as either kind.
+            return DeviceLinkRefusal.PurposeMismatch;
+        }
         bool isPair = record.CurrentPurpose() == DeviceLinkPurpose.Pair;
         if (isPair != pairing)
         {
@@ -646,6 +687,11 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
     // A pairing link gives a passkey only after its pairing is confirmed and while the approver hasn't withheld it.
     private static DeviceLinkRefusal PairedGate(DeviceLinkRecord record, DeviceLinkRefusal refusal)
     {
+        if (!record.PurposeReadable() && (refusal == DeviceLinkRefusal.None || refusal == DeviceLinkRefusal.Pending))
+        {
+            // A link whose purpose can't be read gives no passkey.
+            return DeviceLinkRefusal.PurposeMismatch;
+        }
         if (record.CurrentPurpose() != DeviceLinkPurpose.Pair || (refusal != DeviceLinkRefusal.None && refusal != DeviceLinkRefusal.Pending))
         {
             return refusal;
@@ -666,8 +712,7 @@ public sealed class DeviceLinking : IDeviceLinking, IDeviceLinkAccess
             record.DeniedUtc = Now;
             if (!_links.Update(record))
             {
-                DeviceLinkRefusal ended = Settle(_links.Find(record.LinkId));
-                return new DeviceLinkDecision { Refusal = ended is DeviceLinkRefusal.None or DeviceLinkRefusal.Pending ? DeviceLinkRefusal.Used : ended };
+                return new DeviceLinkDecision { Refusal = LostTo(_links.Find(record.LinkId)) };
             }
         }
         Log.Info("Device link {0}: {1} withheld the passkey after the pairing's Added", record.LinkId, WebAuthnText.Printable(personHandle));

@@ -320,7 +320,7 @@ A link can be opened for a device pairing (relay device pairing, design bam.maui
   - `MarkPaired` confirms. It is refused before `Added` (`PairingOutOfOrder`), after a deny (`DeviceLinkDenied`, final) and after the grace (`PairingWindowClosed`). A repeated confirmation succeeds.
   - `EndPairing` ends it with one of that side's own reasons. The existing device can't end it after `Added` (`PairingAlreadyAdded`).
   - `Paired` is final: after it, every read says `Paired`, even after the claim window, a use or a lock.
-- **A deny after `Added` isn't an end.** It records `DeniedUtc` and withholds the passkey: the confirmation, `Claim` and `Finish` refuse. The pairing state is left alone. A passkey leaving the approver's account does the same to such a link. After `Finish`, a deny answers `DeviceLinkUsed`: the passkey exists.
+- **A deny after `Added` isn't an end.** It records `DeniedUtc` and withholds the passkey: the confirmation, `Claim` and `Finish` refuse. The pairing state is left alone. A passkey leaving the approver's account does the same to such a link. After `Finish`, a deny answers `DeviceLinkUsed`: the link is used up and the passkey may exist. A deny or removal that lands while another call is moving the link still wins: the store refuses a finish, a claim or a confirmation over a withheld passkey, and an approver's end, deny or removal from a copy read before `Added`. Those callers read the link again and answer `Denied` or `PairingAlreadyAdded`. A link whose stored purpose this version can't read is never approved or claimed.
 - `AddedUtc`, `PairedUtc`, `DeniedUtc` and the end's reason and side are set once. A stale copy from another instance can't clear them.
 - The mailbox itself (its slots, store, sweep and routes) builds on this.
 
