@@ -421,7 +421,7 @@ export function requestLink(deviceName, platform) {
     return linkCall("/request", { deviceName: deviceName || null, platform: platform || null });
 }
 
-/** What the device behind a typed code said it is. Resolves to { linkId, deviceName, platform, requestedUtc, warning }. */
+/** What the device behind a typed code said it is. Resolves to { linkId, deviceName, platform, requestedUtc, warning, purpose }. */
 export function previewLink(code) {
     return linkCall("/preview", { code: code || null });
 }
@@ -740,12 +740,19 @@ const actions = {
         // in their own element so the site's words around them can't be continued by a name.
         showClaim(shell, messages, name);
         part(shell, "asked").textContent = minutes >= 1 ? fill(messages.linkAskedMinutesAgo, minutes) : messages.linkAskedJustNow || "";
-        part(shell, "warning").textContent = preview.warning;
-        approving = { code, linkId: preview.linkId, name: name || code };
+        // A pairing link (bam.useraccounts#213) is approved only from the app, which can sign the account's chain: the
+        // page says so and offers no approve button, only a deny.
+        const pairing = typeof preview.purpose === "string" && preview.purpose.toLowerCase() === "pair";
+        part(shell, "warning").textContent = pairing ? messages.linkPairInApp || "" : preview.warning;
+        const approve = part(shell, "preview").querySelector("[data-account-action='linkapprove']");
+        if (approve) {
+            approve.hidden = pairing;
+        }
+        approving = { code, linkId: preview.linkId, name: name || code, pairing };
         show(part(shell, "preview"));
     },
     async linkapprove(button, shell) {
-        if (!approving) {
+        if (!approving || approving.pairing) {
             return;
         }
         const linkId = approving.linkId;

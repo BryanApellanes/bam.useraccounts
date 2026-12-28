@@ -28,12 +28,12 @@ class Element {
             if (part.startsWith(".")) {
                 return this.classes.has(part.slice(1));
             }
-            const attribute = /^\[data-([a-z-]+)\]$/.exec(part);
+            const attribute = /^\[data-([a-z-]+)(?:='([^']*)')?\]$/.exec(part);
             if (!attribute) {
                 return false;
             }
             const key = attribute[1].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
-            return this.dataset[key] !== undefined;
+            return attribute[2] === undefined ? this.dataset[key] !== undefined : this.dataset[key] === attribute[2];
         });
     }
 
@@ -325,7 +325,8 @@ const linkMessages = {
     linkGaveNoName: "It didn't say what it is.",
     linkTooLate: "Too late.",
     linkExpiresIn: "Expires in {0}",
-    linkJoining: "Joins @{0}."
+    linkJoining: "Joins @{0}.",
+    linkPairInApp: "Host: approve this in the app."
 };
 function linkShell() {
     const page = new Element({ dataset: { accountConfig: JSON.stringify({ availability: false, messages: linkMessages }) }, classes: ["account-shell"], parent: root });
@@ -461,6 +462,20 @@ expect("a server time with no zone is read as UTC", linkPart(managePage, "asked"
 await click(lookUp, previewed);
 await click(deny, { linkId: "l-1", outcome: "denied" });
 expect("deny posts the previewed link's id", fetched.length === 1 && fetched[0].url === "/account/devices/link/deny" && fetched[0].body.linkId === "l-1" && statusOf(managePage) === "Denied.", { fetched, status: statusOf(managePage) });
+
+// A pairing code (bam.useraccounts#213) is approved only in the app: the page says so and hides approve, deny still works,
+// and approve comes back for the next ordinary code.
+await click(lookUp, Object.assign({}, previewed, { purpose: "Pair" }));
+expect("a pairing code shows the host's in-app message and hides approve",
+    preview.hidden === false && approve.hidden === true && linkPart(managePage, "warning").textContent === "Host: approve this in the app.",
+    { hidden: preview.hidden, approveHidden: approve.hidden, warning: linkPart(managePage, "warning").textContent });
+await click(approve, {});
+expect("approve asks for nothing on a pairing code", fetched.length === 0, fetched);
+await click(deny, { linkId: "l-1", outcome: "denied" });
+expect("deny still works on a pairing code", fetched.length === 1 && fetched[0].url === "/account/devices/link/deny" && statusOf(managePage) === "Denied.", { fetched, status: statusOf(managePage) });
+await click(lookUp, previewed);
+expect("the next ordinary code shows approve and its warning again",
+    approve.hidden === false && linkPart(managePage, "warning").textContent === "Only approve a device you are holding.", { approveHidden: approve.hidden, warning: linkPart(managePage, "warning").textContent });
 
 await click(lookUp, {}, [{ status: 410, body: { error: "DeviceLinkExpired", message: "<b>server text</b>" } }]);
 expect("a refusal shows the host's wording for its code", statusOf(managePage) === "Host: expired." && preview.hidden === true, statusOf(managePage));

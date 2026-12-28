@@ -257,6 +257,24 @@ public static class AccountErrorCodes
 
     /// <summary>The approval's passkey check failed: it did not verify, was not this person's, or was not user-verified.</summary>
     public const string DeviceLinkApprovalRefused = "DeviceLinkApprovalRefused";
+
+    /// <summary>An approval's <c>pairing</c> flag doesn't match the link's purpose, either way (bam.useraccounts#213).</summary>
+    public const string DeviceLinkPurposeMismatch = "DeviceLinkPurposeMismatch";
+
+    /// <summary>A claim or finish of a pairing link whose pairing isn't confirmed.</summary>
+    public const string NotPaired = "NotPaired";
+
+    /// <summary>This server doesn't pair devices (its pairing mailbox is off); ordinary links still work.</summary>
+    public const string PairingDisabled = "PairingDisabled";
+
+    /// <summary>The pairing window and its grace have ended.</summary>
+    public const string PairingWindowClosed = "PairingWindowClosed";
+
+    /// <summary>A pairing step came before the one it needs.</summary>
+    public const string PairingOutOfOrder = "PairingOutOfOrder";
+
+    /// <summary>The approver tried to end a pairing after writing <c>Added</c>.</summary>
+    public const string PairingAlreadyAdded = "PairingAlreadyAdded";
 }
 
 /// <summary>The <see cref="AccountErrorCodes.HeirTooNew"/> refusal: the usual error body plus when the heir becomes old enough.</summary>
@@ -536,6 +554,9 @@ public sealed class DeviceLinkRequestBody
 
     /// <summary>Reserved for phase 2 (bam.maui#36): the request key's SPKI.  Accepted and ignored.</summary>
     public string? RequestKeySpki { get; set; }
+
+    /// <summary><c>Pair</c> (case ignored) for a device pairing (bam.useraccounts#213); anything else, or none, opens a passkey link.</summary>
+    public string? Purpose { get; set; }
 }
 
 /// <summary>Response of <c>devices/link/request</c>.</summary>
@@ -558,6 +579,9 @@ public sealed class DeviceLinkOpenedResponse
 
     /// <summary>Seconds between claims.</summary>
     public int Interval { get; set; }
+
+    /// <summary>The link's purpose as opened, <c>Passkey</c> or <c>Pair</c>: a device that asked to pair goes on only on <c>Pair</c>.</summary>
+    public string Purpose { get; set; } = nameof(DeviceLinkPurpose.Passkey);
 }
 
 /// <summary>Body of <c>devices/link/preview</c> and <c>devices/link/approve/begin</c>.</summary>
@@ -565,6 +589,9 @@ public sealed class DeviceLinkCodeRequest
 {
     /// <summary>The code as typed; case and dashes don't matter.</summary>
     public string? Code { get; set; }
+
+    /// <summary>On <c>approve/begin</c>: whether the caller is approving a pairing.  Must match the link's purpose.</summary>
+    public bool Pairing { get; set; }
 }
 
 /// <summary>Response of <c>devices/link/preview</c>: what the device said it is, and when it asked.  No IP address or user agent.</summary>
@@ -584,6 +611,9 @@ public sealed class DeviceLinkPreviewResponse
 
     /// <summary>The host's warning to show before approving.</summary>
     public string Warning { get; set; } = string.Empty;
+
+    /// <summary>The link's purpose, <c>Passkey</c> or <c>Pair</c>.  A pairing link is approved only from the app.</summary>
+    public string Purpose { get; set; } = nameof(DeviceLinkPurpose.Passkey);
 }
 
 /// <summary>Response of <c>devices/link/approve/begin</c>.</summary>
@@ -607,6 +637,9 @@ public sealed class DeviceLinkApprovalCompleteRequest
     /// link's <c>approve/begin</c>, so no <c>ceremonyId</c> is needed; one that names another ceremony is refused.
     /// </summary>
     public PasskeyAssertionResponse? Credential { get; set; }
+
+    /// <summary>The same flag as at <c>approve/begin</c>; checked against the link's purpose again.</summary>
+    public bool Pairing { get; set; }
 }
 
 /// <summary>Body of <c>devices/link/deny</c>.</summary>

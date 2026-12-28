@@ -81,7 +81,7 @@ public static class DeviceLinkEndpoints
         {
             return AccountEndpoints.BadRequest(site);
         }
-        DeviceLinkOpened opened = linking.Open(body.DeviceName, body.Platform);
+        DeviceLinkOpened opened = linking.Open(body.DeviceName, body.Platform, PurposeOf(body.Purpose));
         if (!opened.Success)
         {
             return Refused(opened.Refusal, site, opened.Interval);
@@ -93,7 +93,8 @@ public static class DeviceLinkEndpoints
             UserCode = opened.UserCode!,
             VerificationUri = VerificationUri(context.Request, passkeys),
             ExpiresIn = (int)opened.ExpiresIn.TotalSeconds,
-            Interval = (int)opened.Interval.TotalSeconds
+            Interval = (int)opened.Interval.TotalSeconds,
+            Purpose = opened.Purpose.ToString()
         });
     }
 
@@ -116,7 +117,8 @@ public static class DeviceLinkEndpoints
             DeviceName = preview.DeviceName is null || preview.DeviceName == DeviceLinking.UnnamedDevice ? string.Empty : preview.DeviceName,
             Platform = preview.Platform ?? string.Empty,
             RequestedUtc = preview.RequestedUtc,
-            Warning = site.Strings.DeviceLinkWarning
+            Warning = site.Strings.DeviceLinkWarning,
+            Purpose = preview.Purpose.ToString()
         });
     }
 
@@ -127,7 +129,7 @@ public static class DeviceLinkEndpoints
         {
             return AccountEndpoints.BadRequest(site);
         }
-        DeviceLinkApprovalStart start = linking.BeginApproval(AccountPrincipal.Handle(context.User)!, body.Code, SessionKey(context.User));
+        DeviceLinkApprovalStart start = linking.BeginApproval(AccountPrincipal.Handle(context.User)!, body.Code, SessionKey(context.User), body.Pairing);
         if (!start.Success || start.Options is null)
         {
             return Refused(start.Refusal, site, TimeSpan.Zero);
@@ -142,7 +144,7 @@ public static class DeviceLinkEndpoints
         {
             return AccountEndpoints.BadRequest(site);
         }
-        DeviceLinkDecision decision = linking.CompleteApproval(AccountPrincipal.Handle(context.User)!, body.LinkId, body.Credential);
+        DeviceLinkDecision decision = linking.CompleteApproval(AccountPrincipal.Handle(context.User)!, body.LinkId, body.Credential, body.Pairing);
         if (!decision.Success)
         {
             return Refused(decision.Refusal, site, TimeSpan.Zero);
@@ -199,7 +201,13 @@ public static class DeviceLinkEndpoints
         return AccountEndpoints.Json(AccountEndpoints.SignedIn(principal, recovery, site, body.ReturnUrl));
     }
 
-    private static IResult Refused(DeviceLinkRefusal refusal, AccountSiteOptions site, TimeSpan interval)
+    // A pairing only for the string Pair, case ignored; anything else, or none, opens an ordinary link.
+    internal static DeviceLinkPurpose PurposeOf(string? purpose)
+    {
+        return string.Equals(purpose?.Trim(), nameof(DeviceLinkPurpose.Pair), StringComparison.OrdinalIgnoreCase) ? DeviceLinkPurpose.Pair : DeviceLinkPurpose.Passkey;
+    }
+
+    internal static IResult Refused(DeviceLinkRefusal refusal, AccountSiteOptions site, TimeSpan interval)
     {
         AccountStrings strings = site.Strings;
         if (refusal == DeviceLinkRefusal.Pending)
@@ -216,6 +224,12 @@ public static class DeviceLinkEndpoints
             DeviceLinkRefusal.Used => AccountEndpoints.Refusal(StatusCodes.Status409Conflict, AccountErrorCodes.DeviceLinkUsed, strings.DeviceLinkUsedMessage),
             DeviceLinkRefusal.ApprovalRefused => AccountEndpoints.Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.DeviceLinkApprovalRefused, strings.DeviceLinkApprovalFailedMessage),
             DeviceLinkRefusal.RegistrationFailed => AccountEndpoints.Refusal(StatusCodes.Status400BadRequest, AccountErrorCodes.PasskeyNotAdded, strings.DeviceLinkRegistrationFailedMessage),
+            DeviceLinkRefusal.PurposeMismatch => AccountEndpoints.Refusal(StatusCodes.Status409Conflict, AccountErrorCodes.DeviceLinkPurposeMismatch, strings.DeviceLinkPurposeMismatchMessage),
+            DeviceLinkRefusal.NotPaired => AccountEndpoints.Refusal(StatusCodes.Status409Conflict, AccountErrorCodes.NotPaired, strings.DeviceLinkNotPairedMessage),
+            DeviceLinkRefusal.PairingDisabled => AccountEndpoints.Refusal(StatusCodes.Status403Forbidden, AccountErrorCodes.PairingDisabled, strings.PairingDisabledMessage),
+            DeviceLinkRefusal.PairingWindowClosed => AccountEndpoints.Refusal(StatusCodes.Status410Gone, AccountErrorCodes.PairingWindowClosed, strings.PairingWindowClosedMessage),
+            DeviceLinkRefusal.PairingOutOfOrder => AccountEndpoints.Refusal(StatusCodes.Status409Conflict, AccountErrorCodes.PairingOutOfOrder, strings.PairingOutOfOrderMessage),
+            DeviceLinkRefusal.PairingAlreadyAdded => AccountEndpoints.Refusal(StatusCodes.Status409Conflict, AccountErrorCodes.PairingAlreadyAdded, strings.PairingAlreadyAddedMessage),
             _ => AccountEndpoints.BadRequest(site)
         };
     }

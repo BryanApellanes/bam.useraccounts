@@ -782,13 +782,13 @@ public class DeviceLinkingShould : UnitTestMenuContainer
             {
                 refusesBadLimits = true;
             }
-            return new RegistrationOutcome(first is DeviceLinking && ReferenceEquals(first, second), registry.Get<IDeviceLinkRepository>() is InMemoryDeviceLinkRepository,
+            return new RegistrationOutcome(first is DeviceLinking && ReferenceEquals(first, second) && ReferenceEquals(first, registry.Get<IDeviceLinkAccess>()), registry.Get<IDeviceLinkRepository>() is InMemoryDeviceLinkRepository,
                 registry.Get<IDeviceLinkNotice>() is LogDeviceLinkNotice, refusesBadLimits, new DeviceLinkOptions().Enabled);
         })
         .TheTest
         .ShouldPass<RegistrationOutcome>((because, outcome) =>
         {
-            because.ItsTrue("one linking instance serves every request, so the lockout counts hold", outcome.OneInstance);
+            because.ItsTrue("one linking instance serves every request and the pairing mailbox, so the lockout counts hold", outcome.OneInstance);
             because.ItsTrue("custody is in memory when there's no store", outcome.InMemory);
             because.ItsTrue("finished links are logged by default", outcome.LogNotice);
             because.ItsTrue("bad limits are refused at registration", outcome.RefusesBadLimits);

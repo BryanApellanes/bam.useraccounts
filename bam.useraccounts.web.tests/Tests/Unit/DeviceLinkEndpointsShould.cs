@@ -412,6 +412,60 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void OpenAPairingLinkThatGivesNoPasskeyBeforeItsPairing()
+    {
+        When.A<AccountHost>("requests a pairing link, previews and approves it with and without the flag, claims it, then turns pairing off",
+            () => new AccountHost(site => { site.DeviceLinking.Enabled = true; site.DeviceLinking.Pairing.Enabled = true; }),
+            (host) =>
+            {
+                try
+                {
+                    SyntheticAuthenticator laptop = new SyntheticAuthenticator();
+                    string session = host.SignUp("alice", "Alice Example", laptop).SessionCookie!;
+                    DeviceLinkOpenedResponse pair = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Pixel 8", Purpose = "pair" }).As<DeviceLinkOpenedResponse>();
+                    DeviceLinkOpenedResponse plain = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Laptop", Purpose = "Something" }).As<DeviceLinkOpenedResponse>();
+                    DeviceLinkPreviewResponse preview = host.Post(Link + "preview", new DeviceLinkCodeRequest { Code = pair.UserCode }, session).As<DeviceLinkPreviewResponse>();
+                    AccountReply unflagged = host.Post(Link + "approve/begin", new DeviceLinkCodeRequest { Code = pair.UserCode }, session);
+                    AccountReply begun = host.Post(Link + "approve/begin", new DeviceLinkCodeRequest { Code = pair.UserCode, Pairing = true }, session);
+                    DeviceLinkApprovalBeginResponse start = begun.As<DeviceLinkApprovalBeginResponse>();
+                    laptop.SignCount++;
+                    AccountReply approved = host.Post(Link + "approve/complete", new DeviceLinkApprovalCompleteRequest
+                    {
+                        LinkId = start.LinkId,
+                        Credential = laptop.Assert(Base64UrlEncoder.Default.Decode(start.Options.Challenge)),
+                        Pairing = true
+                    }, session);
+                    AccountReply claim = host.Post(Link + "claim", new DeviceLinkClaimRequest { LinkId = pair.LinkId, LinkSecret = pair.LinkSecret });
+                    host.Site.DeviceLinking.Pairing.Enabled = false;
+                    AccountReply off = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Tablet", Purpose = "Pair" });
+                    AccountReply stillOrdinary = host.Post(Link + "request", new DeviceLinkRequestBody { DeviceName = "Tablet" });
+                    return new PairWebOutcome(pair, plain, preview, unflagged, approved, claim, off, stillOrdinary);
+                }
+                finally
+                {
+                    host.Dispose();
+                }
+            })
+        .TheTest
+        .ShouldPass<PairWebOutcome>((because, outcome) =>
+        {
+            because.ItsTrue("a pairing request is echoed as Pair, case ignored", outcome.Pair.Purpose == "Pair");
+            because.ItsTrue("any other purpose opens an ordinary link, echoed as Passkey", outcome.Plain.Purpose == "Passkey");
+            because.ItsTrue("the preview says it's a pairing", outcome.Preview.Purpose == "Pair");
+            because.ItsTrue($"approving it without the flag is refused with its code ({outcome.Unflagged.Status} {outcome.Unflagged.ErrorCode})",
+                outcome.Unflagged.Status == HttpStatusCode.Conflict && outcome.Unflagged.ErrorCode == AccountErrorCodes.DeviceLinkPurposeMismatch);
+            because.ItsTrue($"with the flag it's approved ({outcome.Approved.Status} {outcome.Approved.ErrorCode})", outcome.Approved.Status == HttpStatusCode.OK);
+            because.ItsTrue($"but its passkey can't be claimed before the pairing ({outcome.Claim.Status} {outcome.Claim.ErrorCode})",
+                outcome.Claim.Status == HttpStatusCode.Conflict && outcome.Claim.ErrorCode == AccountErrorCodes.NotPaired);
+            because.ItsTrue($"with pairing off a pairing request is refused with its own code ({outcome.Off.Status} {outcome.Off.ErrorCode})",
+                outcome.Off.Status == HttpStatusCode.Forbidden && outcome.Off.ErrorCode == AccountErrorCodes.PairingDisabled);
+            because.ItsTrue("and ordinary links still open", outcome.StillOrdinary.Status == HttpStatusCode.OK);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     private sealed record UriOutcome(string Proxied, string Direct);
 
     private sealed record ClientShapeOutcome(AccountReply Plain, AccountReply Claimed, AccountReply NamesAnother, AccountReply SecondPending);
@@ -425,4 +479,7 @@ public class DeviceLinkEndpointsShould : UnitTestMenuContainer
     private sealed record OffOutcome(AccountReply Request, AccountReply Preview, bool Unbound, bool Enabled);
 
     private sealed record PollingOutcome(List<HttpStatusCode> Polls, HttpStatusCode Begun, HttpStatusCode Approved, List<HttpStatusCode> More);
+
+    private sealed record PairWebOutcome(DeviceLinkOpenedResponse Pair, DeviceLinkOpenedResponse Plain, DeviceLinkPreviewResponse Preview, AccountReply Unflagged, AccountReply Approved,
+        AccountReply Claim, AccountReply Off, AccountReply StillOrdinary);
 }

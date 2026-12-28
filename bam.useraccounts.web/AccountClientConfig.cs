@@ -58,6 +58,9 @@ public sealed class AccountClientConfig
         config.Messages["link.DeviceLinkPending"] = strings.DeviceLinkPendingMessage;
         config.Messages["link.DeviceLinkApprovalRefused"] = strings.DeviceLinkApprovalFailedMessage;
         config.Messages["link.PasskeyNotAdded"] = strings.DeviceLinkRegistrationFailedMessage;
+        config.Messages["link.DeviceLinkPurposeMismatch"] = strings.DeviceLinkPurposeMismatchMessage;
+        config.Messages["link.PairingDisabled"] = strings.PairingDisabledMessage;
+        config.Messages["linkPairInApp"] = strings.LinkDevicePairInApp;
         config.Messages["linkAskedJustNow"] = strings.LinkDeviceAskedJustNow;
         config.Messages["linkAskedMinutesAgo"] = strings.LinkDeviceAskedMinutesAgo;
         config.Messages["linkApproved"] = strings.LinkDeviceApprovedMessage;

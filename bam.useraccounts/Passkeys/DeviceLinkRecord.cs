@@ -93,6 +93,70 @@ public class DeviceLinkRecord : KeyedAuditRepoData
     /// <summary>Wrong link secrets presented so far.</summary>
     public int WrongSecrets { get; set; }
 
+    /// <summary>
+    /// What the link is for, as its name (<see cref="DeviceLinkPurpose"/>), fixed when it opens.  Rows stored before
+    /// purposes existed read as <see cref="DeviceLinkPurpose.Passkey"/>.
+    /// </summary>
+    public string Purpose { get; set; } = nameof(DeviceLinkPurpose.Passkey);
+
+    /// <summary>When the approver wrote the pairing's <c>Added</c> slot.  Set once, never cleared, and kept after the slots are deleted.</summary>
+    public DateTime? AddedUtc { get; set; }
+
+    /// <summary>When the new device confirmed the pairing.  Set once; the passkey's claim window counts from it.</summary>
+    public DateTime? PairedUtc { get; set; }
+
+    /// <summary>When the approver withheld the passkey after <see cref="AddedUtc"/> (a deny that isn't an end).  Set once.</summary>
+    public DateTime? DeniedUtc { get; set; }
+
+    /// <summary>Why a side ended the pairing, as its name (<see cref="PairingEndReason"/>).  Set once.</summary>
+    public string? EndReason { get; set; }
+
+    /// <summary>Which side ended the pairing, as its name (<see cref="PairingSide"/>).  Set with <see cref="EndReason"/>.</summary>
+    public string? EndedBy { get; set; }
+
+    /// <summary>
+    /// The purpose as the enum.  Null or empty (rows stored before purposes existed) reads as
+    /// <see cref="DeviceLinkPurpose.Passkey"/>; check <see cref="PurposeReadable"/> before trusting it for any other value.
+    /// </summary>
+    public DeviceLinkPurpose CurrentPurpose()
+    {
+        return string.Equals(Purpose, nameof(DeviceLinkPurpose.Pair), StringComparison.Ordinal) ? DeviceLinkPurpose.Pair : DeviceLinkPurpose.Passkey;
+    }
+
+    /// <summary>
+    /// Whether the stored purpose is one this version knows: null, empty, <c>Passkey</c> or <c>Pair</c>.  A link with any
+    /// other purpose is neither approved nor claimed, so it never gives a passkey by default.
+    /// </summary>
+    public bool PurposeReadable()
+    {
+        return string.IsNullOrEmpty(Purpose)
+            || string.Equals(Purpose, nameof(DeviceLinkPurpose.Passkey), StringComparison.Ordinal)
+            || string.Equals(Purpose, nameof(DeviceLinkPurpose.Pair), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The pairing's state as a mailbox read reports it.  Paired is final.  Otherwise a side's end, or a link that was
+    /// denied, locked or expired, reads as ended; everything else is open.
+    /// </summary>
+    public PairingState PairingStateNow()
+    {
+        if (PairedUtc is not null)
+        {
+            return new PairingState(PairingPhase.Paired, null, null, AddedUtc, DeniedUtc);
+        }
+        if (Enum.TryParse(EndReason, out PairingEndReason reason) && Enum.TryParse(EndedBy, out PairingSide side))
+        {
+            return new PairingState(PairingPhase.Ended, reason, side, AddedUtc, DeniedUtc);
+        }
+        return CurrentState() switch
+        {
+            DeviceLinkState.Denied => new PairingState(PairingPhase.Ended, PairingEndReason.Denied, PairingSide.Link, AddedUtc, DeniedUtc),
+            DeviceLinkState.Locked => new PairingState(PairingPhase.Ended, PairingEndReason.Locked, PairingSide.Link, AddedUtc, DeniedUtc),
+            DeviceLinkState.Expired or DeviceLinkState.Consumed => new PairingState(PairingPhase.Ended, PairingEndReason.Expired, PairingSide.Link, AddedUtc, DeniedUtc),
+            _ => new PairingState(PairingPhase.Open, null, null, AddedUtc, DeniedUtc),
+        };
+    }
+
     /// <summary>The state as the enum; an unreadable value reads as <see cref="DeviceLinkState.Expired"/>.</summary>
     public DeviceLinkState CurrentState()
     {
@@ -121,7 +185,13 @@ public class DeviceLinkRecord : KeyedAuditRepoData
             RegistrationCeremonyId = RegistrationCeremonyId,
             LinkedCredentialId = LinkedCredentialId,
             EndToken = EndToken,
-            WrongSecrets = WrongSecrets
+            WrongSecrets = WrongSecrets,
+            Purpose = Purpose,
+            AddedUtc = AddedUtc,
+            PairedUtc = PairedUtc,
+            DeniedUtc = DeniedUtc,
+            EndReason = EndReason,
+            EndedBy = EndedBy
         };
     }
 
@@ -161,12 +231,30 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         {
             return false;
         }
+        // A withheld passkey is final (bam.useraccounts#213): no confirmation, claim or finish moves the link on after it,
+        // whoever read the row first.
+        bool newCeremony = !string.IsNullOrEmpty(changed.RegistrationCeremonyId) && !string.Equals(RegistrationCeremonyId, changed.RegistrationCeremonyId, StringComparison.Ordinal);
+        if (DeniedUtc is not null && ((to == DeviceLinkState.Consumed && from != DeviceLinkState.Consumed) || (PairedUtc is null && changed.PairedUtc is not null) || newCeremony))
+        {
+            return false;
+        }
+        // After Added only the new device may end the pairing: an approver's end, a deny or a removal from a copy read
+        // before Added is refused, and its caller reads the row again.
+        bool beforeAdded = AddedUtc is not null && changed.AddedUtc is null;
+        if (beforeAdded && to != from && (to == DeviceLinkState.Denied || string.Equals(changed.EndedBy, nameof(PairingSide.Approver), StringComparison.Ordinal)))
+        {
+            return false;
+        }
         State = changed.State;
         ApprovalHandle = changed.ApprovalHandle;
         ApprovalCeremonyId = changed.ApprovalCeremonyId;
         ApprovedHandle = changed.ApprovedHandle;
         ApprovedUtc = changed.ApprovedUtc;
-        ClaimExpiresUtc = changed.ClaimExpiresUtc;
+        // The claim deadline is set with the confirmation: a copy from before it can't clear it.
+        if (PairedUtc is null || changed.PairedUtc is not null)
+        {
+            ClaimExpiresUtc = changed.ClaimExpiresUtc;
+        }
         EndedUtc = changed.EndedUtc;
         // Set by a claim, moved on only by a later claim: a stale copy from before the claim (another instance's
         // wrong-secret count, say) can't clear it and leave finish with no ceremony to complete.
@@ -177,6 +265,16 @@ public class DeviceLinkRecord : KeyedAuditRepoData
         LinkedCredentialId = changed.LinkedCredentialId;
         EndToken = changed.EndToken;
         WrongSecrets = changed.WrongSecrets;
+        // The purpose is fixed when the link opens, and the pairing's marks are set once: a stale copy from before one of
+        // them can't clear it, so an end can't later read as before Added, and a confirmed pairing stays confirmed.
+        AddedUtc ??= changed.AddedUtc;
+        PairedUtc ??= changed.PairedUtc;
+        DeniedUtc ??= changed.DeniedUtc;
+        if (string.IsNullOrEmpty(EndReason) && !string.IsNullOrEmpty(changed.EndReason))
+        {
+            EndReason = changed.EndReason;
+            EndedBy = changed.EndedBy;
+        }
         return true;
     }
 }

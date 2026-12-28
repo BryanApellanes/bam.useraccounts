@@ -9,8 +9,10 @@ namespace Bam.UserAccounts.Passkeys;
 /// (bam.useraccounts#196): plain removal (<see cref="PasskeyInventory"/>), key-set handover
 /// (<see cref="KeySetHandover"/>) and lost-device recovery (<see cref="KeySetRecovery"/>).  A link
 /// ended this way is <see cref="DeviceLinkState.Denied"/>, so the new device is answered as for any
-/// other ended link, and finishing it adds no passkey.  Links that already finished, ended or are
-/// still waiting for approval are left as they are, as are other people's links.
+/// other ended link, and finishing it adds no passkey.  A pairing link whose <c>Added</c> was written isn't ended:
+/// its passkey is withheld (<see cref="DeviceLinkRecord.DeniedUtc"/>), as a deny does, so the pairing state and the new
+/// device's keys stay (bam.useraccounts#213).  Links that already finished, ended or are still waiting for approval are
+/// left as they are, as are other people's links.
 /// </summary>
 public sealed class DeviceLinkRevocation
 {
@@ -75,11 +77,29 @@ public sealed class DeviceLinkRevocation
                 {
                     continue;
                 }
+                if (record.CurrentPurpose() == DeviceLinkPurpose.Pair && record.AddedUtc is not null)
+                {
+                    if (Withhold(record))
+                    {
+                        ended++;
+                        Log.Info("Device link {0} of {1}: passkey withheld, passkey {2} was removed", record.LinkId, WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removedCredentialId));
+                    }
+                    continue;
+                }
                 // Forward only: a link the device finished first stays finished, and the device can't move this one back.
                 if (End(_links, record, DeviceLinkState.Denied, _clock.GetUtcNow().UtcDateTime))
                 {
                     ended++;
                     Log.Info("Device link {0} of {1} ended: passkey {2} was removed", record.LinkId, WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removedCredentialId));
+                    continue;
+                }
+                // Refused: if the pairing's Added was written meanwhile, withhold the passkey instead of ending the pairing.
+                DeviceLinkRecord? stored = _links.Find(record.LinkId);
+                if (stored is not null && stored.CurrentState() == DeviceLinkState.Approved && stored.CurrentPurpose() == DeviceLinkPurpose.Pair && stored.AddedUtc is not null
+                    && Withhold(stored))
+                {
+                    ended++;
+                    Log.Info("Device link {0} of {1}: passkey withheld, passkey {2} was removed", record.LinkId, WebAuthnText.Printable(personHandle), WebAuthnText.Printable(removedCredentialId));
                 }
             }
             catch (Exception e)
@@ -89,6 +109,17 @@ public sealed class DeviceLinkRevocation
             }
         }
         return ended;
+    }
+
+    // Sets the pairing link's withhold mark; true when this call set it.  A mark already there counts as done elsewhere.
+    private bool Withhold(DeviceLinkRecord record)
+    {
+        if (record.DeniedUtc is not null)
+        {
+            return false;
+        }
+        record.DeniedUtc = _clock.GetUtcNow().UtcDateTime;
+        return _links.Update(record);
     }
 
     /// <summary>Ends a link in custody; false when the store refused, because the link had already ended elsewhere.</summary>

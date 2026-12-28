@@ -33,6 +33,12 @@ public sealed class DeviceLinkOptions
     /// <summary>How long a session that entered too many wrong codes stays locked out.  Fifteen minutes by default.</summary>
     public TimeSpan SessionLockout { get; set; } = TimeSpan.FromMinutes(15);
 
+    /// <summary>
+    /// Device pairing over a link's mailbox (relay device pairing, bam.useraccounts#213).  Off by default; while it's
+    /// off, a <see cref="DeviceLinkPurpose.Pair"/> link can't be opened.
+    /// </summary>
+    public PairingMailboxOptions Pairing { get; set; } = new PairingMailboxOptions();
+
     /// <summary>Throws <see cref="InvalidOperationException"/> naming the first limit that is not usable.</summary>
     public void Validate()
     {
@@ -56,5 +62,10 @@ public sealed class DeviceLinkOptions
         {
             throw new InvalidOperationException("DeviceLinkOptions.SessionLockout must be more than zero.");
         }
+        if (Pairing is null)
+        {
+            throw new InvalidOperationException("DeviceLinkOptions.Pairing must be set.");
+        }
+        Pairing.Validate();
     }
 }
